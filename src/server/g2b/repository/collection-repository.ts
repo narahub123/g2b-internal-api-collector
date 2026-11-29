@@ -37,8 +37,32 @@ function parseUsableNotice(data: string, key: NoticeKey) {
   }
 }
 
-/** 업무 원본과 큐를 같은 원격 연결에서 조회하고 갱신한다. */
+/**
+ * 업무 원본과 큐를 같은 DB 연결에서 조회하고 갱신한다.
+ * @param db 원본 데이터와 수집 상태의 공통 DB 연결.
+ * @returns 저장소 인터페이스를 구현한 업무별 조회·저장 명령.
+ */
 export function openG2bRepository(db: G2bDatabase): G2bRepository {
+  // 저장소의 고정된 열과 경로만 각 DB의 JSON 값 조회식에 사용한다.
+  const postgres = db.dialect === "postgres";
+  /**
+   * 내부 SQL에 지정한 JSON 경로에서 표시용 값을 읽는 표현식을 만든다.
+   * @param column 원본 또는 조회용 JSON을 담는 고정 열.
+   * @param path 점으로 구분한 고정 JSON 키 경로.
+   * @returns 해당 DB에 맞는 JSON 값 조회식.
+   */
+  function jsonValue(column: string, path: string) {
+    return postgres ? `(${column}::jsonb #>> '{${path.split(".").join(",")}}')` : `json_extract(${column}, '$.${path}')`;
+  }
+  // 손상된 원본은 공고 요약 및 계획번호 연결에 사용하지 않는다.
+  const validNotice = postgres ? "data IS JSON" : "json_valid(data)";
+  // 원본에 정상 상세가 기록되었는지 기존 조회용 JSON 플래그로 확인한다.
+  const usableFlag = jsonValue("notices.query_data", "usable");
+  const savedNoticeIsUnusable = postgres ? `COALESCE(${usableFlag}, '0') <> '1'` : `COALESCE(${usableFlag}, 0) = 0`;
+  // 첨부 목록은 아직 저장하지 않은 동일 버전의 발주계획에만 추가한다.
+  const setAttachments = postgres ? "jsonb_set(data::jsonb, '{attachments}', ?::jsonb)::text" : "json_set(data, '$.attachments', json(?))";
+  const needsAttachments = postgres ? "data::jsonb -> 'attachments' IS NULL" : "json_type(data, '$.attachments') IS NULL";
+
   const collectionCounts = db.prepare(`
     SELECT
       (SELECT COUNT(*) FROM order_plans) AS "order-plans",
@@ -49,11 +73,11 @@ export function openG2bRepository(db: G2bDatabase): G2bRepository {
       (SELECT COUNT(*) FROM contracts) AS contracts
   `);
   const list = db.prepare(`
-    SELECT number, revision, collected_at AS collectedAt, json_extract(data, '$.title') AS title,
-      CAST(COALESCE(json_extract(data, '$.payload.dlUntyBidPbancM.prcmBsneSeCd'),
-        json_extract(data, '$.payload.dmItemMap.prcmBsneSeCd')) AS TEXT) AS businessCode,
-      CAST(json_extract(data, '$.payload.dmItemMap.prcmBsneSeNm') AS TEXT) AS businessLabel
-    FROM notices WHERE json_valid(data) ORDER BY collected_at DESC, number, revision
+    SELECT number, revision, collected_at AS "collectedAt", ${jsonValue("data", "title")} AS title,
+      CAST(COALESCE(${jsonValue("data", "payload.dlUntyBidPbancM.prcmBsneSeCd")},
+        ${jsonValue("data", "payload.dmItemMap.prcmBsneSeCd")}) AS TEXT) AS "businessCode",
+      CAST(${jsonValue("data", "payload.dmItemMap.prcmBsneSeNm")} AS TEXT) AS "businessLabel"
+    FROM notices WHERE ${validNotice} ORDER BY collected_at DESC, number, revision
   `);
   const find = db.prepare('SELECT data FROM notices WHERE number = ? AND revision = ?');
   // 정상적인 최신 응답은 보존하되 손상된 행의 저장 시각은 복구를 막지 않는다.
@@ -62,7 +86,7 @@ export function openG2bRepository(db: G2bDatabase): G2bRepository {
     ON CONFLICT (number, revision) DO UPDATE SET
       collected_at = excluded.collected_at, data = excluded.data, query_data = excluded.query_data
     WHERE excluded.collected_at >= notices.collected_at
-      OR COALESCE(json_extract(notices.query_data, '$.usable'), 0) = 0
+      OR ${savedNoticeIsUnusable}
   `);
   const findOrderPlan = db.prepare('SELECT data FROM order_plans WHERE number = ?');
   const findOpeningResult = db.prepare('SELECT data FROM opening_results WHERE number = ? AND revision = ? AND opening_revision = ?');
@@ -101,16 +125,16 @@ export function openG2bRepository(db: G2bDatabase): G2bRepository {
     ON CONFLICT (number) DO NOTHING
   `);
   const saveOrderPlanAttachments = db.prepare(`
-    UPDATE order_plans SET data = json_set(data, '$.attachments', json(?))
-    WHERE number = ? AND collected_at = ? AND json_type(data, '$.attachments') IS NULL
+    UPDATE order_plans SET data = ${setAttachments}
+    WHERE number = ? AND collected_at = ? AND ${needsAttachments}
   `);
   // 실제 저장 번호를 우선 사용하고 기존 공고는 원본 응답에 기록된 계획번호로 연결한다.
   const findNoticesForOrderPlan = db.prepare(`
     SELECT number, revision FROM notices
-    WHERE CASE WHEN json_valid(data) THEN coalesce(
-      json_extract(data, '$.orderPlanNumber'),
-      nullif(trim(json_extract(data, '$.payload.dmItemMap.oderPlanUntyNo')), ''),
-      trim(json_extract(data, '$.payload.dmItemMap.oderPlanNo'))
+    WHERE CASE WHEN ${validNotice} THEN coalesce(
+      ${jsonValue("data", "orderPlanNumber")},
+      nullif(trim(${jsonValue("data", "payload.dmItemMap.oderPlanUntyNo")}), ''),
+      trim(${jsonValue("data", "payload.dmItemMap.oderPlanNo")})
     ) = ? END
     ORDER BY number, revision
   `);
@@ -123,10 +147,13 @@ export function openG2bRepository(db: G2bDatabase): G2bRepository {
     collectionDeletion: openCollectionDeletion(db),
     /**
      * 수집 중에도 업무별 건수가 같은 읽기 시점을 기준으로 집계되도록 한 문장으로 조회한다.
-     * @throws Turso가 집계 쿼리 실행에 실패한 경우.
+     * @returns 업무별 저장 원본 건수.
+     * @throws DB가 집계 쿼리 실행에 실패한 경우.
      */
     async getCollectionCounts() {
-      return await collectionCounts.get() as G2bCollectionCounts;
+      // PostgreSQL bigint를 포함한 건수 결과를 화면 계약의 숫자로 정규화한다.
+      const counts = await collectionCounts.get();
+      return Object.fromEntries(Object.entries(counts!).map(([section, count]) => [section, Number(count)])) as G2bCollectionCounts;
     },
     async list() {
       return await list.all() as NoticeSummary[];

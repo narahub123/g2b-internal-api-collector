@@ -59,21 +59,27 @@ export function openContractRequestList(db: G2bDatabase) {
      */
     async page(query: CollectionListQuery) {
       // 활성 조건과 사용자 입력을 각각 모아 집계와 페이지 선택에 함께 사용한다.
+      // 검색과 페이지 보정에 사용할 DB 방언을 선택한다.
+      const postgres = db.dialect === "postgres";
+      const position = postgres ? "strpos" : "instr";
+      const min = postgres ? "least" : "min";
+      const max = postgres ? "greatest" : "max";
       const where: string[] = [];
       const values: SQLInputValue[] = [];
       const { field, query: keyword } = query.search;
       if (keyword) {
         // 표시용 파생 품명에서 존재 여부만 확인해 여러 품목이 일치해도 요청을 한 번만 센다.
         if (field === "item") {
-          where.push("EXISTS (SELECT 1 FROM json_each(fields, '$.names') WHERE instr(value, ?) > 0)");
+          where.push(postgres ? "EXISTS (SELECT 1 FROM jsonb_array_elements_text(fields::jsonb -> 'names') WHERE strpos(value, ?) > 0)"
+            : "EXISTS (SELECT 1 FROM json_each(fields, '$.names') WHERE instr(value, ?) > 0)");
           values.push(searchText(keyword));
         } else if (field === "number") {
           const normalized = keyword.replace(/[\s/-]+/g, "");
-          where.push("(instr(lower(number || revision), ?) > 0 OR instr(receipt, ?) > 0)");
+          where.push(`(${position}(lower(number || revision), ?) > 0 OR ${position}(receipt, ?) > 0)`);
           values.push(searchText(normalized || keyword), searchText(keyword));
         } else {
           const column = field === "agency" ? "agency" : "sortTitle";
-          where.push(`instr(${column}, ?) > 0`);
+          where.push(`${position}(${column}, ?) > 0`);
           values.push(searchText(keyword));
         }
       }
@@ -81,7 +87,8 @@ export function openContractRequestList(db: G2bDatabase) {
       appendCollectionDateRange(where, values, "written", query.filters.written);
       const selected = query.filters.business;
       if (Array.isArray(selected) && selected.length) {
-        where.push("+json_extract(fields, '$.business') IN (SELECT value FROM json_each(?))");
+        where.push(postgres ? "(fields::jsonb ->> 'business') IN (SELECT value FROM jsonb_array_elements_text(?::jsonb))"
+          : "+json_extract(fields, '$.business') IN (SELECT value FROM json_each(?))");
         values.push(JSON.stringify(selected));
       }
       const [sort, direction] = query.sort.split("-");
@@ -89,13 +96,13 @@ export function openContractRequestList(db: G2bDatabase) {
       const order = sort === "title" ? "sortTitle" : "written";
       const ascending = direction === "asc";
       const criteria = where.length ? where.join(" AND ") : "TRUE";
-      const sortDirection = ascending ? "ASC NULLS LAST" : "DESC";
+      const sortDirection = ascending ? "ASC NULLS LAST" : postgres ? "DESC NULLS LAST" : "DESC";
       // 기본 날짜 오름차순은 빈 날짜가 마지막에 오도록 인덱스와 같은 순서로 후보를 읽는다.
       const pageOrder = order === "written" && ascending
         ? "(written IS NULL) ASC, written ASC"
         // 미수집은 전체 제목 인덱스를 훑지 않도록 기존 상태별 탐색을 유지한다.
         : order === "sortTitle" && query.status === "uncollected"
-          ? `+${order} ${sortDirection}`
+          ? `${postgres ? "" : "+"}${order} ${sortDirection}`
           : order === "sortTitle" && ascending
             ? "(sortTitle IS NULL) ASC, sortTitle ASC"
             : `${order} ${sortDirection}`;
@@ -110,7 +117,7 @@ export function openContractRequestList(db: G2bDatabase) {
       return withListSearch(db, "contract-requests", query.search, (grams) => withBusinessKeys(
         db, "contract-requests", query.filters.business, Boolean(grams.length || query.filters.written), async (candidateKeys) => {
         // 후보 제한이 가능하면 동일한 일치 집합을 집계와 페이지에 전달한다.
-        const source = numberSearchSource("contract-requests", grams, criteria, values, candidateKeys);
+        const source = numberSearchSource("contract-requests", grams, criteria, values, candidateKeys, postgres);
         // 기본 조회는 사전 집계 한 행을 사용하고 검색·필터 조회는 조건에 맞는 키를 센다.
         const totals = where.length
           ? `SELECT COUNT(*) AS total, COUNT(collected_at) AS collected FROM ${source.filtered}`
@@ -123,7 +130,7 @@ export function openContractRequestList(db: G2bDatabase) {
         // 다른 조건에서는 기존 정렬과 페이지 보정을 사용해 목록 키를 정한다.
         // 조건 없는 미수집 날짜순은 전체 목록 대신 상태별 인덱스에서 페이지 키를 읽는다.
         const pageSource = order === "written" && ascending && query.status === "uncollected" && !where.length && !source.prefix
-          ? `g2b_contract_request_list INDEXED BY g2b_contract_request_list_uncollected_asc WHERE ` + criteria + " AND TRUE AND"
+          ? `g2b_contract_request_list${postgres ? "" : " INDEXED BY g2b_contract_request_list_uncollected_asc"} WHERE ` + criteria + " AND TRUE AND"
           : source.page;
         const defaultPage = `
           paged AS MATERIALIZED (
@@ -131,24 +138,24 @@ export function openContractRequestList(db: G2bDatabase) {
             FROM ${pageSource} ${status}
             ORDER BY ${pageOrder}, number, revision, opening_revision
             LIMIT ${pageSize} OFFSET (
-              SELECT (max(1, min(?, ((${selectedCountSql}) + ${pageSize - 1}) / ${pageSize})) - 1) * ${pageSize} FROM totals
+              SELECT (${max}(1, ${min}(?, ((${selectedCountSql}) + ${pageSize - 1}) / ${pageSize})) - 1) * ${pageSize} FROM totals
             )
           )`;
         // 페이지 키 경로만 바꾸고 상세 조립과 출력 정렬은 그대로 사용한다.
-        const pageSql = seekDatePage ? dateBucketPageSql("contract-requests") : defaultPage;
+        const pageSql = seekDatePage ? dateBucketPageSql("contract-requests", postgres) : defaultPage;
         // 날짜 범위만 적용한 관리자 전체 목록은 구간 집계와 기존 날짜 인덱스를 사용한다.
         const rangePage = order === "written" && ascending && query.status === "total" && !source.prefix
-          ? rangedDatePage("contract-requests", where, values, query.page)
+          ? rangedDatePage("contract-requests", where, values, query.page, postgres)
           : undefined;
         // 기존 조회와 날짜 구간 조회는 최종 행 조립을 공유한다.
         const pageCtes = rangePage?.sql ?? `${source.prefix}totals AS MATERIALIZED (${totals}), ${pageSql}`;
         const sql = `WITH ${pageCtes}
-          SELECT paged.number, paged.revision, paged.opening_revision AS openingRevision,
-            paged.collected_at AS collectedAt, json_extract(saved.data, '$.detail.bizNm') AS title,
-            NULL AS businessCode,
-            json_extract(saved.data, '$.detail.prcmBsneAreaNm') AS businessLabel,
-            attempt.id, attempt.started_at AS startedAt, attempt.status, attempt.error, paged.sortValue,
-            totals.total, totals.collected, ${selectedCountSql} AS selectedCount, attempt.diagnostics
+          SELECT paged.number, paged.revision, paged.opening_revision AS "openingRevision",
+            paged.collected_at AS "collectedAt", ${postgres ? "saved.data::jsonb #>> '{detail,bizNm}'" : "json_extract(saved.data, '$.detail.bizNm')"} AS title,
+            NULL AS "businessCode",
+            ${postgres ? "saved.data::jsonb #>> '{detail,prcmBsneAreaNm}'" : "json_extract(saved.data, '$.detail.prcmBsneAreaNm')"} AS "businessLabel",
+            attempt.id, attempt.started_at AS "startedAt", attempt.status, attempt.error, paged.sortValue AS "sortValue",
+            totals.total, totals.collected, ${selectedCountSql} AS "selectedCount", attempt.diagnostics
           FROM totals LEFT JOIN paged ON TRUE
           LEFT JOIN contract_requests saved ON paged.collected_at IS NOT NULL AND saved.number = paged.number AND saved.revision = paged.revision
           LEFT JOIN g2b_collection_attempts attempt ON attempt.id = paged.latest_id
@@ -156,14 +163,16 @@ export function openContractRequestList(db: G2bDatabase) {
         // 조건 인자를 집계와 페이지에 각각 전달한 뒤 빈 목록에서도 반환되는 집계 행을 사용한다.
         const rows = await db.prepare(sql).all(...(rangePage?.args ?? [...(source.args ?? [...values, ...values]), query.page])) as
           (CollectionListRow & { total: number; collected: number; selectedCount: number })[];
-        const { total, collected, selectedCount } = rows[0];
+        // 두 드라이버의 집계와 시도 키를 기존 숫자 계약으로 변환한다.
+        const [total, collected, selectedCount] = [rows[0].total, rows[0].collected, rows[0].selectedCount].map(Number);
         const totalPages = Math.ceil(selectedCount / pageSize);
         // 기존 응답 구조를 유지하고 집계용 빈 행은 목록에서 제외한다.
         return {
           counts: { total, collected, uncollected: total - collected },
           page: Math.max(1, Math.min(query.page, totalPages)),
           totalPages,
-          rows: rows.filter((row) => row.number !== null),
+          rows: rows.filter((row) => row.number !== null).map((row) => ({ ...row, id: row.id == null ? null : Number(row.id),
+            total: Number(row.total), collected: Number(row.collected), selectedCount: Number(row.selectedCount) })),
         };
       }));
     },

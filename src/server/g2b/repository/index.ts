@@ -1,5 +1,5 @@
 import { G2bDatabase } from "./database";
-import { openG2bRepository } from "./turso";
+import { openG2bRepository } from "./collection-repository";
 import { createTursoClient } from "./turso-client";
 
 let database: G2bDatabase | undefined;

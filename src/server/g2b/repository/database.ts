@@ -148,7 +148,7 @@ export class G2bDatabase {
           if (!rows.length) throw new NoticeWorkerLeaseLostError();
         }
         return run();
-      });
+      }, write);
     }
     if (this.scope.getStore()) return run();
     return this.schedule(() => this.runTransaction(run, write));

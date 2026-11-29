@@ -145,11 +145,14 @@ const savedQueries: Record<CollectionSection, string> = {
 };
 
 /**
- * 업무별 저장 결과와 시도 이력을 같은 SQLite 연결에서 조회하고 갱신한다.
+ * 업무별 저장 결과와 시도 이력을 같은 DB 연결에서 조회하고 갱신한다.
  * 기존 시도 이력을 보존하며 누락된 진단 열을 추가한다.
  * @throws 스키마 초기화 또는 쿼리 준비에 실패한 경우.
  */
 export function openCollectionAttempts(db: G2bDatabase) {
+  // PostgreSQL 카드 건수는 원본과 함께 갱신되는 업무별 집계 한 행으로 읽는다.
+  const projectionCounts = db.prepare(`SELECT total, collected, total - collected AS uncollected
+    FROM g2b_collection_list_counts WHERE section = ? AND scope = 'all'`);
   const insert = db.prepare(`
     INSERT INTO g2b_collection_attempts (section, number, revision, opening_revision, input, started_at, job_id)
     VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -160,16 +163,16 @@ export function openCollectionAttempts(db: G2bDatabase) {
     WHERE id = ? AND status = 'pending'
   `);
   const retry = db.prepare(`
-    SELECT input, status, started_at AS startedAt, (
+    SELECT input, status, started_at AS "startedAt", (
       SELECT MAX(latest.id) FROM g2b_collection_attempts latest
       WHERE latest.section = attempt.section AND latest.number = attempt.number
         AND latest.revision = attempt.revision AND latest.opening_revision = attempt.opening_revision
-    ) AS latestId
+    ) AS "latestId"
     FROM g2b_collection_attempts attempt WHERE attempt.id = ?
   `);
   // 시도 한 건을 목록 번호로 해석하고 같은 차수의 최신 ID만 읽는다.
   const retryOrderPlan = db.prepare(`
-    SELECT list.number, list.latest_id AS latestId
+    SELECT list.number, list.latest_id AS "latestId"
     FROM g2b_collection_attempts attempt
     LEFT JOIN g2b_order_plan_aliases alias ON alias.lookup_number = attempt.number
     JOIN g2b_order_plan_list list ON list.number = COALESCE(alias.plan_number, attempt.number)
@@ -377,8 +380,8 @@ export function openCollectionAttempts(db: G2bDatabase) {
      * @throws DB가 이력 행을 저장하지 못한 경우.
      */
     async start(target: CollectionTarget, jobId?: number): Promise<number> {
-      // 이력 삽입 결과에서 후속 성공·실패 기록에 사용할 식별자를 읽는다.
-      const inserted = await insert.get(
+      // 쓰기 경로에서 실행권을 검사하고 삽입 결과에서 후속 기록에 사용할 식별자를 읽는다.
+      const { rows: [inserted] } = await insert.run(
         target.section,
         target.number,
         "revision" in target ? target.revision : "",
@@ -414,9 +417,11 @@ export function openCollectionAttempts(db: G2bDatabase) {
       const target = JSON.parse(row.input) as CollectionTarget;
       if (target.section === "order-plans") {
         const resolved = await retryOrderPlan.get(id) as { number: string; latestId: number } | undefined;
-        return resolved?.latestId === id ? { ...target, number: resolved.number } : "conflict";
+        // PostgreSQL bigint와 SQLite 정수의 표현을 동일하게 비교한다.
+        return resolved && Number(resolved.latestId) === id ? { ...target, number: resolved.number } : "conflict";
       }
-      return row.latestId === id ? target : "conflict";
+      // 실제 저장된 최신 시도에만 재수집을 허용한다.
+      return Number(row.latestId) === id ? target : "conflict";
     },
 
     /**
@@ -435,10 +440,14 @@ export function openCollectionAttempts(db: G2bDatabase) {
      * 목록 본문을 읽지 않고 랜딩 카드의 전체·수집·미수집 건수를 조회한다.
      * 발주계획은 중복 제거한 시도 키를 기준으로 공고 연결과 조회 불가 상태를 확인한다.
      * 개찰결과는 공고 원본에 접근하지 않고 저장 결과와 시도 이력의 복합 키만 비교한다.
-     * @throws Turso가 수집 건수를 집계하지 못한 경우.
+     * @param section 집계할 나라장터 업무.
+     * @returns 전체, 수집, 미수집 건수.
+     * @throws DB가 수집 건수를 조회하지 못한 경우.
      */
     async counts(section: CollectionSection): Promise<CollectionOverview["counts"]> {
-      const row = section === "notices"
+      // PostgreSQL에는 원본 및 시도 트리거로 유지되는 집계가 있다.
+      const row = db.dialect === "postgres" ? await projectionCounts.get(section)
+        : section === "notices"
         ? await noticeCounts.get()
         : section === "order-plans"
         ? await orderPlanCounts.get()
@@ -450,7 +459,8 @@ export function openCollectionAttempts(db: G2bDatabase) {
         ? await contractCounts.get()
         : await summaries.get(section)!.counts!.get(section);
       const { total, collected, uncollected } = row as CollectionOverview["counts"];
-      return { total, collected, uncollected };
+      // 정수 타입의 드라이버 표기 차이와 관계없이 숫자 결과를 반환한다.
+      return { total: Number(total), collected: Number(collected), uncollected: Number(uncollected) };
     },
 
     /**

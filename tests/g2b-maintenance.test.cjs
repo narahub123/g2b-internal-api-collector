@@ -1870,7 +1870,7 @@ test('입찰공고 조건은 페이지 조회 전에 적용하며 협정서 일�
     const legacyRetry = await attempts.start({ section: 'contracts', number: legacy.number, revision: '00' });
     await attempts.finish(legacyRetry, 'failed', '새 오류', { name: 'Error', code: 'ECONNRESET' });
     assert.equal(JSON.parse((await attempts.overview('contracts')).failures[0].diagnostics).code, 'ECONNRESET');
-    const scopedRepository = require('../src/server/g2b/repository/turso').openG2bRepository(db);
+    const scopedRepository = require('../src/server/g2b/repository/collection-repository').openG2bRepository(db);
     const insert = { run: (number, raw) => scopedRepository.save({
       ...JSON.parse(raw), number, revision: '000', collectedAt: '2026-11-01',
     }) };

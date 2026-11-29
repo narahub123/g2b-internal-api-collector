@@ -4,14 +4,15 @@ import { orderPlanLinkPredicate, orderPlanLookupSql, orderPlanNumberSql, orderPl
  * 저장 번호에 합쳐지는 원래 요청 번호를 인덱스로 찾는다.
  * @param number 조회할 목록 번호를 나타내는 내부 SQL 표현식.
  * @param from 호출자가 제공하는 선택적 대상 행 SQL.
+ * @param postgres PostgreSQL의 조건부 조인 문법을 사용하면 true.
  * @returns 원래 번호와 해당 번호를 가리키는 별칭을 반환하는 SQL.
  */
-export function orderPlanSourceNumbersSql(number: string, from = "") {
+export function orderPlanSourceNumbersSql(number: string, from = "", postgres = false) {
   // 요청 번호가 다른 계획에 합쳐져 있으면 현재 번호의 독립 이력에서 제외한다.
   return `SELECT ${number} AS source_number ${from}
     WHERE NOT EXISTS (SELECT 1 FROM g2b_order_plan_aliases WHERE lookup_number = ${number})
     UNION ALL SELECT a.lookup_number ${from || "FROM (SELECT 1)"}
-      CROSS JOIN g2b_order_plan_aliases a ON a.plan_number = ${number}`;
+      ${postgres ? "JOIN" : "CROSS JOIN"} g2b_order_plan_aliases a ON a.plan_number = ${number}`;
 }
 
 // 공고의 연결과 조회 불가 여부를 기존 표현식 인덱스의 조건으로 읽는다.

@@ -35,18 +35,24 @@ type PageOptions = {
 export async function queryNoticePage(db: G2bDatabase, query: NoticeListQuery, options: PageOptions) {
   // 기본 게시일순은 인덱스 열을 직접 사용하고 나머지 정렬은 저장된 파생값을 사용한다.
   const { where, values, order, ascending, excludeMockNotices, grams, candidateKeys } = options;
+  // PostgreSQL의 예산은 텍스트 정렬이 되지 않도록 숫자로 읽는다.
+  const postgres = db.dialect === "postgres";
+  const min = postgres ? "least" : "min";
+  const max = postgres ? "greatest" : "max";
   // 기존 게시일순이 보장되는 예산 단독 요청에서만 일치 건수로 조회 경로를 고른다.
   const budgetExpression = "json_extract(fields, '$.budget')";
-  const adaptiveBudget = order === "posted" && !ascending && where.length > 0
+  const adaptiveBudget = !postgres && order === "posted" && !ascending && where.length > 0
     && where.every((clause) => clause.startsWith(budgetExpression));
-  const sortValue = order === "posted" ? "posted" : `json_extract(fields, '$.${order}')`;
-  const direction = ascending ? "ASC NULLS LAST" : "DESC";
+  const sortValue = order === "posted" ? "posted" : !postgres ? `json_extract(fields, '$.${order}')`
+    : order === "budget" ? "(CASE WHEN jsonb_typeof(fields::jsonb -> 'budget') = 'number' THEN (fields::jsonb ->> 'budget')::numeric END)"
+      : `(fields::jsonb ->> '${order}')`;
+  const direction = ascending ? "ASC NULLS LAST" : postgres ? "DESC NULLS LAST" : "DESC";
   // 게시일 오름차순에서는 빈 날짜를 마지막에 두는 순서까지 인덱스와 일치시킨다.
   // 미수집 제목순은 기존 상태 인덱스를 우선할 수 있도록 제목 인덱스 정렬을 제외한다.
   const pageOrder = order === "posted" && ascending
     ? "(posted IS NULL) ASC, posted ASC"
     : order === "sortTitle" && query.status === "uncollected"
-      ? `+${sortValue} ${direction}`
+      ? `${postgres ? "" : "+"}${sortValue} ${direction}`
       : order === "sortTitle" && ascending
         ? `(${sortValue} IS NULL) ASC, ${sortValue} ASC`
         : `${sortValue} ${direction}`;
@@ -63,9 +69,9 @@ export async function queryNoticePage(db: G2bDatabase, query: NoticeListQuery, o
   // 기본 목록은 업무와 노출 범위로 공통 집계 한 행을 읽고, 검색·필터는 일치하는 목록 행을 센다.
   const scope = excludeMockNotices ? "exclude_mock" : "all";
   // 예산 정렬은 기존 정렬 경로를 유지해 범위 필터용 인덱스의 영향을 받지 않는다.
-  const candidateOrder = order === "budget" ? "+" + pageOrder : pageOrder;
+  const candidateOrder = order === "budget" && !postgres ? "+" + pageOrder : pageOrder;
   // 지역 또는 검색 후보로 만든 일치 집합을 집계와 페이지가 공유한다.
-  const source = numberSearchSource("notices", grams, condition, values, candidateKeys);
+  const source = numberSearchSource("notices", grams, condition, values, candidateKeys, postgres);
   // 예산 단독 집계에만 기존의 명시적 예산 인덱스를 사용한다.
   const totalsSource = adaptiveBudget ? `g2b_notice_list INDEXED BY g2b_notice_list_budget WHERE ${condition}` : source.filtered;
   const totals = where.length
@@ -86,7 +92,7 @@ export async function queryNoticePage(db: G2bDatabase, query: NoticeListQuery, o
     : order === "sortTitle" ? "uncollected" : undefined;
   // 검색·필터가 있으면 기존 후보나 범위 인덱스를 선택할 수 있도록 제한하지 않는다.
   const pageSource = uncollectedIndex && query.status === "uncollected" && !where.length && !source.prefix
-    ? `g2b_notice_list INDEXED BY g2b_notice_list_${uncollectedIndex} WHERE ${condition} AND TRUE AND`
+    ? `g2b_notice_list${postgres ? "" : ` INDEXED BY g2b_notice_list_${uncollectedIndex}`} WHERE ${condition} AND TRUE AND`
     : source.page;
   // 페이지 키를 먼저 확정한 뒤 기본 키로 공고와 최신 수집 시도의 상세 정보를 가져온다.
   const defaultPage = `paged AS MATERIALIZED (
@@ -94,29 +100,29 @@ export async function queryNoticePage(db: G2bDatabase, query: NoticeListQuery, o
       FROM ${pageSource} ${status}
       ORDER BY ${candidateOrder}, ${tieBreak}
       LIMIT ${pageSize} OFFSET (
-        SELECT (max(1, min(?, ((${selected}) + ${pageSize - 1}) / ${pageSize})) - 1) * ${pageSize} FROM totals
+        SELECT (${max}(1, ${min}(?, ((${selected}) + ${pageSize - 1}) / ${pageSize})) - 1) * ${pageSize} FROM totals
       )
     )`;
   // 검색·필터·수집 상태·공개 범위가 구간 집계와 일치하는 깊은 페이지에서만 구간을 탐색한다.
   const seekDatePage = order === "posted" && ascending && query.page >= firstDateSeekPage
     && !excludeMockNotices && query.status === "total" && !where.length;
   // 예산 및 다른 조건의 페이지는 검증된 기존 SQL 경로를 유지한다.
-  const pageSql = seekDatePage ? dateBucketPageSql("notices") : adaptiveBudget ? budgetPage : defaultPage;
+  const pageSql = seekDatePage ? dateBucketPageSql("notices", postgres) : adaptiveBudget ? budgetPage : defaultPage;
   // 기존 최종 표시 순서와 조회 결과 형태를 모든 경로에서 공유한다.
   // 날짜 범위만 적용한 관리자 전체 목록은 구간 집계와 기존 날짜 인덱스를 사용한다.
   const rangePage = order === "posted" && ascending && query.status === "total" && !excludeMockNotices && !source.prefix
-    ? rangedDatePage("notices", where, values, query.page)
+    ? rangedDatePage("notices", where, values, query.page, postgres)
     : undefined;
   // 기존 조회와 날짜 구간 조회는 최종 행 조립을 공유한다.
   const pageCtes = rangePage?.sql ?? `${source.prefix}totals AS MATERIALIZED (${totals}), ${pageSql}`;
   const sql = `WITH ${pageCtes}
-    SELECT paged.number, paged.revision, paged.opening_revision AS openingRevision,
-      paged.collected_at AS collectedAt, json_extract(saved.data, '$.title') AS title,
-      CAST(COALESCE(json_extract(saved.data, '$.payload.dlUntyBidPbancM.prcmBsneSeCd'),
-        json_extract(saved.data, '$.payload.dmItemMap.prcmBsneSeCd')) AS TEXT) AS businessCode,
-      json_extract(saved.data, '$.payload.dmItemMap.prcmBsneSeNm') AS businessLabel,
-      attempt.id, attempt.started_at AS startedAt, attempt.status, attempt.error, attempt.diagnostics,
-      paged.sortValue, totals.total, totals.collected, ${selected} AS selectedCount
+    SELECT paged.number, paged.revision, paged.opening_revision AS "openingRevision",
+      paged.collected_at AS "collectedAt", ${postgres ? "saved.data::jsonb ->> 'title'" : "json_extract(saved.data, '$.title')"} AS title,
+      CAST(COALESCE(${postgres ? "saved.data::jsonb #>> '{payload,dlUntyBidPbancM,prcmBsneSeCd}'" : "json_extract(saved.data, '$.payload.dlUntyBidPbancM.prcmBsneSeCd')"},
+        ${postgres ? "saved.data::jsonb #>> '{payload,dmItemMap,prcmBsneSeCd}'" : "json_extract(saved.data, '$.payload.dmItemMap.prcmBsneSeCd')"}) AS TEXT) AS "businessCode",
+      ${postgres ? "saved.data::jsonb #>> '{payload,dmItemMap,prcmBsneSeNm}'" : "json_extract(saved.data, '$.payload.dmItemMap.prcmBsneSeNm')"} AS "businessLabel",
+      attempt.id, attempt.started_at AS "startedAt", attempt.status, attempt.error, attempt.diagnostics,
+      paged.sortValue AS "sortValue", totals.total, totals.collected, ${selected} AS "selectedCount"
     FROM totals LEFT JOIN paged ON TRUE
     LEFT JOIN notices saved ON paged.collected_at IS NOT NULL AND saved.number = paged.number AND saved.revision = paged.revision
     LEFT JOIN g2b_collection_attempts attempt ON attempt.id = paged.latest_id
@@ -126,15 +132,17 @@ export async function queryNoticePage(db: G2bDatabase, query: NoticeListQuery, o
     : adaptiveBudget ? [...values, query.page, scope, ...values, ...values]
     : [...(where.length ? values : [scope]), ...values, query.page];
   const rows = await db.prepare(sql).all(...(rangePage?.args ?? args)) as
-    (CollectionListRow & { total: number; collected: number; selectedCount: number })[];
+    (CollectionListRow & { total: number; collected: number; selectedCount: number; sortValue: string | number | null })[];
   // 빈 페이지에도 집계가 한 행 남으므로 첫 행에서 페이지 범위를 계산한다.
-  const { total, collected, selectedCount } = rows[0];
+  const [total, collected, selectedCount] = [rows[0].total, rows[0].collected, rows[0].selectedCount].map(Number);
   const totalPages = Math.ceil(selectedCount / pageSize);
   // 호출자가 쓰는 목록 형식을 유지하며 집계 전용 빈 행을 표시 목록에서 제외한다.
   return {
     counts: { total, collected, uncollected: total - collected },
     page: Math.max(1, Math.min(query.page, totalPages)),
     totalPages,
-    rows: rows.filter((row) => row.number !== null),
+    rows: rows.filter((row) => row.number !== null).map((row) => ({ ...row, id: row.id == null ? null : Number(row.id),
+      sortValue: postgres && order === "budget" && row.sortValue != null ? Number(row.sortValue) : row.sortValue,
+      total: Number(row.total), collected: Number(row.collected), selectedCount: Number(row.selectedCount) })),
   };
 }

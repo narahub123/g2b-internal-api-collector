@@ -30,28 +30,33 @@ type DeletionResult =
   | { ok: false; reason: "busy" | "changed" };
 
 /**
- * 업무별 저장 키와 시도 이력을 동일한 SQLite 연결에서 확인하고 삭제한다.
+ * 업무별 저장 키와 시도 이력을 동일한 DB 연결에서 확인하고 삭제한다.
  * 발주계획은 목록이 같은 행으로 묶는 호출 번호의 이력도 함께 처리한다.
+ * @param db 업무 원본과 수집 이력이 사용하는 공유 연결.
+ * @returns 삭제 대상을 확인하고 검증된 배치를 삭제하는 저장소.
  */
 export function openCollectionDeletion(db: G2bDatabase) {
+  // PostgreSQL은 조인 문법과 정수 집계의 입력 형식이 SQLite와 다르다.
+  const postgres = db.dialect === "postgres";
+
   function statements(section: CollectionSection) {
     const { table, columns } = storage[section];
     const savedWhere = columns.map((column) => `${column} = ?`).join(" AND ");
     const attemptWhere = "number = ? AND revision = ? AND opening_revision = ?";
     // 발주계획은 대상 번호의 원래 요청 번호만 찾고 각 차수의 이력 인덱스를 탐색한다.
     const matchingAttempts = section === "order-plans"
-      ? `WITH target(number, revision, opening_revision) AS (VALUES (?, ?, ?)),
-          sources AS (${orderPlanSourceNumbersSql("target.number", "FROM target")})
+      ? `WITH target(number, revision, opening_revision) AS (VALUES (CAST(? AS TEXT), CAST(? AS TEXT), CAST(? AS TEXT))),
+          sources AS (${orderPlanSourceNumbersSql("target.number", "FROM target", postgres)})
          SELECT attempt.id FROM sources CROSS JOIN target
-         CROSS JOIN g2b_collection_attempts attempt ON attempt.section = 'order-plans' AND attempt.number = sources.source_number
+         ${postgres ? "JOIN" : "CROSS JOIN"} g2b_collection_attempts attempt ON attempt.section = 'order-plans' AND attempt.number = sources.source_number
            AND attempt.revision = target.revision AND attempt.opening_revision = target.opening_revision`
       : `SELECT id FROM g2b_collection_attempts WHERE section = ? AND ${attemptWhere}`;
     return {
       keyLength: columns.length,
-      readSaved: db.prepare(`SELECT collected_at AS collectedAt FROM ${table} WHERE ${savedWhere}`),
+      readSaved: db.prepare(`SELECT collected_at AS "collectedAt" FROM ${table} WHERE ${savedWhere}`),
       deleteSaved: db.prepare(`DELETE FROM ${table} WHERE ${savedWhere}`),
       readAttempts: db.prepare(`
-        SELECT id, started_at AS startedAt, MAX(status = 'pending') OVER () AS hasPending
+        SELECT id, started_at AS "startedAt", MAX(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) OVER () AS "hasPending"
         FROM g2b_collection_attempts WHERE id IN (${matchingAttempts})
         ORDER BY id DESC LIMIT 1
       `),
@@ -101,10 +106,10 @@ export function openCollectionDeletion(db: G2bDatabase) {
         revision: key.revision,
         openingRevision: key.openingRevision,
         collectedAt: saved?.collectedAt ?? null,
-        attemptId: attempt?.id ?? null,
+        attemptId: attempt ? Number(attempt.id) : null,
         attemptStartedAt: attempt?.startedAt ?? null,
       },
-      blocked: Boolean(attempt?.hasPending || (
+      blocked: Boolean(Number(attempt?.hasPending ?? 0) || (
         section === "notices" && (await activeNoticeJob.get(key.number, key.revision))
       )),
     };
@@ -113,10 +118,17 @@ export function openCollectionDeletion(db: G2bDatabase) {
   /**
    * 쓰기 잠금 아래 전체 대상의 변경·수집 여부를 확인한 뒤 원본과 이력을 함께 삭제한다.
    * @returns 수집 중이거나 화면의 버전과 달라지면 아무 행도 삭제하지 않고 사유를 반환한다.
-   * @throws SQLite 처리에 실패한 경우 배치를 롤백하고 오류를 전달한다.
+   * @throws DB 처리에 실패한 경우 배치를 롤백하고 오류를 전달한다.
    */
   function remove(section: CollectionSection, targets: CollectionDeletionTarget[]) {
     return db.transaction<DeletionResult>(async () => {
+      // PostgreSQL의 읽기 검증과 삭제 사이에 신규 시도나 원본이 삽입되면 배치의 전제가 바뀐다.
+      if (postgres) {
+        // 공고 접수·완료는 큐 제어 행부터 잠그므로 삭제도 같은 순서로 처리한다.
+        if (section === "notices") await db.prepare("SELECT id FROM g2b_notice_queue WHERE id = 1 FOR UPDATE").get();
+        // 부재한 행도 보호하기 위해 해당 원본과 이력의 쓰기만 잠시 차단한다.
+        await db.execute(`LOCK TABLE g2b_collection_attempts, ${storage[section].table} IN SHARE ROW EXCLUSIVE MODE`);
+      }
       for (const expected of targets) {
         const { target, blocked } = await snapshot(section, expected);
         const changed = (target.collectedAt !== null || target.attemptId !== null) && (

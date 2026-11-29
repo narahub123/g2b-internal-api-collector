@@ -187,11 +187,13 @@ export function openCollectionList(
  * 기존 목록의 검색·업무구분·날짜 조건을 SQL과 바인딩으로 변환한다.
  * @param query URL에서 검증한 목록 조건.
  * @param extraCondition 업무 전용 범위 조건을 같은 바인딩 순서에 추가하는 함수.
+ * @param postgres PostgreSQL의 JSON 및 부분 문자열 표현식을 사용하면 true.
  * @returns 목록 SQL에서 사용할 조건, 인자 및 정렬.
  */
 export function collectionListCriteria(
   query: CollectionListQuery,
   extraCondition?: (range: (id: string, expression: string) => string) => string,
+  postgres = false,
 ) {
   // 활성 검색과 필터를 적용할 SQL 조건을 모은다.
   const where: string[] = [];
@@ -202,15 +204,19 @@ export function collectionListCriteria(
   if (keyword) {
     // 번호 검색은 구분자를 제외한 번호·차수와 원래 형식의 접수번호를 함께 비교한다.
     if (field === "number") {
-      where.push("(instr(lower(number || revision), ?) > 0 OR instr(json_extract(fields, '$.receipt'), ?) > 0)");
+      where.push(postgres
+        ? "(strpos(lower(number || revision), ?) > 0 OR strpos(fields::jsonb ->> 'receipt', ?) > 0)"
+        : "(instr(lower(number || revision), ?) > 0 OR instr(json_extract(fields, '$.receipt'), ?) > 0)");
       values.push(searchText(keyword.replace(/[\s/-]+/g, "") || keyword), searchText(keyword));
     // 기관 검색은 정규화한 기관 배열 중 일치하는 항목을 찾는다.
     } else if (field === "agency") {
-      where.push("EXISTS (SELECT 1 FROM json_each(fields, '$.agencies') WHERE instr(value, ?) > 0)");
+      where.push(postgres
+        ? "EXISTS (SELECT 1 FROM jsonb_array_elements_text(fields::jsonb -> 'agencies') WHERE strpos(value, ?) > 0)"
+        : "EXISTS (SELECT 1 FROM json_each(fields, '$.agencies') WHERE instr(value, ?) > 0)");
       values.push(searchText(keyword));
     // 기본 검색은 정렬에도 쓰는 정규화 제목을 비교한다.
     } else {
-      where.push("instr(sortTitle, ?) > 0");
+      where.push(postgres ? "strpos(sortTitle, ?) > 0" : "instr(sortTitle, ?) > 0");
       values.push(searchText(keyword));
     }
   }
@@ -218,7 +224,9 @@ export function collectionListCriteria(
   // 업무구분을 선택한 경우에만 해당 값으로 목록 범위를 좁힌다.
   const selected = query.filters.business;
   if (Array.isArray(selected) && selected.length) {
-    where.push(`EXISTS (SELECT 1 FROM json_each(fields, '$.businesses') b WHERE ${collectionBusinessKeySql} IN (SELECT value FROM json_each(?)))`);
+    where.push(postgres
+      ? "EXISTS (SELECT 1 FROM jsonb_array_elements(fields::jsonb -> 'businesses') b WHERE COALESCE(b.value ->> 'code', b.value ->> 'label') IN (SELECT value FROM jsonb_array_elements_text(?::jsonb)))"
+      : `EXISTS (SELECT 1 FROM json_each(fields, '$.businesses') b WHERE ${collectionBusinessKeySql} IN (SELECT value FROM json_each(?)))`);
     values.push(JSON.stringify(selected));
   }
 

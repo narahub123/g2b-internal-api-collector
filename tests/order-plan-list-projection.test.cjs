@@ -4,7 +4,7 @@ const { createClient } = require("@libsql/client");
 require("../scripts/register-project-typescript.cjs");
 const { migrateG2bDatabase } = require("../src/server/g2b/repository/migrations");
 const { G2bDatabase } = require("../src/server/g2b/repository/database");
-const { openG2bRepository } = require("../src/server/g2b/repository/turso");
+const { openG2bRepository } = require("../src/server/g2b/repository/collection-repository");
 
 /** 발주계획 연결이 달라지면 목록·건수·삭제·재수집이 같은 키를 사용하는지 확인한다. */
 test("발주계획 연결과 조회 불가 상태가 목록 키 및 집계에 반영된다", async () => {

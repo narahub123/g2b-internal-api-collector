@@ -35,8 +35,29 @@ export function openingResultFields(raw: unknown) {
  * @returns 관리자와 사용자가 공유하는 목록 및 선택지 조회 함수.
  */
 export function openOpeningResultList(db: G2bDatabase) {
+  // JSON 선택지와 페이지 경계 연산에 사용할 SQL 방언을 정한다.
+  const postgres = db.dialect === "postgres";
+  const min = postgres ? "least" : "min";
+  const max = postgres ? "greatest" : "max";
+  const optionValues = postgres ? "pair::jsonb ->> 0 AS value, pair::jsonb ->> 1 AS label"
+    : "json_extract(pair, '$[0]') AS value, json_extract(pair, '$[1]') AS label";
+  // 연결 공고, 예정가격 자료, 응답 배열 순으로 유효한 제목을 찾는다.
+  const title = postgres ? `COALESCE(NULLIF(trim(notice.data::jsonb ->> 'title'), ''),
+    NULLIF(trim(result.data::jsonb #>> '{price,pbancInfo,bidPbancNm}'), ''),
+    (SELECT candidate.title FROM jsonb_array_elements(result.data::jsonb -> 'results') WITH ORDINALITY AS entry(value, position)
+      CROSS JOIN LATERAL (SELECT COALESCE(
+        NULLIF(trim(entry.value #>> '{detail,bidPbancNm}'), ''),
+        NULLIF(trim(entry.value #>> '{detail,bidPrgrs,bidPbancNm}'), ''),
+        NULLIF(trim(entry.value #>> '{detail,bidInfo,bidPbancNm}'), '')) AS title) candidate
+      WHERE candidate.title IS NOT NULL ORDER BY entry.position LIMIT 1))` : openingResultTitleSql;
+  // 연결 공고 코드가 없으면 모든 개찰 항목에 일치하는 업무 코드만 사용한다.
+  const businessCode = postgres ? `COALESCE(NULLIF(trim(notice.data::jsonb #>> '{payload,dmItemMap,prcmBsneSeCd}'), ''),
+    (SELECT CASE WHEN count(DISTINCT value #>> '{query,businessCode}') = 1
+      THEN min(value #>> '{query,businessCode}') END FROM jsonb_array_elements(result.data::jsonb -> 'results')))` : openingResultBusinessCodeSql;
+  const businessLabel = postgres ? "notice.data::jsonb #>> '{payload,dmItemMap,prcmBsneSeNm}'" : openingResultBusinessLabelSql;
+  const validNotice = postgres ? "notice.data IS JSON" : "json_valid(notice.data)";
   // 원본 전체를 읽지 않고 현재 사용 중인 선택지의 값과 라벨을 반환한다.
-  const options = db.prepare(`SELECT json_extract(pair, '$[0]') AS value, json_extract(pair, '$[1]') AS label
+  const options = db.prepare(`SELECT ${optionValues}
     FROM g2b_opening_result_list_businesses WHERE uses > 0 ORDER BY label, value`);
 
   return {
@@ -68,15 +89,15 @@ export function openOpeningResultList(db: G2bDatabase) {
      */
     async page(query: CollectionListQuery) {
       // 공통 목록과 동일한 입찰공고번호 검색, 업무구분 및 실제개찰일시 비교 조건을 적용한다.
-      const { where, values, order, ascending } = collectionListCriteria(query);
+      const { where, values, order, ascending } = collectionListCriteria(query, undefined, postgres);
       const criteria = where.length ? where.join(" AND ") : "TRUE";
-      const direction = ascending ? "ASC NULLS LAST" : "DESC";
+      const direction = ascending ? "ASC NULLS LAST" : postgres ? "DESC NULLS LAST" : "DESC";
       // 기본 날짜 오름차순은 빈 날짜가 마지막에 오도록 인덱스와 같은 순서로 후보를 읽는다.
       const pageOrder = order === "sortDate" && ascending
         ? "(sortDate IS NULL) ASC, sortDate ASC"
         // 미수집은 전체 제목 인덱스를 훑지 않도록 기존 상태별 탐색을 유지한다.
         : order === "sortTitle" && query.status === "uncollected"
-          ? `+${order} ${direction}`
+          ? `${postgres ? "" : "+"}${order} ${direction}`
           : order === "sortTitle" && ascending
             ? "(sortTitle IS NULL) ASC, sortTitle ASC"
             : `${order} ${direction}`;
@@ -91,7 +112,7 @@ export function openOpeningResultList(db: G2bDatabase) {
       return withListSearch(db, "opening-results", query.search, (grams) => withBusinessKeys(
         db, "opening-results", query.filters.business, Boolean(grams.length || query.filters.date), async (candidateKeys) => {
         // 후보 제한이 가능하면 동일한 일치 집합을 집계와 페이지에 전달한다.
-        const source = numberSearchSource("opening-results", grams, criteria, values, candidateKeys);
+        const source = numberSearchSource("opening-results", grams, criteria, values, candidateKeys, postgres);
         // 기본 조회는 사전 집계 한 행을 사용하고 검색·필터 조회는 조건에 맞는 키를 센다.
         const totals = where.length
           ? `SELECT COUNT(*) AS total, COUNT(collected_at) AS collected FROM ${source.filtered}`
@@ -104,7 +125,7 @@ export function openOpeningResultList(db: G2bDatabase) {
         // 다른 조건에서는 기존 정렬과 페이지 보정을 사용해 목록 키를 정한다.
         // 조건 없는 미수집 날짜순은 전체 목록 대신 상태별 인덱스에서 페이지 키를 읽는다.
         const pageSource = order === "sortDate" && ascending && query.status === "uncollected" && !where.length && !source.prefix
-          ? `g2b_opening_result_list INDEXED BY g2b_opening_result_list_uncollected_asc WHERE ` + criteria + " AND TRUE AND"
+          ? `g2b_opening_result_list${postgres ? "" : " INDEXED BY g2b_opening_result_list_uncollected_asc"} WHERE ` + criteria + " AND TRUE AND"
           : source.page;
         const defaultPage = `
           paged AS MATERIALIZED (
@@ -112,41 +133,43 @@ export function openOpeningResultList(db: G2bDatabase) {
             FROM ${pageSource} ${status}
             ORDER BY ${pageOrder}, number, revision, opening_revision
             LIMIT ${pageSize} OFFSET (
-              SELECT (max(1, min(?, ((${selected}) + ${pageSize - 1}) / ${pageSize})) - 1) * ${pageSize} FROM totals
+              SELECT (${max}(1, ${min}(?, ((${selected}) + ${pageSize - 1}) / ${pageSize})) - 1) * ${pageSize} FROM totals
             )
           )`;
         // 페이지 키 경로만 바꾸고 상세 조립과 출력 정렬은 그대로 사용한다.
-        const pageSql = seekDatePage ? dateBucketPageSql("opening-results") : defaultPage;
+        const pageSql = seekDatePage ? dateBucketPageSql("opening-results", postgres) : defaultPage;
         // 날짜 범위만 적용한 관리자 전체 목록은 구간 집계와 기존 날짜 인덱스를 사용한다.
         const rangePage = order === "sortDate" && ascending && query.status === "total" && !source.prefix
-          ? rangedDatePage("opening-results", where, values, query.page)
+          ? rangedDatePage("opening-results", where, values, query.page, postgres)
           : undefined;
         // 기존 조회와 날짜 구간 조회는 최종 행 조립을 공유한다.
         const pageCtes = rangePage?.sql ?? `${source.prefix}totals AS MATERIALIZED (${totals}), ${pageSql}`;
         const sql = `WITH ${pageCtes}
-          SELECT paged.number, paged.revision, paged.opening_revision AS openingRevision,
-            paged.collected_at AS collectedAt, ${openingResultTitleSql} AS title,
-            CAST(${openingResultBusinessCodeSql} AS TEXT) AS businessCode,
-            ${openingResultBusinessLabelSql} AS businessLabel,
-            attempt.id, attempt.started_at AS startedAt, attempt.status, attempt.error, paged.sortValue,
-            totals.total, totals.collected, ${selected} AS selectedCount, attempt.diagnostics
+          SELECT paged.number, paged.revision, paged.opening_revision AS "openingRevision",
+            paged.collected_at AS "collectedAt", ${title} AS title,
+            CAST(${businessCode} AS TEXT) AS "businessCode",
+            ${businessLabel} AS "businessLabel",
+            attempt.id, attempt.started_at AS "startedAt", attempt.status, attempt.error, paged.sortValue AS "sortValue",
+            totals.total, totals.collected, ${selected} AS "selectedCount", attempt.diagnostics
           FROM totals LEFT JOIN paged ON TRUE
           LEFT JOIN opening_results result ON paged.collected_at IS NOT NULL AND result.number = paged.number
             AND result.revision = paged.revision AND result.opening_revision = paged.opening_revision
-          LEFT JOIN notices notice ON notice.number = result.number AND notice.revision = result.revision AND json_valid(notice.data)
+          LEFT JOIN notices notice ON notice.number = result.number AND notice.revision = result.revision AND ${validNotice}
           LEFT JOIN g2b_collection_attempts attempt ON attempt.id = paged.latest_id
           ORDER BY paged.sortValue ${direction}, paged.number, paged.revision, paged.opening_revision`;
         // 조건 인자를 집계와 페이지에 각각 전달한 뒤 빈 목록에서도 반환되는 집계 행을 사용한다.
         const rows = await db.prepare(sql).all(...(rangePage?.args ?? [...(source.args ?? [...values, ...values]), query.page])) as
           (CollectionListRow & { total: number; collected: number; selectedCount: number })[];
-        const { total, collected, selectedCount } = rows[0];
+        // 두 드라이버의 집계와 시도 키를 기존 숫자 계약으로 변환한다.
+        const [total, collected, selectedCount] = [rows[0].total, rows[0].collected, rows[0].selectedCount].map(Number);
         const totalPages = Math.ceil(selectedCount / pageSize);
         // 기존 응답 구조를 유지하고 집계용 빈 행은 목록에서 제외한다.
         return {
           counts: { total, collected, uncollected: total - collected },
           page: Math.max(1, Math.min(query.page, totalPages)),
           totalPages,
-          rows: rows.filter((row) => row.number !== null),
+          rows: rows.filter((row) => row.number !== null).map((row) => ({ ...row, id: row.id == null ? null : Number(row.id),
+            total: Number(row.total), collected: Number(row.collected), selectedCount: Number(row.selectedCount) })),
         };
       }));
     },

@@ -86,11 +86,16 @@ export function datePageSectionSchema(section: DatePageSection, withCollected = 
 /**
  * 날짜 인덱스의 앞뒤 탐색과 구간 시작점으로 보정된 페이지의 키만 읽는다.
  * @param section 날짜 오름차순 전체 목록을 읽을 업무.
+ * @param postgres PostgreSQL의 정수 경계 함수와 인덱스 선택 방식을 적용하면 true.
  * @returns 기존 totals의 total과 페이지 번호 바인딩 하나를 사용하는 paged CTE SQL.
  */
-export function dateBucketPageSql(section: DatePageSection) {
+export function dateBucketPageSql(section: DatePageSection, postgres = false) {
   // 목록의 기존 복합 키와 날짜 인덱스를 페이지 탐색에도 재사용한다.
   const { table, date, index, visible } = datePages[section];
+  // 집계가 아닌 행별 상한·하한을 계산할 함수를 DB 방언에 맞게 선택한다.
+  const min = postgres ? "least" : "min";
+  const max = postgres ? "greatest" : "max";
+  const hint = postgres ? "" : ` INDEXED BY ${index}`;
   // 날짜가 없는 행까지 포함한 정방향 순서와 그 역순을 준비한다.
   const keys = "number, revision, opening_revision";
   const forward = `(${date} IS NULL) ASC, ${date} ASC, ${keys}`;
@@ -98,18 +103,18 @@ export function dateBucketPageSql(section: DatePageSection) {
   // 날짜가 고정적으로 존재하는 범위에서는 NULL 정렬식을 빼고 인덱스에서 바로 읽는다.
   const seekOrder = `${date} ASC, ${keys}`;
   const source = `SELECT ${keys}, collected_at, latest_id, ${date} AS sortValue
-    FROM ${table} INDEXED BY ${index} WHERE ${visible}`;
+    FROM ${table}${hint} WHERE ${visible}`;
   // 요청 번호를 보정하고, 끝에 있는 불완전한 페이지와 빈 목록의 폭을 정한다.
   // 빈 날짜의 경계를 넘는 경우에도 기존 인덱스 순서를 보존하도록 정방향 전체 탐색이 가능하다.
   return `bounds AS MATERIALIZED (
-      SELECT (max(1, min(?, (total + ${pageSize - 1}) / ${pageSize})) - 1) * ${pageSize} AS front,
+      SELECT (${max}(1, ${min}(?, (total + ${pageSize - 1}) / ${pageSize})) - 1) * ${pageSize} AS front,
         total,
         COALESCE((SELECT count FROM g2b_list_date_buckets WHERE section = '${section}' AND bucket = '0'), 0) AS blanks
       FROM totals
     ),
     page_route AS MATERIALIZED (
-      SELECT front, max(0, min(${pageSize}, total - front)) AS width,
-        max(0, total - front - ${pageSize}) AS back, total - blanks AS dated
+      SELECT front, ${max}(0, ${min}(${pageSize}, total - front)) AS width,
+        ${max}(0, total - front - ${pageSize}) AS back, total - blanks AS dated
       FROM bounds
     ),
     page_anchor AS MATERIALIZED (
@@ -124,7 +129,7 @@ export function dateBucketPageSql(section: DatePageSection) {
       LIMIT 1
     ),
     seek_page AS MATERIALIZED (
-      ${source} AND (${date} IS NULL) = 0 AND ${date} >= (SELECT start FROM page_anchor)
+      ${source} AND ${postgres ? `${date} IS NOT NULL` : `(${date} IS NULL) = 0`} AND ${date} >= (SELECT start FROM page_anchor)
       ORDER BY ${seekOrder}
       LIMIT (SELECT CASE WHEN EXISTS (SELECT 1 FROM page_anchor) THEN width ELSE 0 END FROM page_route)
       OFFSET (SELECT COALESCE(front - (SELECT previous FROM page_anchor), 0) FROM page_route)
@@ -167,6 +172,7 @@ export function upgradeDatePageSection(section: DatePageSection) {
  * @param where 기존 SQL 조건과 순서.
  * @param values 기존 날짜 범위 바인딩. 종료일은 이미 배타적 상한으로 바뀌었다.
  * @param page 사용자가 요청한 페이지 번호.
+ * @param postgres PostgreSQL의 정수 경계 함수와 인덱스 선택 방식을 적용하면 true.
  * @returns 구간 집계와 페이지 후보 CTE 및 바인딩. 다른 조건이나 단일 날짜 구간이면 undefined.
  */
 export function rangedDatePage(
@@ -174,9 +180,15 @@ export function rangedDatePage(
   where: string[],
   values: readonly unknown[],
   page: number,
+  postgres = false,
 ) {
   // 목록이 쓰는 날짜 열과 NULL 정렬 표현식을 인덱스와 공유한다.
   const { table, date, index, visible } = datePages[section];
+  // PostgreSQL SUM(bigint)의 결과를 날짜 페이지의 정수 나눗셈에 맞춘다.
+  const totalCast = postgres ? "::bigint" : "";
+  const min = postgres ? "least" : "min";
+  const max = postgres ? "greatest" : "max";
+  const hint = postgres ? "" : ` INDEXED BY ${index}`;
   // 달력 날짜 이외의 조건은 날짜 집계가 설명할 수 없으므로 기존 조회를 사용한다.
   if (page < firstDateSeekPage || !where.length || !where.every(clause => clause === `${date} >= ?` || clause === `${date} < ?`)) return;
   // 기존 바인딩에서 두 경계를 읽어 URL과 같은 배타적 종료일을 보존한다.
@@ -198,10 +210,10 @@ export function rangedDatePage(
       WHERE section = '${section}' AND bucket > '0'${bucketBounds.map(bound => " AND " + bound).join("")}
     ),
     totals AS MATERIALIZED (
-      SELECT COALESCE(sum(count), 0) AS total, COALESCE(sum(collected), 0) AS collected FROM range_buckets
+      SELECT COALESCE(sum(count), 0)${totalCast} AS total, COALESCE(sum(collected), 0)${totalCast} AS collected FROM range_buckets
     ),
     range_offset AS MATERIALIZED (
-      SELECT (max(1, min(?, (total + ${pageSize - 1}) / ${pageSize})) - 1) * ${pageSize} AS front FROM totals
+      SELECT (${max}(1, ${min}(?, (total + ${pageSize - 1}) / ${pageSize})) - 1) * ${pageSize} AS front FROM totals
     ),
     range_anchor AS MATERIALIZED (
       SELECT substr(bucket, 2) AS start, finish - count AS previous
@@ -214,7 +226,7 @@ export function rangedDatePage(
     ),
     paged AS MATERIALIZED (
       SELECT ${keys}, collected_at, latest_id, ${date} AS sortValue
-      FROM ${table} INDEXED BY ${index} WHERE ${visible} AND (${date} IS NULL) = 0
+      FROM ${table}${hint} WHERE ${visible} AND ${postgres ? `${date} IS NOT NULL` : `(${date} IS NULL) = 0`}
         AND ${date} >= COALESCE((SELECT start FROM range_anchor), ?)${typeof upper === "string" ? ` AND ${date} < ?` : ""}
       ORDER BY ${date} ASC, ${keys}
       LIMIT ${pageSize} OFFSET (SELECT front - COALESCE((SELECT previous FROM range_anchor), 0) FROM range_offset)

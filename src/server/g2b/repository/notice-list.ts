@@ -94,11 +94,16 @@ export function noticeFields(raw: unknown) {
  * @throws Turso에서 함수 등록 또는 조회문 준비가 실패한 경우.
  */
 export function openNoticeList(db: G2bDatabase) {
+  // JSON 값과 배열 조건을 현재 DB의 연산자로 읽는다.
+  const postgres = db.dialect === "postgres";
+  const regionOrder = postgres ? "value::jsonb #>> '{}'" : "json_extract(value, '$')";
+  const budgetValue = postgres ? "(CASE WHEN jsonb_typeof(fields::jsonb -> 'budget') = 'number' THEN (fields::jsonb ->> 'budget')::numeric END)"
+    : "json_extract(fields, '$.budget')";
   // 화면별로 한 건 이상 사용 중인 선택지의 원래 값을 조회한다.
   const choices = db.prepare(`
     SELECT value FROM g2b_notice_list_options
     WHERE kind = ? AND (CASE WHEN ? THEN visible ELSE total END) > 0
-    ORDER BY json_extract(value, '$')
+    ORDER BY ${regionOrder}
   `);
 
   return {
@@ -147,8 +152,12 @@ export function openNoticeList(db: G2bDatabase) {
       // 최종 부분 일치에 전달하는 동일한 검색어로 후보 조각을 계산한다.
       const keyword = search ? searchText(search) : "";
       if (search) {
-        const match =
-          query.search.field === "number"
+        const match = postgres ? (query.search.field === "number"
+          ? "strpos(lower(number || revision), ?) > 0"
+          : query.search.field === "agency"
+            ? "EXISTS (SELECT 1 FROM jsonb_array_elements_text(fields::jsonb -> 'agencies') WHERE strpos(value, ?) > 0)"
+            : "strpos(fields::jsonb ->> 'searchTitle', ?) > 0")
+          : query.search.field === "number"
             ? "instr(lower(number || revision), ?) > 0"
             : query.search.field === "agency"
               ? "EXISTS (SELECT 1 FROM json_each(fields, '$.agencies') WHERE instr(value, ?) > 0)"
@@ -158,31 +167,34 @@ export function openNoticeList(db: G2bDatabase) {
       }
       // 날짜 경계는 게시일 열과 제출 시작일 인덱스의 표현식에 직접 적용한다.
       appendCollectionDateRange(where, values, "posted", query.filters.posted);
-      appendCollectionDateRange(where, values, "json_extract(fields, '$.submission')", query.filters.submission);
+      appendCollectionDateRange(where, values, postgres ? "(fields::jsonb ->> 'submission')" : "json_extract(fields, '$.submission')", query.filters.submission);
       // 예산은 JSON에 저장한 숫자에 기존의 포함 범위를 적용한다.
       const budget = query.filters.budget;
       if (budget && ("from" in budget || "to" in budget)) {
         // 최솟값이 지정된 경우 같거나 큰 예산을 선택한다.
         if (budget.from !== undefined) {
-          where.push("json_extract(fields, '$.budget') >= ?");
+          where.push(`${budgetValue} >= ?`);
           values.push(budget.from);
         }
         // 최댓값이 지정된 경우 같거나 작은 예산을 선택한다.
         if (budget.to !== undefined) {
-          where.push("json_extract(fields, '$.budget') <= ?");
+          where.push(`${budgetValue} <= ?`);
           values.push(budget.to);
         }
       }
       const selected = query.filters.region;
       if (Array.isArray(selected) && selected.length) {
         where.push(
-          "(json_extract(fields, '$.unrestrictedRegion') = 1 OR EXISTS (SELECT 1 FROM json_each(fields, '$.regions') WHERE value IN (SELECT value FROM json_each(?))))",
+          postgres
+            ? "((fields::jsonb ->> 'unrestrictedRegion') IN ('1', 'true') OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(fields::jsonb -> 'regions') WHERE value IN (SELECT value FROM jsonb_array_elements_text(?::jsonb))))"
+            : "(json_extract(fields, '$.unrestrictedRegion') = 1 OR EXISTS (SELECT 1 FROM json_each(fields, '$.regions') WHERE value IN (SELECT value FROM json_each(?))))",
         );
         values.push(JSON.stringify(selected));
       }
       const business = query.filters.business;
       if (Array.isArray(business) && business.length) {
-        where.push("+json_extract(fields, '$.business') IN (SELECT value FROM json_each(?))");
+        where.push(postgres ? "(fields::jsonb ->> 'business') IN (SELECT value FROM jsonb_array_elements_text(?::jsonb))"
+          : "+json_extract(fields, '$.business') IN (SELECT value FROM json_each(?))");
         values.push(JSON.stringify(business));
       }
       const [field, direction] = query.sort.split("-");

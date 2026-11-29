@@ -42,10 +42,11 @@ export class PostgresDatabase {
    * 연결 하나에서 작업을 시작하고 성공 시 커밋하며 실패 시 롤백한다.
    * 중첩 호출은 바깥 트랜잭션을 공유하고 최종 상태는 바깥 호출에서 결정한다.
    * @param run 커밋되기 전에 완료해야 하는 비동기 DB 작업.
+   * @param write 쓰기 작업이면 true. 읽기 전용 작업은 한 반복 읽기 스냅샷을 사용한다.
    * @returns 트랜잭션에 반영된 작업의 결과.
    * @throws 연결, SQL 또는 작업 실패를 전달한다. 롤백 실패 시 연결을 폐기한다.
    */
-  async transaction<T>(run: () => Promise<T>): Promise<T> {
+  async transaction<T>(run: () => Promise<T>, write = true): Promise<T> {
     // 바깥 트랜잭션이 있으면 커밋 책임을 공유한다.
     if (this.scope.getStore()) return run();
 
@@ -54,7 +55,7 @@ export class PostgresDatabase {
     let discard = false;
     try {
       // 작업과 그 내부 쿼리를 같은 연결에 묶는다.
-      await connection.query("BEGIN");
+      await connection.query(write ? "BEGIN" : "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
       const result = await this.scope.run(connection, run);
       // 커밋에 성공한 뒤 호출자에게 작업 결과를 전달한다.
       await connection.query("COMMIT");

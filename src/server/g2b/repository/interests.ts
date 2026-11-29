@@ -5,7 +5,7 @@ import { COLLECTION_LIST_PAGE_SIZE } from "@/shared/config/collection-list";
 import { g2bNumber } from "@/shared/model/g2b/g2b-number";
 import { isInterestType, type InterestItem, type InterestKey, type InterestType } from "@/shared/model/g2b/interest";
 import type { G2bDatabase } from "./database";
-import { openG2bRepository } from "./turso";
+import { openG2bRepository } from "./collection-repository";
 
 /** 업무 키의 세 부분을 같은 순서로 비교해 조회·삭제·중복 판단에 사용한다. */
 const keyCondition = "business_type = ? AND business_number = ? AND business_revision = ?";
@@ -49,6 +49,11 @@ function titleOrFallback(value: unknown, fallback: string) {
  * @returns 상태 확인, 등록, 일괄 제거 및 목록 조회 함수.
  */
 export function openInterests(db: G2bDatabase) {
+  // 원본 확인과 관심 등록 동안 PostgreSQL에서 잠글 업무별 저장 테이블을 고정한다.
+  const sourceTables = {
+    "order-plans": "order_plans", "prior-specs": "prior_specs", notices: "notices",
+    "contract-requests": "contract_requests", contracts: "contracts", "opening-results": "opening_results",
+  } satisfies Record<InterestType, string>;
   // 기본 키로 사용자의 단일 관심 상태를 확인한다.
   const exists = db.prepare(`SELECT EXISTS (SELECT 1 FROM g2b_interests WHERE user_id = ? AND ${keyCondition}) AS subscribed`);
   // 같은 키로 중복 요청이 도착하면 첫 등록의 제목과 등록일시를 보존한다.
@@ -129,6 +134,15 @@ export function openInterests(db: G2bDatabase) {
     async add(userId: string, key: InterestKey) {
       // 원본 확인과 관심 등록 사이에 다른 쓰기가 원본을 삭제하지 못하도록 한다.
       return db.transaction(async () => {
+        // PostgreSQL의 삭제 트리거가 관심 등록과 엇갈리지 않도록 현재 원본 행을 잠근다.
+        if (db.dialect === "postgres") {
+          const table = sourceTables[key.type];
+          // 개찰결과는 같은 공고·차수에 속한 모든 개찰진행차수를 보호한다.
+          const numberOnly = key.type === "order-plans" || key.type === "prior-specs";
+          const rows = await db.prepare(`SELECT 1 FROM ${table} WHERE number = ?
+            ${numberOnly ? "" : "AND revision = ?"} FOR KEY SHARE`).all(...(numberOnly ? [key.number] : [key.number, key.revision]));
+          if (!rows.length) return false;
+        }
         // 대상 확인을 마친 시점의 제목을 등록에 사용한다.
         const title = await sourceTitle(key);
         // 원본이 없으면 쓰기 없이 실패를 돌려준다.
@@ -182,7 +196,7 @@ export function openInterests(db: G2bDatabase) {
         const page = Math.min(requestedPage, totalPages);
         // 최신순 인덱스의 순서대로 한 페이지의 표시 데이터를 읽는다.
         const rows = await db.prepare(`SELECT business_type AS type, business_number AS number,
-          business_revision AS revision, title, registered_at AS registeredAt
+          business_revision AS revision, title, registered_at AS "registeredAt"
           FROM g2b_interests WHERE ${where}
           ORDER BY registered_at DESC, business_type, business_number, business_revision LIMIT ? OFFSET ?`)
           .all(...args, COLLECTION_LIST_PAGE_SIZE, (page - 1) * COLLECTION_LIST_PAGE_SIZE);

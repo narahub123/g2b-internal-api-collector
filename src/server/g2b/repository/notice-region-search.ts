@@ -20,12 +20,14 @@ export function withNoticeRegionKeys<T>(
       WHERE section = 'notices' AND scope = 'all'`).get();
     const limit = Math.min(256, Math.floor(Number(population?.total ?? 0) / 50));
     if (!limit) return run();
+    // 선택 지역을 JSON 배열로 바인딩하고 문자열 원소를 비교한다.
+    const regionsSql = db.dialect === "postgres" ? "jsonb_array_elements_text(?::jsonb)" : "json_each(?)";
     // 중복 제거 전에 제한을 적용해 다중 지역 및 제한 없음이 많은 경우도 탐색 비용을 제한한다.
     const matches = await db.prepare(`
       SELECT number, revision, opening_revision FROM g2b_notice_region_keys WHERE kind = 0 AND region = ''
       UNION ALL
       SELECT number, revision, opening_revision FROM g2b_notice_region_keys WHERE kind = 1
-        AND region IN (SELECT value FROM json_each(?))
+        AND region IN (SELECT value FROM ${regionsSql})
       LIMIT ?`).all(JSON.stringify(regions), limit);
     // 상한에 도달하면 기존 지역 조건을 기존 정렬 경로에서 실행한다.
     if (matches.length >= limit) return run();
@@ -40,16 +42,21 @@ export function withNoticeRegionKeys<T>(
  * @param table 저장소 설정에서 가져온 목록 테이블 이름.
  * @param condition 기존 검색, 지역 및 다른 필터 조건.
  * @param values 기존 조건의 자리표시자 순서에 맞춘 값.
+ * @param postgres PostgreSQL의 배열 및 조인 문법을 사용하면 true.
  * @returns 집계와 페이지에서 공유할 SQL 관계와 바인딩 값.
  */
-export function listKeySource(keys: string, table: string, condition: string, values: SQLInputValue[]) {
+export function listKeySource(keys: string, table: string, condition: string, values: SQLInputValue[], postgres = false) {
+  // 후보 키 배열은 업무 번호와 두 차수를 바인딩된 JSON에서 읽는다.
+  const keyRows = postgres
+    ? "SELECT DISTINCT value ->> 0 AS candidateNumber, value ->> 1 AS candidateRevision, value ->> 2 AS candidateOpening FROM jsonb_array_elements(?::jsonb)"
+    : `SELECT DISTINCT json_extract(value, '$[0]') AS candidateNumber,
+      json_extract(value, '$[1]') AS candidateRevision, json_extract(value, '$[2]') AS candidateOpening
+      FROM json_each(?)`;
   // 여러 선택값에 해당하는 목록 행도 복합 키 하나로 읽는다.
   const prefix = `candidate_keys AS MATERIALIZED (
-    SELECT DISTINCT json_extract(value, '$[0]') AS candidateNumber,
-      json_extract(value, '$[1]') AS candidateRevision, json_extract(value, '$[2]') AS candidateOpening
-    FROM json_each(?)
+    ${keyRows}
   ), matched AS MATERIALIZED (
-    SELECT listed.* FROM candidate_keys CROSS JOIN ${table} listed
+    SELECT listed.* FROM candidate_keys ${postgres ? "JOIN" : "CROSS JOIN"} ${table} listed
       ON listed.number = candidateNumber AND listed.revision = candidateRevision AND listed.opening_revision = candidateOpening
     WHERE ${condition}
   ), `;

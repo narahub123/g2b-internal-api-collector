@@ -4,7 +4,7 @@ const { createClient } = require("@libsql/client");
 require("../scripts/register-project-typescript.cjs");
 const { migrateG2bDatabase } = require("../src/server/g2b/repository/migrations");
 const { G2bDatabase } = require("../src/server/g2b/repository/database");
-const { openG2bRepository } = require("../src/server/g2b/repository/turso");
+const { openG2bRepository } = require("../src/server/g2b/repository/collection-repository");
 
 /** 동일한 업무구분을 가진 행의 수집 여부만 바꿔 선택지와 사용 건수를 검증한다. */
 test("개찰결과 업무구분은 수집된 진행차수만 한 번씩 센다", async () => {

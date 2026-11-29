@@ -6,7 +6,7 @@ require("../scripts/register-project-typescript.cjs");
 test("개찰결과 카드는 공고를 읽지 않고 복합 키로 미수집 건수를 집계한다", async () => {
   const { migrateG2bDatabase } = require("../src/server/g2b/repository/migrations");
   const { G2bDatabase } = require("../src/server/g2b/repository/database");
-  const { openG2bRepository } = require("../src/server/g2b/repository/turso");
+  const { openG2bRepository } = require("../src/server/g2b/repository/collection-repository");
   const client = createClient({ url: "file::memory:" });
   try {
     await migrateG2bDatabase(client);
@@ -53,7 +53,7 @@ test("개찰결과 카드는 공고를 읽지 않고 복합 키로 미수집 건
 test("발주계획 카드가 목록과 같은 건수를 반환하고 시도 번호별로 공고를 탐색한다", async () => {
   const { migrateG2bDatabase } = require("../src/server/g2b/repository/migrations");
   const { G2bDatabase } = require("../src/server/g2b/repository/database");
-  const { openG2bRepository } = require("../src/server/g2b/repository/turso");
+  const { openG2bRepository } = require("../src/server/g2b/repository/collection-repository");
   const { orderPlanUnprocessableStatus } = require("../src/shared/config/g2b-order-plan");
   const client = createClient({ url: "file::memory:" });
   try {
@@ -146,7 +146,7 @@ test("Turso 스키마 적용은 재실행할 수 있고 실행권을 한 워커�
   const { pathToFileURL } = require("node:url");
   const { migrateG2bDatabase } = require("../src/server/g2b/repository/migrations");
   const { G2bDatabase, NoticeWorkerLeaseLostError, withNoticeWorkerToken } = require("../src/server/g2b/repository/database");
-  const { openG2bRepository } = require("../src/server/g2b/repository/turso");
+  const { openG2bRepository } = require("../src/server/g2b/repository/collection-repository");
   const { acquireNoticeWorkerLease } = require("../src/server/g2b/repository/notice-worker-lease");
   const directory = mkdtempSync(join(tmpdir(), "g2b-lease-"));
   const options = { url: pathToFileURL(join(directory, "test.db")).href };

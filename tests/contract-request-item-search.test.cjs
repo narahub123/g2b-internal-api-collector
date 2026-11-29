@@ -4,7 +4,7 @@ const { createClient } = require("@libsql/client");
 require("../scripts/register-project-typescript.cjs");
 const { migrateG2bDatabase } = require("../src/server/g2b/repository/migrations");
 const { G2bDatabase } = require("../src/server/g2b/repository/database");
-const { openG2bRepository } = require("../src/server/g2b/repository/turso");
+const { openG2bRepository } = require("../src/server/g2b/repository/collection-repository");
 
 /** 표시 품명에서만 조각을 만들고 목록 변경과 함께 동기화하는지 검증한다. */
 test("계약요청 세부품명 트라이그램은 표시 조건과 기존 부분 일치를 유지한다", async () => {

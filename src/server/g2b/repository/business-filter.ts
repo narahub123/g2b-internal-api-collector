@@ -101,10 +101,15 @@ export async function withBusinessKeys<T>(
 
     // 매핑 또는 표현식 인덱스로 선택값에 해당하는 목록 키만 찾는다.
     const { table, multiple, visibleOnly } = businessLists[section];
-    const selected = "IN (SELECT value FROM json_each(?))";
+    // PostgreSQL은 배열 원소를 텍스트로 펼쳐 기존 값과 같은 형식으로 비교한다.
+    const postgres = db.dialect === "postgres";
+    const selected = postgres ? "IN (SELECT value FROM jsonb_array_elements_text(?::jsonb))"
+      : "IN (SELECT value FROM json_each(?))";
+    const value = postgres ? "(fields::jsonb ->> 'business')" : businessValue;
+    const hint = postgres ? "" : ` INDEXED BY ${table}_business`;
     const source = multiple
       ? `g2b_list_business_keys WHERE section = '${section}' AND business ${selected}`
-      : `${table} INDEXED BY ${table}_business WHERE ${businessValue} ${selected}${visibleOnly ? " AND visible = 1" : ""}`;
+      : `${table}${hint} WHERE ${value} ${selected}${visibleOnly ? " AND visible = 1" : ""}`;
     // 중복 제거 전 상한으로 매핑 읽기를 제한하고 포화되면 기존 쿼리로 돌아간다.
     const matches = await db.prepare(`SELECT number, revision, opening_revision FROM ${source} LIMIT ?`).all(JSON.stringify(filter), limit);
     if (matches.length >= limit) return run();

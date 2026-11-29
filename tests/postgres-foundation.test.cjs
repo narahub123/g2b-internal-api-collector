@@ -127,6 +127,17 @@ test("로컬 PostgreSQL 초기 설치와 큐 집계가 일관된다", { skip: !l
   try {
     const { rows: versions } = await db.execute("SELECT version FROM g2b_schema_migrations ORDER BY version");
     assert.deepEqual(versions, [1, 2, 3, 4, 5].map((version) => ({ version })));
+    /** 목록의 기준 조회와 후속 페이지가 하나의 읽기 스냅샷을 유지하는지 확인한다. */
+    await db.transaction(async () => {
+      // 읽기 트랜잭션의 첫 조회 이후 독립 연결에서 같은 집계 행을 갱신한다.
+      const first = await db.execute("SELECT pending FROM g2b_notice_queue_counts WHERE id = 1");
+      await pool.query("UPDATE g2b_notice_queue_counts SET pending = 1 WHERE id = 1");
+      const second = await db.execute("SELECT pending FROM g2b_notice_queue_counts WHERE id = 1");
+      // 뒤이은 조회에는 트랜잭션의 최초 스냅샷이 남아 있어야 한다.
+      assert.deepEqual(second.rows, first.rows);
+    }, false);
+    // 큐 테스트가 사용하는 초기 상태를 복원한다.
+    await pool.query("UPDATE g2b_notice_queue_counts SET pending = 0 WHERE id = 1");
     /** 쓰기 결과와 트리거의 파생 상태를 검증하고 롤백을 유도한다. */
     await assert.rejects(db.transaction(async () => {
       // 새 공고 작업은 생성 ID와 함께 대기 건수에 반영된다.
@@ -454,5 +465,166 @@ test("PostgreSQL 인증 가입과 공고 요청 및 실행권은 동시 요청�
     } finally {
       await pool.end();
     }
+  }
+});
+
+/** 기존 저장소 진입점에서 원본과 조회 데이터가 함께 저장되는지 검증한다. */
+test("PostgreSQL 업무 원본과 사업자 수집 저장소를 실행한다", { skip: !localUrl }, async () => {
+  // 임시 로컬 연결을 확인하고 실제 마이그레이션으로 테이블을 준비한다.
+  const url = new URL(localUrl);
+  assert.ok(["postgres:", "postgresql:"].includes(url.protocol) && ["127.0.0.1", "[::1]"].includes(url.hostname) && !url.search);
+  const { execFileSync } = require("node:child_process");
+  const { Pool } = require("pg");
+  const { G2bDatabase } = require("../src/server/g2b/repository/database");
+  const { PostgresDatabase } = require("../src/server/g2b/repository/postgres-database");
+  const { openG2bRepository } = require("../src/server/g2b/repository/collection-repository");
+  const { openBusinessInformation } = require("../src/server/g2b/repository/business-information");
+  const { openInterests } = require("../src/server/g2b/repository/interests");
+  const pool = new Pool({ connectionString: localUrl });
+  const db = new G2bDatabase(new PostgresDatabase(pool));
+  const store = openG2bRepository(db);
+  const business = openBusinessInformation(db);
+  const collectedAt = "2026-01-02T00:00:00Z";
+  const notice = { number: "STORAGE-BID", revision: "000", collectedAt, title: "원본 공고",
+    payload: { dmItemMap: { bidPbancNo: "STORAGE-BID", bidPbancOrd: "000", prcmBsneSeCd: "01", oderPlanNo: "STORAGE-PLAN" } } };
+  const rollback = new Error("업무 저장 검증 롤백");
+  try {
+    // 후속 통합 테스트가 빈 스키마를 검증하므로 이 테스트의 스키마가 설치된 상태에서만 실행한다.
+    execFileSync(process.execPath, ["scripts/g2b-postgres-migrate.cjs"], { env: { ...process.env, DATABASE_URL_UNPOOLED: localUrl } });
+    /** 각 저장 진입점이 정상 원본과 조회 데이터를 반영한 뒤 테스트 변경을 롤백한다. */
+    await assert.rejects(db.transaction(async () => {
+      // 원본 저장 후 같은 키의 오래된 응답은 현재 공고를 덮어쓰지 않는다.
+      await store.save(notice);
+      await store.save({ ...notice, title: "이전 공고", collectedAt: "2026-01-01T00:00:00Z" });
+      assert.deepEqual(await store.findUsableNotice(notice), notice);
+      assert.equal((await store.list()).find(({ number }) => number === notice.number).title, notice.title);
+      assert.deepEqual(await store.findNoticesForOrderPlan("STORAGE-PLAN"), [{ number: notice.number, revision: notice.revision }]);
+      // 공고 화면의 검색과 모의공고 제외 조건을 실제 목록 진입점으로 확인한다.
+      const { parseNoticeListQuery } = require("../src/entities/notice/model/notice-list-query");
+      const notices = store.collectionAttempts.noticeList;
+      const publicScope = { excludeMockNotices: true };
+      const noticePage = await notices.page(parseNoticeListQuery({ field: "title", q: "원본" },
+        await notices.regions(publicScope), await notices.businesses(publicScope)), publicScope);
+      assert.equal(noticePage.rows[0]?.number, notice.number);
+
+      // 발주계획 첨부는 일치하는 수집 시각에 한 번만 반영하고 원본 payload를 보존한다.
+      const plan = { number: "STORAGE-PLAN", collectedAt, payload: { dlOderPlanM: { bizNm: "발주계획" } } };
+      const attachments = { dlUntyAtchFileL: [] };
+      await store.saveOrderPlan(plan);
+      await store.saveOrderPlanAttachments(plan.number, collectedAt, attachments);
+      await store.saveOrderPlanAttachments(plan.number, collectedAt, { dlUntyAtchFileL: [{ atchFileSqno: 1 }] });
+      assert.deepEqual(await store.findOrderPlan(plan.number), { ...plan, attachments });
+      // 발주계획의 사업명 검색은 첨부가 추가된 원본과 같은 목록 키를 반환한다.
+      const { parseOrderPlanListQuery } = require("../src/entities/order-plan/model/order-plan-list-query");
+      const plans = store.collectionAttempts.orderPlanList;
+      const planPage = await plans.page(parseOrderPlanListQuery({ field: "title", q: "발주" }, await plans.businesses()));
+      assert.equal(planPage.rows[0]?.number, plan.number);
+
+      // 각 업무의 키와 원본 형식을 그대로 저장하고 상세 진입점에서 복원한다.
+      const spec = { number: "STORAGE-SPEC", collectedAt, payload: { dlBfSpecM: {
+        bfSpecNm: "사전규격", prcmBsneSeCd: "01", alotBgtPrspAmt: 500, specRlsDt: "2026/01/02 10:00",
+      } } };
+      const contract = { number: "STORAGE-CONTRACT", revision: "00", collectedAt, detail: {
+        ctrtNm: "계약", prcmBsneSeCd: "05", dmstUntyGrpNm: "테스트기관", frstCtrtDt: "20260102",
+      } };
+      const request = { number: "STORAGE-REQUEST", revision: "000", collectedAt,
+        detail: { bizNm: "계약 요청", prcmBsneAreaCd: "조070001", prcmBsneAreaNm: "물품" },
+        items: [{ dtlsPrnm: "테스트 물품" }] };
+      const opening = { number: notice.number, revision: notice.revision, openingRevision: "001", collectedAt, results: [] };
+      await store.savePriorSpec(spec);
+      await store.saveContract(contract);
+      await store.saveContractRequest(request);
+      await store.saveOpeningResult(opening);
+      assert.deepEqual(await store.findPriorSpec(spec.number), spec);
+      assert.deepEqual(await store.findContract(contract), contract);
+      // 계약 목록은 화면과 같은 URL 파서로 제목 검색, 날짜 범위와 깊은 페이지 보정을 실행한다.
+      const { parseContractListQuery } = require("../src/entities/contract/model/contract-list-query");
+      const contractList = store.collectionAttempts.contractList;
+      const options = await contractList.businesses();
+      const titlePage = await contractList.page(parseContractListQuery({ q: "계약", field: "title", business: "05" }, options));
+      assert.equal(titlePage.rows[0]?.number, contract.number);
+      assert.equal(titlePage.rows[0]?.title, contract.detail.ctrtNm);
+      const deepPage = await contractList.page(parseContractListQuery({ page: "65", sort: "date-asc" }, options));
+      assert.equal(deepPage.page, 1);
+      assert.equal(deepPage.rows[0]?.number, contract.number);
+      const rangePage = await contractList.page(parseContractListQuery({ page: "65", sort: "date-asc",
+        dateFrom: "2026-01-01", dateTo: "2026-01-03" }, options));
+      assert.equal(rangePage.rows[0]?.number, contract.number);
+      assert.deepEqual(await store.findContractRequest(request), request);
+      // 계약요청은 여러 품목 중 일치하는 요청을 한 행으로 반환한다.
+      const { parseContractRequestListQuery } = require("../src/entities/contract-request/model/contract-request-list-query");
+      const requests = store.collectionAttempts.contractRequestList;
+      const requestPage = await requests.page(parseContractRequestListQuery({ field: "item", q: "물품" }, await requests.businesses()));
+      assert.deepEqual(requestPage.rows.map(({ number }) => number), [request.number]);
+      assert.deepEqual(await store.findOpeningResult(opening), opening);
+      assert.deepEqual(await store.listOpeningResults(notice), [opening]);
+      // 사전규격의 예산 경계와 개찰결과의 연결 공고 제목을 화면 조회 경로로 확인한다.
+      const { parsePriorSpecListQuery } = require("../src/entities/prior-spec/model/prior-spec-list-query");
+      const specs = store.collectionAttempts.priorSpecList;
+      const specOptions = await specs.businesses();
+      assert.equal((await specs.page(parsePriorSpecListQuery({ budgetFrom: "500", budgetTo: "500" }, specOptions))).rows[0]?.number, spec.number);
+      assert.equal((await specs.page(parsePriorSpecListQuery({ budgetFrom: "501" }, specOptions))).rows.length, 0);
+      const { parseOpeningResultListQuery } = require("../src/entities/opening-result/model/opening-result-list-query");
+      const openings = store.collectionAttempts.openingResultList;
+      const openingPage = await openings.page(parseOpeningResultListQuery({ field: "title", q: notice.title }, await openings.businesses()));
+      assert.equal(openingPage.rows[0]?.openingRevision, opening.openingRevision);
+      assert.equal(openingPage.rows[0]?.title, notice.title);
+      assert.ok(Object.values(await store.getCollectionCounts()).every((count) => Number.isInteger(count) && count >= 1));
+      // 여섯 업무 카드가 목록 투영의 수집 건수를 정수로 읽는지 확인한다.
+      for (const section of ["notices", "order-plans", "prior-specs", "opening-results", "contracts", "contract-requests"]) {
+        const counts = await store.collectionAttempts.counts(section);
+        assert.ok(counts.collected >= 1, section);
+        assert.equal(counts.total, counts.collected + counts.uncollected, section);
+      }
+
+      // 저장 직전 남긴 실패 이력은 같은 업무 키로 다시 수집할 수 있다.
+      const target = { section: "notices", number: notice.number, revision: notice.revision };
+      const attempt = await store.collectionAttempts.start(target);
+      const noticeKey = { number: notice.number, revision: notice.revision, openingRevision: "" };
+      assert.equal((await store.collectionDeletion.snapshot("notices", noticeKey)).blocked, true);
+      await store.collectionAttempts.finish(attempt, "failed", "테스트 실패");
+      assert.deepEqual(await store.collectionAttempts.retryTarget(attempt), target);
+      assert.equal((await store.collectionAttempts.latestNoticeFailure(notice.number, notice.revision)).error, "테스트 실패");
+
+      // 사업자 등록, 중복 등록, 수집 결과 저장, 조회와 마지막 연결 삭제를 실행한다.
+      await db.execute("INSERT INTO auth_users (id, email, nickname) VALUES ('storage-test-user', 'storage@example.test', '테스트')");
+      // 공고가 삭제되면 연결된 사용자 관심 항목과 실패 이력도 같이 정리된다.
+      const interests = openInterests(db);
+      const interestKey = { type: "notices", number: notice.number, revision: notice.revision };
+      assert.equal(await interests.add("storage-test-user", interestKey), true);
+      assert.equal(await interests.has("storage-test-user", interestKey), true);
+      assert.equal((await interests.list("storage-test-user", "notices", 1)).items[0].title, notice.title);
+      const deletion = await store.collectionDeletion.snapshot("notices", noticeKey);
+      assert.equal(deletion.blocked, false);
+      assert.equal((await store.collectionDeletion.remove("notices", [deletion.target])).ok, true);
+      assert.equal(await interests.has("storage-test-user", interestKey), false);
+      assert.equal(await store.collectionAttempts.retryTarget(attempt), "missing");
+      // 차수가 없는 발주계획도 PostgreSQL의 조인 조건으로 관련 시도를 찾아 삭제한다.
+      const planAttempt = await store.collectionAttempts.start({ section: "order-plans", number: plan.number });
+      await store.collectionAttempts.finish(planAttempt, "failed");
+      const planDeletion = await store.collectionDeletion.snapshot("order-plans", { number: plan.number, revision: "", openingRevision: "" });
+      assert.equal((await store.collectionDeletion.remove("order-plans", [planDeletion.target])).ok, true);
+      assert.equal(await store.findOrderPlan(plan.number), null);
+      const id = await business.register("storage-test-user", "2208162517");
+      assert.equal(await business.register("storage-test-user", "2208162517"), id);
+      const now = Date.now();
+      const claimed = await business.claim(id, "storage-token", now, now + 60_000, "2026-01-02");
+      assert.equal(claimed.length, 7);
+      assert.deepEqual(await business.claim(id, "storage-other", now + 1, now + 60_000, "2026-01-02", true), []);
+      assert.equal(await business.complete(id, "basic", "storage-token", [{ corpNm: "검증업체" }]), "saved");
+      assert.equal((await business.listForUser("storage-test-user"))[0].name, "검증업체");
+      const detail = await business.detailForUser("storage-test-user", id);
+      assert.deepEqual(detail.sections.basic, { status: "succeeded", items: [{ corpNm: "검증업체" }] });
+      assert.equal(await business.removeRegistration("storage-test-user", id, "2208162517"), true);
+      assert.equal(await business.detailForUser("storage-test-user", id), undefined);
+      throw rollback;
+    }), (error) => {
+      // SQL 및 단언 오류의 원인을 그대로 출력한다.
+      if (error !== rollback) throw error;
+      return true;
+    });
+  } finally {
+    // 테스트의 독립 연결을 종료한다.
+    await pool.end();
   }
 });

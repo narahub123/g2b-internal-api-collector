@@ -37,7 +37,10 @@ export function orderPlanFields(data: unknown) {
  */
 export function openOrderPlanList(db: G2bDatabase) {
   // 사용 중인 코드와 라벨 조합만 읽어 기존 표시 규칙을 적용한다.
-  const businesses = db.prepare(`SELECT json_extract(pair, '$[0]') AS code, json_extract(pair, '$[1]') AS label
+  // 업무구분 집계에 저장된 코드와 라벨을 각 DB의 JSON 연산자로 읽는다.
+  const options = db.dialect === "postgres" ? "pair::jsonb ->> 0 AS code, pair::jsonb ->> 1 AS label"
+    : "json_extract(pair, '$[0]') AS code, json_extract(pair, '$[1]') AS label";
+  const businesses = db.prepare(`SELECT ${options}
     FROM g2b_order_plan_list_businesses WHERE uses > 0`);
 
   return {
@@ -62,12 +65,17 @@ export function openOrderPlanList(db: G2bDatabase) {
      * @throws Turso에서 검색 또는 집계에 실패한 경우.
      */
     async page(query: CollectionListQuery) {
+      // 검색과 페이지 보정에 사용할 DB 방언을 선택한다.
+      const postgres = db.dialect === "postgres";
+      const position = postgres ? "strpos" : "instr";
+      const min = postgres ? "least" : "min";
+      const max = postgres ? "greatest" : "max";
       const where: string[] = [];
       const values: SQLInputValue[] = [];
       if (query.search.query) {
         const column = query.search.field === "number" ? "lower(number)"
           : query.search.field === "agency" ? "agency" : "sortTitle";
-        where.push(`instr(${column}, ?) > 0`);
+        where.push(`${position}(${column}, ?) > 0`);
         values.push(searchText(query.search.query));
       }
       // 공개일 범위는 일시 열을 그대로 비교해 기존 인덱스로 탐색한다.
@@ -88,7 +96,8 @@ export function openOrderPlanList(db: G2bDatabase) {
       }
       const selected = query.filters.business;
       if (Array.isArray(selected) && selected.length) {
-        where.push("+json_extract(fields, '$.business') IN (SELECT value FROM json_each(?))");
+        where.push(postgres ? "(fields::jsonb ->> 'business') IN (SELECT value FROM jsonb_array_elements_text(?::jsonb))"
+          : "+json_extract(fields, '$.business') IN (SELECT value FROM json_each(?))");
         values.push(JSON.stringify(selected));
       }
       const [field, direction] = query.sort.split("-");
@@ -96,17 +105,17 @@ export function openOrderPlanList(db: G2bDatabase) {
       const order = field === "title" ? "sortTitle" : "released";
       const ascending = direction === "asc";
       // 기본 날짜순 예산 단독 요청만 범위에 따라 페이지 조회 경로를 고른다.
-      const adaptiveBudget = order === "released" && !ascending && where.length > 0 && where.every((clause) => clause.startsWith("budget "));
+      const adaptiveBudget = !postgres && order === "released" && !ascending && where.length > 0 && where.every((clause) => clause.startsWith("budget "));
       // 결합 필터와 다른 정렬은 예산 인덱스 도입 전의 후보 탐색을 유지한다.
-      const filters = adaptiveBudget ? where : where.map((clause) => clause.startsWith("budget ") ? "+" + clause : clause);
+      const filters = postgres || adaptiveBudget ? where : where.map((clause) => clause.startsWith("budget ") ? "+" + clause : clause);
       const criteria = ["visible = 1", ...filters].join(" AND ");
-      const sortDirection = ascending ? "ASC NULLS LAST" : "DESC";
+      const sortDirection = ascending ? "ASC NULLS LAST" : postgres ? "DESC NULLS LAST" : "DESC";
       // 기본 날짜 오름차순은 빈 날짜가 마지막에 오도록 인덱스와 같은 순서로 후보를 읽는다.
       const pageOrder = order === "released" && ascending
         ? "(released IS NULL) ASC, released ASC"
         // 미수집은 전체 제목 인덱스를 훑지 않도록 기존 상태별 탐색을 유지한다.
         : order === "sortTitle" && query.status === "uncollected"
-          ? `+${order} ${sortDirection}`
+          ? `${postgres ? "" : "+"}${order} ${sortDirection}`
           : order === "sortTitle" && ascending
             ? "(sortTitle IS NULL) ASC, sortTitle ASC"
             : `${order} ${sortDirection}`;
@@ -121,7 +130,7 @@ export function openOrderPlanList(db: G2bDatabase) {
       return withListSearch(db, "order-plans", query.search, (grams) => withBusinessKeys(
         db, "order-plans", query.filters.business, Boolean(grams.length || query.filters.released), async (candidateKeys) => {
         // 후보 제한이 가능하면 동일한 일치 집합을 집계와 페이지에 전달한다.
-        const source = numberSearchSource("order-plans", grams, criteria, values, candidateKeys);
+        const source = numberSearchSource("order-plans", grams, criteria, values, candidateKeys, postgres);
         // 기본 조회는 사전 집계 한 행을 사용하고 검색·필터 조회는 조건에 맞는 키를 센다.
         const totals = where.length
           ? `SELECT COUNT(*) AS total, COUNT(collected_at) AS collected FROM ${source.filtered}`
@@ -134,16 +143,16 @@ export function openOrderPlanList(db: G2bDatabase) {
           && (Array.isArray(query.filters.business) && query.filters.business.length > 0) && where.some(clause => clause.startsWith("released "));
         // 조건 없는 미수집 날짜순은 전체 목록 대신 상태별 인덱스에서 페이지 키를 읽는다.
         const pageSource = order === "released" && ascending && query.status === "uncollected" && !where.length && !source.prefix
-          ? `g2b_order_plan_list INDEXED BY g2b_order_plan_list_uncollected_asc WHERE ` + criteria + " AND TRUE AND"
+          ? `g2b_order_plan_list${postgres ? "" : " INDEXED BY g2b_order_plan_list_uncollected_asc"} WHERE ` + criteria + " AND TRUE AND"
           : compoundDateOrder
-            ? `g2b_order_plan_list INDEXED BY g2b_order_plan_list_released_asc WHERE (released IS NULL) = 0 AND ` + criteria + " AND"
+            ? `g2b_order_plan_list${postgres ? " WHERE released IS NOT NULL" : " INDEXED BY g2b_order_plan_list_released_asc WHERE (released IS NULL) = 0"} AND ` + criteria + " AND"
             : source.page;
         const defaultPage = `paged AS MATERIALIZED (
             SELECT number, revision, opening_revision, collected_at, latest_id, ${order} AS sortValue
             FROM ${pageSource} ${status}
             ORDER BY ${compoundDateOrder ? order + " ASC" : pageOrder}, number, revision, opening_revision
             LIMIT ${pageSize} OFFSET (
-              SELECT (max(1, min(?, ((${selectedCountSql}) + ${pageSize - 1}) / ${pageSize})) - 1) * ${pageSize} FROM totals
+              SELECT (${max}(1, ${min}(?, ((${selectedCountSql}) + ${pageSize - 1}) / ${pageSize})) - 1) * ${pageSize} FROM totals
             )
           )`;
         // 좁은 예산은 예산 인덱스로 탐색하고 넓은 예산은 기존 날짜 인덱스 순서대로 읽는다.
@@ -158,20 +167,20 @@ export function openOrderPlanList(db: G2bDatabase) {
         const seekDatePage = order === "released" && ascending && query.page >= firstDateSeekPage
           && query.status === "total" && !where.length;
         // 예산 분기와 기본 조회를 포함한 모든 경로는 같은 응답을 조립한다.
-        const pageSql = seekDatePage ? dateBucketPageSql("order-plans") : adaptiveBudget ? budgetPage : defaultPage;
+        const pageSql = seekDatePage ? dateBucketPageSql("order-plans", postgres) : adaptiveBudget ? budgetPage : defaultPage;
         // 날짜 범위만 적용한 관리자 전체 목록은 구간 집계와 기존 날짜 인덱스를 사용한다.
         const rangePage = order === "released" && ascending && query.status === "total" && !source.prefix
-          ? rangedDatePage("order-plans", where, values, query.page)
+          ? rangedDatePage("order-plans", where, values, query.page, postgres)
           : undefined;
         // 기존 조회와 날짜 구간 조회는 최종 행 조립을 공유한다.
         const pageCtes = rangePage?.sql ?? `${source.prefix}totals AS MATERIALIZED (${totals}), ${pageSql}`;
         const sql = `WITH ${pageCtes}
-          SELECT paged.number, paged.revision, paged.opening_revision AS openingRevision,
-            paged.collected_at AS collectedAt, COALESCE(NULLIF(TRIM(json_extract(saved.data, '$.payload.dlOderPlanM.bizNm')), ''), json_extract(saved.data, '$.payload.dlOderPlanM.itemNm')) AS title,
-            CAST(json_extract(saved.data, '$.payload.dlOderPlanM.prcmBsneSeCd') AS TEXT) AS businessCode,
-            json_extract(saved.data, '$.payload.dlOderPlanM.prcmBsneSeCdNm') AS businessLabel,
-            attempt.id, attempt.started_at AS startedAt, attempt.status, attempt.error, paged.sortValue,
-            totals.total, totals.collected, ${selectedCountSql} AS selectedCount, attempt.diagnostics
+          SELECT paged.number, paged.revision, paged.opening_revision AS "openingRevision",
+            paged.collected_at AS "collectedAt", COALESCE(NULLIF(TRIM(${postgres ? "saved.data::jsonb #>> '{payload,dlOderPlanM,bizNm}'" : "json_extract(saved.data, '$.payload.dlOderPlanM.bizNm')"}), ''), ${postgres ? "saved.data::jsonb #>> '{payload,dlOderPlanM,itemNm}'" : "json_extract(saved.data, '$.payload.dlOderPlanM.itemNm')"}) AS title,
+            CAST(${postgres ? "saved.data::jsonb #>> '{payload,dlOderPlanM,prcmBsneSeCd}'" : "json_extract(saved.data, '$.payload.dlOderPlanM.prcmBsneSeCd')"} AS TEXT) AS "businessCode",
+            ${postgres ? "saved.data::jsonb #>> '{payload,dlOderPlanM,prcmBsneSeCdNm}'" : "json_extract(saved.data, '$.payload.dlOderPlanM.prcmBsneSeCdNm')"} AS "businessLabel",
+            attempt.id, attempt.started_at AS "startedAt", attempt.status, attempt.error, paged.sortValue AS "sortValue",
+            totals.total, totals.collected, ${selectedCountSql} AS "selectedCount", attempt.diagnostics
           FROM totals LEFT JOIN paged ON TRUE
           LEFT JOIN order_plans saved ON paged.collected_at IS NOT NULL AND saved.number = paged.number
           LEFT JOIN g2b_collection_attempts attempt ON attempt.id = paged.latest_id
@@ -180,14 +189,16 @@ export function openOrderPlanList(db: G2bDatabase) {
         const args = source.args ? [...source.args, query.page] : adaptiveBudget ? [...values, query.page, "all", ...values, ...values] : [...values, ...values, query.page];
         const rows = await db.prepare(sql).all(...(rangePage?.args ?? args)) as
           (CollectionListRow & { total: number; collected: number; selectedCount: number })[];
-        const { total, collected, selectedCount } = rows[0];
+        // 두 드라이버의 집계와 시도 키를 기존 숫자 계약으로 변환한다.
+        const [total, collected, selectedCount] = [rows[0].total, rows[0].collected, rows[0].selectedCount].map(Number);
         const totalPages = Math.ceil(selectedCount / pageSize);
         // 기존 응답 구조를 유지하고 집계용 빈 행은 목록에서 제외한다.
         return {
           counts: { total, collected, uncollected: total - collected },
           page: Math.max(1, Math.min(query.page, totalPages)),
           totalPages,
-          rows: rows.filter((row) => row.number !== null),
+          rows: rows.filter((row) => row.number !== null).map((row) => ({ ...row, id: row.id == null ? null : Number(row.id),
+            total: Number(row.total), collected: Number(row.collected), selectedCount: Number(row.selectedCount) })),
         };
       }));
     },

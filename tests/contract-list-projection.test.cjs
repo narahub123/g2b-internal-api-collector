@@ -4,7 +4,7 @@ const { createClient } = require("@libsql/client");
 require("../scripts/register-project-typescript.cjs");
 const { migrateG2bDatabase } = require("../src/server/g2b/repository/migrations");
 const { G2bDatabase } = require("../src/server/g2b/repository/database");
-const { openG2bRepository } = require("../src/server/g2b/repository/turso");
+const { openG2bRepository } = require("../src/server/g2b/repository/collection-repository");
 
 /** 저장 계약과 수집 시도의 키를 독립적으로 유지하고 선택지·집계와 함께 되돌리는지 검증한다. */
 test("계약현황 목록의 복합 키, 최신 이력, 집계와 선택지를 유지한다", async () => {

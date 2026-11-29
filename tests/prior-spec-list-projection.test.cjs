@@ -4,7 +4,7 @@ const { createClient } = require("@libsql/client");
 require("../scripts/register-project-typescript.cjs");
 const { migrateG2bDatabase } = require("../src/server/g2b/repository/migrations");
 const { G2bDatabase } = require("../src/server/g2b/repository/database");
-const { openG2bRepository } = require("../src/server/g2b/repository/turso");
+const { openG2bRepository } = require("../src/server/g2b/repository/collection-repository");
 
 /** 출처를 합치는 번호 검색이 중복, 접수번호 갱신과 다른 업무의 동일 키를 올바르게 처리하는지 확인한다. */
 test("사전규격 번호와 접수번호 조각을 같은 목록 키로 합친다", async () => {

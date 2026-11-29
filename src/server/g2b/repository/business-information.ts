@@ -25,7 +25,7 @@ class BusinessDataVersionChangedError extends Error {}
 
 /** 조달청 4개 테이블과 SMPP 통합 테이블을 확인된 버전의 사업자로 제한한다. */
 const businessItemsSql = `WITH target AS MATERIALIZED (
-  SELECT id FROM businesses WHERE id = :id AND data_version = :version
+  SELECT id FROM businesses WHERE id = ? AND data_version = ?
 )
 SELECT NULL AS kind, NULL AS payload FROM target UNION ALL ${[
   ...BUSINESS_API_KINDS.filter((kind) => !BUSINESS_APIS[kind].certificate).map((kind) =>
@@ -39,6 +39,24 @@ SELECT NULL AS kind, NULL AS payload FROM target UNION ALL ${[
  * @returns 등록 관계, 실행권 및 수집 결과를 저장하는 함수.
  */
 export function openBusinessInformation(db: G2bDatabase) {
+  // PostgreSQL에서는 JSON 배열을 행으로 펼치되 원본 문자열의 직렬화 형식을 보존한다.
+  const postgres = db.dialect === "postgres";
+  const companyName = postgres ? "p.payload::jsonb ->> 'corpNm'" : "json_extract(p.payload, '$.corpNm')";
+  const sourceRows = postgres
+    ? "SELECT ?::bigint, value ->> 'kind', 'running', value ->> 'date', ?::text, ?::bigint FROM jsonb_array_elements(?::jsonb)"
+    : "SELECT ?, value ->> '$.kind', 'running', value ->> '$.date', ?, ? FROM json_each(?)";
+  const payloadRows = postgres ? "jsonb_array_elements_text(?::jsonb)" : "json_each(?)";
+
+  /**
+   * 등록 관계와 업무 수집 실행권 변경을 사업자 행에서 직렬화한다.
+   * @param id 잠글 사업자의 내부 ID.
+   * @throws 쓰기 트랜잭션에서 행을 잠그지 못한 경우.
+   */
+  async function lockBusiness(id: number) {
+    // SQLite의 쓰기 트랜잭션은 이미 같은 DB의 쓰기를 직렬화한다.
+    if (postgres) await db.prepare("SELECT id FROM businesses WHERE id = ? FOR UPDATE").get(id);
+  }
+
   /**
    * 공유 사업자를 찾거나 생성하고 현재 사용자와 연결한다.
    * @param userId 인증된 서비스 사용자 ID.
@@ -47,8 +65,10 @@ export function openBusinessInformation(db: G2bDatabase) {
    * @throws 사업자 또는 연결을 저장하지 못하면 DB 오류를 전달한다.
    */
   async function register(userId: string, number: string) {
-    // 번호가 이미 있으면 공유 행을 재사용한다.
-    await db.execute({ sql: "INSERT INTO businesses(registration_number) VALUES (?) ON CONFLICT DO NOTHING", args: [number] });
+    // PostgreSQL은 번호 충돌 시 행을 잠그고 값을 그대로 유지해 마지막 연결 삭제와 직렬화한다.
+    const existing = postgres ? "ON CONFLICT (registration_number) DO UPDATE SET registration_number = excluded.registration_number WHERE FALSE"
+      : "ON CONFLICT DO NOTHING";
+    await db.execute({ sql: `INSERT INTO businesses(registration_number) VALUES (?) ${existing}`, args: [number] });
     // 조회와 연결을 한 문장으로 처리하고 같은 사용자의 중복 등록을 허용한다.
     const result = await db.execute({
       sql: `INSERT INTO user_businesses(user_id, business_id)
@@ -88,6 +108,8 @@ export function openBusinessInformation(db: G2bDatabase) {
   async function removeRegistration(userId: string, id: number, number: string) {
     // 연결 해제와 마지막 연결 판단을 같은 쓰기 트랜잭션으로 묶는다.
     return db.transaction(async () => {
+      // 공유 연결의 마지막 사용자를 같은 잠금 안에서 판단한다.
+      await lockBusiness(id);
       // 사용자 연결과 확인 당시 번호가 모두 일치할 때만 삭제한다.
       const removed = await db.execute({
         sql: `DELETE FROM user_businesses WHERE user_id = ? AND business_id = ?
@@ -117,8 +139,8 @@ export function openBusinessInformation(db: G2bDatabase) {
   async function listForUser(userId: string) {
     // 현재 사용자 연결을 읽고 각 사업자의 기본정보에서 첫 유효 업체명만 가져온다.
     const rows = await db.prepare(`SELECT u.business_id, b.registration_number,
-      (SELECT NULLIF(trim(json_extract(p.payload, '$.corpNm')), '') FROM business_basic p
-        WHERE p.business_id = u.business_id AND NULLIF(trim(json_extract(p.payload, '$.corpNm')), '') IS NOT NULL
+      (SELECT NULLIF(trim(${companyName}), '') FROM business_basic p
+        WHERE p.business_id = u.business_id AND NULLIF(trim(${companyName}), '') IS NOT NULL
         ORDER BY p.payload LIMIT 1) AS name
       FROM user_businesses u JOIN businesses b ON b.id = u.business_id
       WHERE u.user_id = ? ORDER BY u.business_id`).all(userId);
@@ -151,7 +173,7 @@ export function openBusinessInformation(db: G2bDatabase) {
    */
   async function itemsForVersion(id: number, version: string): Promise<BusinessItems> {
     // 단일 SQL 스냅샷에서 버전 일치 표시와 업무 행을 함께 읽는다.
-    const { rows } = await db.execute({ sql: businessItemsSql, args: { id, version } });
+    const { rows } = await db.execute({ sql: businessItemsSql, args: [id, version] });
     // 일치 표시조차 없으면 빈 응답으로 캐시하지 않고 호출부에 재조회 신호를 보낸다.
     if (!rows.length) throw new BusinessDataVersionChangedError();
 
@@ -222,20 +244,22 @@ export function openBusinessInformation(db: G2bDatabase) {
    * @throws 실행권을 저장하지 못하면 DB 오류를 전달한다.
    */
   async function claim(id: number, token: string, now: number, until: number, referenceDate: string, refresh = false) {
+    // 전체 갱신의 사전 확인과 실제 실행권 확보 사이에 다른 요청이 끼어들지 않게 한다.
+    await lockBusiness(id);
     // 전체 갱신은 유효한 실행권이 하나라도 있으면 일부만 확보하지 않는다.
     if (refresh && await db.prepare(`SELECT 1 FROM business_collection
       WHERE business_id = ? AND status = 'running' AND lease_until > ? LIMIT 1`).get(id, now)) return [];
 
-    // 각 API 정의에서 기준일 적용 대상을 정하고 SQLite에 한 번에 전달한다.
+    // 각 API 정의에서 기준일 적용 대상을 정하고 DB에 한 번에 전달한다.
     const sources = BUSINESS_API_KINDS.map((kind) => ({ kind, date: BUSINESS_APIS[kind].certificate ? referenceDate : null }));
     // 누락 또는 실패 항목과 이전 실행이 만료된 항목만 현재 실행권으로 전환한다.
     const result = await db.execute({
       sql: `INSERT INTO business_collection(business_id, kind, status, reference_date, lease_token, lease_until)
-            SELECT ?, value ->> '$.kind', 'running', value ->> '$.date', ?, ? FROM json_each(?) WHERE true
+            ${sourceRows} WHERE true
             ON CONFLICT(business_id, kind) DO UPDATE SET status = 'running',
               reference_date = excluded.reference_date, lease_token = excluded.lease_token, lease_until = excluded.lease_until
             WHERE business_collection.status = 'failed' OR
-              (? = 1 AND business_collection.status = 'succeeded') OR
+              (CAST(? AS INTEGER) = 1 AND business_collection.status = 'succeeded') OR
               (business_collection.status = 'running' AND business_collection.lease_until <= ?)
             RETURNING kind`,
       args: [id, token, until, JSON.stringify(sources), refresh ? 1 : 0, now],
@@ -256,6 +280,8 @@ export function openBusinessInformation(db: G2bDatabase) {
   async function complete(id: number, kind: BusinessApi, token: string, items: BusinessItem[]) {
     // 쓰기 트랜잭션에서 실행권 확인과 업무 데이터 교체를 묶는다.
     return db.transaction(async (): Promise<"saved" | "lease-lost"> => {
+      // 완료 트리거가 갱신하는 사업자 행을 실행권보다 먼저 잠근다.
+      await lockBusiness(id);
       // 실행권을 잃은 요청은 후속 시도의 데이터나 상태를 바꿀 수 없다.
       const updated = await db.execute({
         sql: `UPDATE business_collection SET status = 'succeeded', lease_token = NULL, lease_until = NULL,
@@ -276,8 +302,8 @@ export function openBusinessInformation(db: G2bDatabase) {
       const payloads = JSON.stringify(items.map((item) => JSON.stringify(item)));
       await db.execute({
         sql: certificate
-          ? `INSERT INTO ${table}(business_id, kind, payload) SELECT ?, ?, value FROM json_each(?) WHERE true ON CONFLICT DO NOTHING`
-          : `INSERT INTO ${table}(business_id, payload) SELECT ?, value FROM json_each(?) WHERE true ON CONFLICT DO NOTHING`,
+          ? `INSERT INTO ${table}(business_id, kind, payload) SELECT ?, ?, value FROM ${payloadRows} WHERE true ON CONFLICT DO NOTHING`
+          : `INSERT INTO ${table}(business_id, payload) SELECT ?, value FROM ${payloadRows} WHERE true ON CONFLICT DO NOTHING`,
         args: [...scopeArgs, payloads],
       });
       // 업무 행 반영을 끝내고 트랜잭션이 커밋되면 호출부에 완료 결과를 전달한다.
