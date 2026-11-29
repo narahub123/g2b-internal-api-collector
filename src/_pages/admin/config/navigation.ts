@@ -3,6 +3,7 @@ import {
   ADMIN_G2B_PATH,
   ADMIN_HOME_PATH,
   ADMIN_MANAGE_PATH,
+  ADMIN_ATTACHMENT_EXTRACTION_PATH,
   ADMIN_DICTIONARIES_PATH,
   ADMIN_INDUSTRY_LAW_PATH,
   ADMIN_LEGAL_DISTRICTS_PATH,
@@ -122,6 +123,8 @@ export const ADMIN_NAVIGATION: NavigationItem[] = [
     children: [
       // 관리 영역에서 공고 수집 작업과 처리 상태를 확인한다.
       { href: NOTICE_QUEUE_PATH, label: "공고 수집 큐" },
+      // 첨부파일 자동 추출 설정의 전용 화면으로 이동한다.
+      { href: ADMIN_ATTACHMENT_EXTRACTION_PATH, label: "첨부파일 추출 설정" },
       // 수집된 사전 목록을 조회하고 관리하는 페이지로 이동한다.
       {
         href: ADMIN_DICTIONARIES_PATH,
