@@ -29,7 +29,7 @@ export async function AttachmentExtractionSettings() {
   // 같은 카드 안에 설정 편집 폼 또는 조회 실패를 표시한다.
   return (
     <Card>
-      <CardHeader><CardTitle>첨부파일 추출 설정</CardTitle></CardHeader>
+      <CardHeader><CardTitle>첨부파일 추출</CardTitle></CardHeader>
       <CardContent>
         {settings ? <AttachmentExtractionSettingsForm settings={settings} />
           : <p role="alert">첨부파일 추출 설정을 불러오지 못했습니다.</p>}
