@@ -21,7 +21,7 @@ async function verifyMigration(t) {
     DROP VIEW g2b_notice_automatic_state;
     DROP TABLE dictionary_jobs; DROP TABLE dictionary_worker;
     DROP TABLE dictionary_schedule_state; DROP TABLE collection_schedule_settings;
-    DELETE FROM g2b_schema_migrations WHERE version = 44;
+    DELETE FROM g2b_schema_migrations WHERE version IN (44, 45);
     UPDATE g2b_notice_automatic SET enabled = 1, interval = 120, startMinute = '202611270310',
       generation = 9, immediate = 1, nextAt = 123 WHERE id = 1;
   `);

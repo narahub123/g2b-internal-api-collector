@@ -746,6 +746,8 @@ test('자동 수집 설정 API에서 시작과 중단을 접수하고 워커가 
 function openConcurrentSqlite(path) {
   const { DatabaseSync } = require('node:sqlite');
   const connection = new DatabaseSync(path);
+  // 격리 테스트 DB에서만 libSQL과 같은 스키마 편집 기능을 사용한다.
+  connection.enableDefensive(false);
   const execute = async (query) => {
     const { sql, args = [] } = typeof query === 'string' ? { sql: query } : query;
     const statement = connection.prepare(sql);

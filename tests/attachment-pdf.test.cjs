@@ -110,7 +110,15 @@ test('일회 워커가 수동 호출 실패를 복구하고 선점 기한 이후
         payload: { dmItemMap: { bidPbancNo: number, bidPbancOrd: '000', prcmBsneSeCd: '03', untyAtchFileNo: group } },
         documents: { attachments: { dlUntyAtchFileL: [{
           untyAtchFileNo: group, atchFileSqno: 1, orgnlAtchFileNm: 'test.pdf', scrnIndtYn: 'Y', fileSz: bytes.length,
-        }] } },
+          atchFileKndCd: '첨020297',
+        }, ...(number === 'R26BK01830377' ? [
+          // 문서 종류 또는 형식만 일치하는 파일과 미분류·미지원·PDF 대체 후보를 추가한다.
+          { atchFileSqno: 2, orgnlAtchFileNm: '규격서.pdf', atchFileKndCd: '첨020033' },
+          { atchFileSqno: 3, orgnlAtchFileNm: '별도.docx', atchFileKndCd: '첨020297' },
+          { atchFileSqno: 4, orgnlAtchFileNm: '미분류.pdf' },
+          { atchFileSqno: 5, orgnlAtchFileNm: '공고.zip', atchFileKndCd: '첨020297' },
+          { atchFileSqno: 6, orgnlAtchFileNm: '규격서.HWP', atchFileKndCd: '첨020297' },
+        ].map((row) => ({ untyAtchFileNo: group, scrnIndtYn: 'Y', ...row })) : [])] } },
       };
       await db.prepare("INSERT INTO notices(number,revision,collected_at,data,query_data) VALUES (?,'000','test',?,'{}')")
         .run(number, JSON.stringify(notice));
@@ -118,6 +126,9 @@ test('일회 워커가 수동 호출 실패를 복구하고 선점 기한 이후
         .run(number);
     }
     await db.prepare("UPDATE g2b_notice_jobs SET status = 'succeeded'").run();
+    // 공고서와 PDF·HWP만 허용해 두 조건과 기존의 PDF 우선 규칙을 함께 검증한다.
+    const { writeAttachmentExtractionSettings } = require('../src/server/g2b/repository/attachment-extraction-settings');
+    await writeAttachmentExtractionSettings(db, { enabled: true, documentKinds: ['첨020297'], fileFormats: ['pdf', 'hwp'] });
     const owner = { section: 'notices', number: 'R26BK01830378', revision: '000' };
     const [manualFile] = await listAttachmentJobs(owner);
     process.env.ATTACHMENT_WORKER_MODE = 'github-actions';
@@ -149,11 +160,18 @@ test('일회 워커가 수동 호출 실패를 복구하고 선점 기한 이후
     clock.mock.restore();
     assert.equal((await queue.status(manualFile.id)).status, 'succeeded');
     assert.equal((await db.prepare("SELECT COUNT(*) AS count FROM g2b_attachment_jobs WHERE status = 'pending'").get()).count, 1);
+    // 기존 대기 작업은 계속 실행하되, 다음 자동 이벤트는 비활성 설정으로 빈 목록을 등록한다.
+    await writeAttachmentExtractionSettings(db, { enabled: false, documentKinds: ['첨020297'], fileFormats: ['pdf', 'hwp'] });
+    await db.prepare("INSERT INTO g2b_attachment_events(section,number,revision,completion_id) VALUES ('notices',?,'000',1)")
+      .run(owner.number);
     global.fetch = async (url) => {
       assert.match(String(url), /R26BK01830377/);
       return new Response(bytes, { headers: { 'Content-Type': 'application/pdf' } });
     };
     await runAttachmentWorker(stop.signal, { once: true });
+    // 제외 파일을 받거나 해시만 남긴 작업이 없고 이벤트는 정상 소비됐다.
+    assert.equal((await db.prepare("SELECT COUNT(*) AS count FROM g2b_attachment_jobs").get()).count, 2);
+    assert.equal((await db.prepare("SELECT COUNT(*) AS count FROM g2b_attachment_events").get()).count, 0);
     assert.equal(await requestAttachment(owner, manualFile.id, '', form), '추출 완료');
     assert.equal(dispatches, 1);
     const jobs = await db.prepare("SELECT status, hash, result_id FROM g2b_attachment_jobs WHERE status = 'succeeded'").all();
@@ -178,14 +196,15 @@ test('일회 워커가 수동 호출 실패를 복구하고 선점 기한 이후
       FROM g2b_attachment_document_units WHERE result_id = 1 AND unit_number = 1`);
     assert.match(lookup.rows[0].detail, /SEARCH .* USING INDEX/);
 
-    await t.test('registered non-PDF extractor uses automatic and manual jobs and the preview API', async () => {
+    await t.test('일반 문서 추출기는 자동·수동 큐와 미리보기를 공유한다', async () => {
       const directory = await mkdtemp(join(tmpdir(), 'attachment-extractor-test-'));
       const entrypoint = join(directory, 'extract.cjs');
       try {
         await writeFile(entrypoint, "const text = require('node:fs').readFileSync(process.argv[2], 'utf8');\n" +
           "process.send({ result: { units: [text, ''] } }, () => process.disconnect());\n");
-        const extractor = { ...pdfExtractor, format: 'testdoc', version: 'v1', entrypoint };
-        const resolveExtractor = (filename) => filename.endsWith('.testdoc') ? extractor : undefined;
+        // 등록된 DOCX에 테스트 추출기를 연결해 파일 형식 필터와 공통 처리 흐름을 확인한다.
+        const extractor = { ...pdfExtractor, format: 'docx', version: 'v1', entrypoint };
+        const resolveExtractor = (filename) => /\.docx$/i.test(filename) ? extractor : undefined;
         const testQueue = openAttachmentQueue(db, undefined, resolveExtractor);
         const text = 'test document';
         const numbers = ['R26BK01830379', 'R26BK01830380'];
@@ -193,20 +212,29 @@ test('일회 워커가 수동 호출 실패를 복구하고 선점 기한 이후
           const notice = {
             payload: { dmItemMap: { bidPbancNo: number, bidPbancOrd: '000', prcmBsneSeCd: '03', untyAtchFileNo: group } },
             documents: { attachments: { dlUntyAtchFileL: [{
-              untyAtchFileNo: group, atchFileSqno: 1, orgnlAtchFileNm: 'test.testdoc', scrnIndtYn: 'Y', fileSz: Buffer.byteLength(text),
+              untyAtchFileNo: group, atchFileSqno: 1, orgnlAtchFileNm: 'test.DOCX', scrnIndtYn: 'Y', fileSz: Buffer.byteLength(text),
+              atchFileKndCd: number === numbers[0] ? '첨020297' : undefined,
             }] } },
           };
           await db.prepare("INSERT INTO notices(number,revision,collected_at,data,query_data) VALUES (?,'000','test',?,'{}')")
             .run(number, JSON.stringify(notice));
         }
+        // 빈 목록으로 한 이벤트를 소비한 뒤 DOCX를 선택한 다음 이벤트만 접수한다.
+        await writeAttachmentExtractionSettings(db, { enabled: true, documentKinds: [], fileFormats: ['docx'] });
         await db.prepare("INSERT INTO g2b_attachment_events(section,number,revision,completion_id) VALUES ('notices',?,'000',1)")
+          .run(numbers[0]);
+        global.fetch = async () => assert.fail('빈 선택의 파일을 다운로드했다');
+        await runAttachmentWorker(stop.signal, { once: true, resolveExtractor });
+        const [autoFile] = await listAttachmentJobs({ ...owner, number: numbers[0] });
+        assert.ok(!(await testQueue.status(autoFile.id)));
+        await writeAttachmentExtractionSettings(db, { enabled: true, documentKinds: ['첨020297'], fileFormats: ['docx'] });
+        await db.prepare("INSERT INTO g2b_attachment_events(section,number,revision,completion_id) VALUES ('notices',?,'000',2)")
           .run(numbers[0]);
         const manualOwner = { ...owner, number: numbers[1] };
         const [testFile] = await listAttachmentJobs(manualOwner);
         assert.equal((await testQueue.enqueue(testFile, true)).job.mode, 'extract');
         global.fetch = async () => new Response(text);
         await runAttachmentWorker(stop.signal, { once: true, resolveExtractor });
-        const [autoFile] = await listAttachmentJobs({ ...owner, number: numbers[0] });
         const manual = await testQueue.status(testFile.id);
         const automatic = await testQueue.status(autoFile.id);
         assert.equal(manual.status, 'succeeded');
@@ -215,7 +243,7 @@ test('일회 워커가 수동 호출 실패를 복구하고 선점 기한 이후
         const { loadAttachmentPreviewLookup } = require('../src/_pages/admin/g2b/ui/attachment-preview-data');
         const lookup = await loadAttachmentPreviewLookup(manualOwner);
         const preview = lookup(testFile.source, testFile.group, testFile.seq);
-        assert.equal(preview.format, 'testdoc');
+        assert.equal(preview.format, 'docx');
         assert.equal(preview.unitCount, 2);
         const { GET } = require('../app/api/g2b/attachment-results/[resultId]/pages/[page]/route');
         const response = await GET(new Request('http://localhost', {

@@ -1,7 +1,10 @@
 import { businessKeySchema, businessSectionSchema } from "./business-filter";
 import { businessInformationSchema } from "./business-information-schema";
 import { interestSchema } from "./interest-schema";
-import type { Client } from "@libsql/client";
+import type { Client, Transaction } from "@libsql/client";
+import {
+  attachmentDocumentKinds, attachmentExtractionKey, attachmentFileFormats,
+} from "@/shared/model/g2b/attachment-extraction-settings";
 import { orderPlanListSchema } from "./order-plan-list-schema";
 import { nameSearchSections, numberSearchSections, type NumberSearchSection } from "./number-search-config";
 import { nameSearchSectionSql, numberSearchSchema, numberSearchSectionSql } from "./number-search-schema";
@@ -917,9 +920,78 @@ export async function migrateG2bDatabase(client: Client): Promise<void> {
         INSERT INTO g2b_schema_migrations(version) VALUES (44);
       `);
     }
+    // 첨부 자동 등록 설정은 기존 공유 설정 테이블에만 추가한다.
+    const attachmentSettings = await transaction.execute("SELECT 1 FROM g2b_schema_migrations WHERE version = 45");
+    if (!attachmentSettings.rows.length) await addAttachmentExtractionSettings(transaction);
     // 모든 마이그레이션이 성공한 경우 스키마를 확정한다.
     await transaction.commit();
   } finally {
     transaction.close();
   }
+}
+
+/**
+ * 설정 테이블을 교체하지 않고 주기 제약을 변경한 뒤 첨부 설정을 초기화한다.
+ * @param transaction 기존 마이그레이션의 쓰기 트랜잭션.
+ * @throws 예상 스키마나 데이터와 다르거나 무결성 검증에 실패하면 전체 변경을 취소한다.
+ */
+async function addAttachmentExtractionSettings(transaction: Transaction) {
+  // 알려진 버전 44 정의와 일치할 때만 스키마를 직접 편집한다.
+  const expected = `CREATE TABLE collection_schedule_settings (
+          key TEXT PRIMARY KEY, enabled INTEGER NOT NULL CHECK (enabled IN (0,1)),
+          interval_seconds INTEGER NOT NULL CHECK (interval_seconds > 0), start_minute TEXT
+        )`;
+  // 기존 주기가 새 제약을 만족하는지 스키마 변경 전에 확인한다.
+  const { rows: [schema] } = await transaction.execute(`SELECT sql FROM sqlite_schema
+    WHERE type = 'table' AND name = 'collection_schedule_settings'`);
+  const invalid = await transaction.execute(`SELECT key FROM collection_schedule_settings
+    WHERE interval_seconds IS NULL OR typeof(interval_seconds) <> 'integer' OR interval_seconds <= 0 LIMIT 1`);
+  // 알 수 없는 스키마나 기존 데이터를 덮어쓰지 않고 마이그레이션을 중단한다.
+  if (typeof schema?.sql !== "string" || schema.sql.replace(/\s+/g, " ") !== expected.replace(/\s+/g, " ")
+    || invalid.rows.length) {
+    throw new Error("공용 설정 테이블의 기존 정의 또는 실행 주기를 확인해 주세요.");
+  }
+  // 기존 뷰와 참조를 유지하도록 주기 열의 제약 부분만 교체한다.
+  const updated = schema.sql.replace("INTEGER NOT NULL CHECK (interval_seconds > 0)",
+    "INTEGER CHECK (interval_seconds IS NULL OR (typeof(interval_seconds) = 'integer' AND interval_seconds > 0))");
+  const { rows: [version] } = await transaction.execute("PRAGMA schema_version");
+  const schemaVersion = Number(version?.schema_version);
+  // 스키마 재로딩에 필요한 버전과 교체 가능한 제약을 확보했는지 확인한다.
+  if (!Number.isSafeInteger(schemaVersion) || updated === schema.sql) {
+    throw new Error("공용 설정 테이블의 실행 주기 제약을 변경할 수 없습니다.");
+  }
+  // SQLite에 스키마 행 편집을 허용하고 연결 캐시가 새 정의를 읽도록 버전을 갱신한다.
+  await transaction.execute("PRAGMA writable_schema = ON");
+  try {
+    // 다른 스키마 객체는 수정하지 않고 확인한 정의 한 건만 교체한다.
+    const change = await transaction.execute({
+      sql: "UPDATE sqlite_schema SET sql = ? WHERE type = 'table' AND name = 'collection_schedule_settings' AND sql = ?",
+      args: [updated, schema.sql],
+    });
+    // 권한 문제나 예상치 못한 정의 변경은 커밋하지 않는다.
+    if (change.rowsAffected !== 1) throw new Error("공용 설정 테이블 정의를 갱신하지 못했습니다.");
+    await transaction.execute(`PRAGMA schema_version = ${schemaVersion + 1}`);
+  } finally {
+    // 편집을 해제하고 같은 연결에서도 갱신한 스키마를 다시 읽게 한다.
+    await transaction.execute("PRAGMA writable_schema = RESET");
+  }
+  // 앞으로 추가할 설정값을 JSON으로 확장할 수 있도록 기본 객체 열을 추가한다.
+  await transaction.execute("ALTER TABLE collection_schedule_settings ADD COLUMN options_json TEXT NOT NULL DEFAULT '{}'");
+  // 승인된 초기 정책으로 모든 기존 문서 종류와 지원 형식을 선택한다.
+  const options = JSON.stringify({ documentKinds: [...attachmentDocumentKinds.keys()], fileFormats: attachmentFileFormats });
+  await transaction.execute({
+    sql: `INSERT INTO collection_schedule_settings (key, enabled, interval_seconds, start_minute, options_json)
+      VALUES (?, 1, NULL, NULL, ?)`,
+    args: [attachmentExtractionKey, options],
+  });
+  // 기존 뷰가 같은 설정 행을 읽고 DB와 외래 키가 유효한 경우만 완료로 기록한다.
+  const notice = await transaction.execute("SELECT interval FROM g2b_notice_automatic_state WHERE id = 1");
+  const integrity = await transaction.execute("PRAGMA integrity_check");
+  const foreignKeys = await transaction.execute("PRAGMA foreign_key_check");
+  if (notice.rows.length !== 1 || integrity.rows.length !== 1 || integrity.rows[0].integrity_check !== "ok"
+    || foreignKeys.rows.length) {
+    throw new Error("첨부 설정 마이그레이션의 DB 무결성 검증에 실패했습니다.");
+  }
+  // 이력은 외부 트랜잭션이 다른 변경과 함께 확정한다.
+  await transaction.execute("INSERT INTO g2b_schema_migrations (version) VALUES (45)");
 }

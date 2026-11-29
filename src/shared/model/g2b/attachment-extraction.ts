@@ -34,7 +34,7 @@ export const pdfExtractor: AttachmentExtractor = {
 };
 
 // 동일 진입점을 사용해도 캐시와 화면에서는 원본 확장자를 구분한다.
-const supportedFormats = [
+export const supportedFormats: readonly string[] = [
   "pdf", "hwp", "hwpx", "hml", "hwpml", "xls", "xlsx", "docx", "pptx",
   "png", "jpg", "jpeg", "webp", "tif", "tiff", "gif", "bmp", "avif", "heic", "heif", "pcx", "dcx",
 ];

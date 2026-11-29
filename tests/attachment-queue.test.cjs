@@ -324,7 +324,8 @@ test('공고 공지 PDF는 본문 HWP보다 우선하며 제안요청 목록도 
   const files = await listAttachmentJobs({ section: 'notices', number, revision: '001' }, { find: async () => notice });
   assert.equal(files.length, 3);
   assert.deepEqual(preferredPdfFiles(files.find((file) => file.filename.endsWith('.hwp')), files).map((file) => file.filename), ['규격(안).PDF']);
-  assert.ok(files.some((file) => file.source === 'proposal'));
+  // 자동 등록은 제안요청 원본 코드를 판별에 사용한다.
+  assert.equal(files.find((file) => file.source === 'proposal')?.documentKind, '첨020109');
 });
 
 test('스트리밍 해시는 청크 구분과 무관하며 중단하거나 잘린 파일은 완료할 수 없다', async () => {

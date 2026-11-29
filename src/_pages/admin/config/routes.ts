@@ -6,7 +6,8 @@ export const ADMIN_G2B_PATH = `${ADMIN_HOME_PATH}/g2b`;
 // 관리 기능과 사전 목록 화면의 기준 경로다.
 export const ADMIN_MANAGE_PATH = `${ADMIN_HOME_PATH}/manage`;
 export const ADMIN_DICTIONARIES_PATH = `${ADMIN_MANAGE_PATH}/dictionaries`;
-export const NOTICE_QUEUE_PATH = `${ADMIN_G2B_PATH}/notice-queue`;
+// 공고 수집 큐는 공용 관리 기능 아래에서 접근한다.
+export const NOTICE_QUEUE_PATH = `${ADMIN_MANAGE_PATH}/notice-queue`;
 export const NOTICE_LIST_PATH = `${ADMIN_G2B_PATH}/notices`;
 // 업종 및 근거법규 목록 페이지의 경로다.
 export const ADMIN_INDUSTRY_LAW_PATH = `${ADMIN_DICTIONARIES_PATH}/industry-law`;

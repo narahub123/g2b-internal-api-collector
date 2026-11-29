@@ -101,7 +101,9 @@ export function parseInternalPage(value: unknown): URL | undefined {
  */
 export function isReturnablePage(path: string): boolean {
   const canonical = normalizePath(path);
-  if (["/", AUTH_SUCCESS_PATH, "/admin", "/admin/g2b", "/admin/g2b/notice-queue"].includes(canonical)) return true;
+  // 이전 큐 북마크와 현재 관리 영역 경로를 모두 내부 복귀 주소로 허용한다.
+  if (["/", AUTH_SUCCESS_PATH, "/admin", "/admin/g2b", "/admin/g2b/notice-queue",
+    "/admin/manage/notice-queue"].includes(canonical)) return true;
   // 정확히 등록된 마이페이지 메뉴에 복귀할 수 있다.
   if (myPageMenuPaths.has(canonical)) return true;
   const match = /^\/(admin\/)?g2b\/([^/]+)(.*)$/.exec(canonical);

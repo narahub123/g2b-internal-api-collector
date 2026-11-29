@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { open } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { getG2bDatabase } from "@/server/g2b/repository";
+import { readAttachmentExtractionSettings } from "@/server/g2b/repository/attachment-extraction-settings";
 import { openAttachmentQueue } from "@/server/g2b/repository/attachment-queue";
 import { openAttachmentDispatch } from "@/server/g2b/repository/attachment-dispatch";
 import {
@@ -169,7 +170,7 @@ export async function runAttachmentWorker(stopping: AbortSignal, options: {
     await cleanAbandonedAttachments();
     const resolveExtractor = options.resolveExtractor ?? findAttachmentExtractor;
     await drainAttachmentQueue(openAttachmentQueue(db, lease.token, resolveExtractor),
-      AbortSignal.any([stopping, lost.signal]), Boolean(options.once), resolveExtractor);
+      AbortSignal.any([stopping, lost.signal]), Boolean(options.once), resolveExtractor, db);
     lost.signal.throwIfAborted();
   } finally {
     heartbeat.abort();
@@ -178,8 +179,17 @@ export async function runAttachmentWorker(stopping: AbortSignal, options: {
   }
 }
 
+/**
+ * 신규 자동 등록 이벤트를 처리하고 공통 큐에서 선점한 작업을 실행한다.
+ * @param queue 현재 실행권으로 접근하는 첨부 큐.
+ * @param stopping 신규 선점을 중단할 신호.
+ * @param once 유휴 상태 또는 실행 한도에서 종료할지 여부.
+ * @param resolveExtractor 선점 작업의 추출기 조회 함수.
+ * @param db 자동 등록 시 최신 설정을 읽을 DB 연결.
+ * @throws 일회 실행에서 큐 접근이나 실패 기록을 완료하지 못한 경우.
+ */
 async function drainAttachmentQueue(queue: Queue, stopping: AbortSignal, once: boolean,
-  resolveExtractor: typeof findAttachmentExtractor) {
+  resolveExtractor: typeof findAttachmentExtractor, db: ReturnType<typeof getG2bDatabase>) {
   // 시간 한도는 새 작업을 받는 데만 적용한다. 다운로드·추출의 취소 신호와 분리한다.
   const deadline = once ? performance.now() + ATTACHMENT_ADMISSION_TIMEOUT_MS : Infinity;
   const canStart = () => !stopping.aborted && performance.now() < deadline;
@@ -190,7 +200,21 @@ async function drainAttachmentQueue(queue: Queue, stopping: AbortSignal, once: b
       if (event) {
         try {
           const files = await listAttachmentJobs({ section: event.section, number: event.number, revision: event.revision });
-          await queue.consume(event, files.filter((file) => !preferredPdfFiles(file, files).length));
+          // 설정 저장과 신규 접수의 순서를 보장하도록 조회와 접수를 같은 쓰기 트랜잭션에 묶는다.
+          await db.transaction(async () => {
+            // 이벤트별로 최신 설정을 읽고 비활성화 상태에서는 빈 목록으로 소비한다.
+            const settings = await readAttachmentExtractionSettings(db);
+            const eligible = settings.enabled ? files.filter((file) => {
+              // 기존 추출기 조회를 사용해 확장자를 같은 규칙으로 정규화한다.
+              const extractor = findAttachmentExtractor(file.filename);
+              // 두 선택과 전체 후보에 대한 PDF 우선 규칙을 모두 만족해야 한다.
+              return file.documentKind !== undefined && settings.documentKinds.includes(file.documentKind)
+                && extractor !== undefined && settings.fileFormats.includes(extractor.format)
+                && !preferredPdfFiles(file, files).length;
+            }) : [];
+            // 분류와 다운로드 함수는 기존 작업 페이로드에 저장하지 않는다.
+            await queue.consume(event, eligible.map(({ documentKind, resolve, ...job }) => job));
+          });
         } catch (error) {
           // 자동 인계 오류가 이미 등록된 수동 작업을 막지 않게 한다.
           const message = error instanceof Error ? error.message : String(error);

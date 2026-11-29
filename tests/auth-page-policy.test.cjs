@@ -28,6 +28,7 @@ test("페이지 정책은 정확한 경로 경계와 세 역할의 접근을 판
     ["/", [true, true, true]], ["/login", [true, false, false]], ["/signup/", [true, false, false]],
     ["/mypage", [false, true, true]], ["/g2b/notices/one/000", [false, true, true]],
     ["/admin", [false, false, true]], ["/admin/g2b/notice-queue", [false, false, true]],
+    ["/admin/manage/notice-queue", [false, false, true]],
     ["/administrator", [false, true, true]], ["/login/other", [false, true, true]],
     ["/auth/google/callback", [true, true, true]], ["/auth/unknown/callback", [false, true, true]],
   ]) {
@@ -45,6 +46,9 @@ test("복귀는 외부 주소와 현재 경로, 인증 경로 및 권한을 잃�
   ];
   assert.equal(findReturnDestination(history, "/admin/g2b?tab=1", "USER"), allowed);
   assert.equal(findReturnDestination(["/admin/g2b", "/admin"], "/admin/g2b?tab=1", "ADMIN"), "/admin");
+  // 관리 영역으로 옮긴 큐도 페이지 번호를 보존해 복귀할 수 있다.
+  assert.equal(findReturnDestination(["/admin/manage/notice-queue?page=2"], "/admin", "ADMIN"),
+    "/admin/manage/notice-queue?page=2");
   assert.equal(findReturnDestination(["/admin/g2b", "/no-such-route", "/auth/error", "/auth/return", "/g2b/notices"], "/admin", "USER"), "/mypage");
   assert.equal(findReturnDestination(["/?section=notices&page=4"], "/admin", "USER"), "/?section=notices&page=4");
 });
