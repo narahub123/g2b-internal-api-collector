@@ -54,11 +54,26 @@ export function normalizeBusinessNumber(input: string) {
 /**
  * 설정한 자격 증명의 원문과 자주 사용되는 URL 인코딩 표기를 진단 원문에서 제거한다.
  * @param value 길이를 자르기 전 오류 메시지 또는 중첩 진단 필드.
- * @returns 서비스 키와 DB 인증 토큰이 마스킹된 문자열.
+ * @returns 서비스 키, DB 연결 문자열 및 비밀번호가 마스킹된 문자열.
  */
 function redactCredentials(value: string) {
-  // 외부 기관의 키와 수집 상태 저장에 사용하는 DB 인증 토큰을 함께 제거한다.
+  // 외부 서비스 키와 기존 DB 인증값을 마스킹 대상으로 모은다.
   const keys = [process.env.PPS_USER_INFO_SERVICE_KEY, process.env.SMPP_CERT_INFO_SERVICE_KEY, process.env.TURSO_AUTH_TOKEN];
+  // 새 DB의 풀링·직접 연결 문자열과 분리되어 표시될 수 있는 비밀번호를 추가한다.
+  for (const configuredUrl of [process.env.DATABASE_URL, process.env.DATABASE_URL_UNPOOLED]) {
+    // 비어 있는 환경 변수는 파싱할 필요가 없다.
+    const connectionString = configuredUrl?.trim();
+    if (!connectionString) continue;
+    // 파싱 여부와 관계없이 설정 원문을 숨긴다.
+    keys.push(connectionString);
+    try {
+      // URL에 포함된 비밀번호는 아래 인코딩 변형 검사에서도 숨긴다.
+      keys.push(new URL(connectionString).password);
+    } catch {
+      // 잘못된 URL의 경우 앞에서 추가한 설정 원문을 숨긴다.
+    }
+  }
+  // 진단 입력 전체를 대상으로 각 자격 증명을 제거한다.
   let redacted = value;
   for (const configured of keys) {
     // 비어 있는 값은 일반 오류 내용과 일치하지 않게 건너뛴다.

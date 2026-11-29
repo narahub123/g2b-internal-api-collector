@@ -72,7 +72,7 @@ export function validateSignupConsent(
  * @returns 기존 또는 신규 회원의 프로필이나 가입·확인이 필요한 상태.
  */
 export async function resolveEnrollment(
-  database: Pick<G2bDatabase, "execute" | "transaction">,
+  database: Pick<G2bDatabase, "execute" | "transaction"> & Partial<Pick<G2bDatabase, "dialect">>,
   purpose: "login" | "signup",
   identity: OAuthIdentity,
   consent: readonly SignupConsent[],
@@ -98,6 +98,13 @@ export async function resolveEnrollment(
      * @returns 추가 쓰기가 필요 없는 상태 또는 커밋할 신규 회원.
      */
     return await database.transaction(async (): Promise<EnrollmentResult> => {
+      // PostgreSQL에서는 같은 이메일의 후보 조회와 가입을 트랜잭션 잠금으로 직렬화한다.
+      if (database.dialect === "postgres") {
+        await database.execute({
+          sql: "SELECT pg_advisory_xact_lock(hashtextextended(lower(?), 640431))",
+          args: [email],
+        });
+      }
       // 쓰기 권한을 얻은 뒤 같은 OAuth 연결을 다시 조회한다.
       const linked = await repository.findUserByOAuth(provider, providerUserId);
       // 경쟁 요청이 먼저 가입했으면 계정 이메일만 확인하고 기존 회원으로 처리한다.
@@ -134,7 +141,7 @@ export async function resolveEnrollment(
   } catch (error) {
     // 저장 경쟁을 잃은 경우에만 같은 OAuth 고유 키의 기존 가입자로 처리한다.
     if (typeof error === "object" && error !== null && "code" in error
-      && /^(SQLITE_CONSTRAINT|SQLITE_BUSY)/.test(String(error.code))) {
+      && (error.code === "23505" || /^(SQLITE_CONSTRAINT|SQLITE_BUSY)/.test(String(error.code)))) {
       // 제약 또는 잠금 충돌 시 동일 OAuth 연결이 저장되었는지 확인한다.
       const linked = await repository.findUserByOAuth(provider, providerUserId);
       // 같은 연결이 먼저 저장된 경우 계정 이메일을 확인한 기존 회원을 반환한다.

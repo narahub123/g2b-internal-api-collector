@@ -45,8 +45,10 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
         failures = CASE WHEN status = 'retry_wait' THEN 0 ELSE failures END, input = ? WHERE id = ?`)
         .run(JSON.stringify(merged), id);
     } else {
-      id = Number((await db.prepare("INSERT INTO g2b_notice_jobs(number, revision, input, force) VALUES (?, ?, ?, ?)")
-        .run(number, revision, JSON.stringify(input), 1)).lastInsertRowid);
+      // 작업 등록과 같은 SQL에서 생성된 작업 ID를 받아 방문 이력에 연결한다.
+      const inserted = await db.prepare("INSERT INTO g2b_notice_jobs(number, revision, input, force) VALUES (?, ?, ?, ?) RETURNING id")
+        .get(number, revision, JSON.stringify(input), 1);
+      id = Number(inserted!.id);
     }
     await db.prepare("INSERT INTO g2b_notice_walk_visits (walk_id, number, revision, job_id) VALUES (?, ?, ?, ?)").run(walk, number, revision, id);
     return id;
@@ -114,8 +116,16 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
     await db.prepare("UPDATE g2b_notice_queue SET generation = generation + 1, maintenance = generation + 1 WHERE id = 1").run();
   }
 
+  /**
+   * 기간 탐색을 저장하고 방문 이력에 연결할 식별자를 받는다.
+   * @param source 기간 탐색을 시작한 수동 또는 자동 수집 출처.
+   * @returns 탐색을 등록한 문장에서 반환된 식별자.
+   * @throws 탐색을 저장하지 못한 경우.
+   */
   async function createWalk(source: NoticeSource = "manual") {
-    return Number((await db.prepare("INSERT INTO g2b_notice_walks (source) VALUES (?)").run(source)).lastInsertRowid);
+    // ID 조회를 별도 연결에 맡기지 않고 삽입 결과에서 읽는다.
+    const inserted = await db.prepare("INSERT INTO g2b_notice_walks (source) VALUES (?) RETURNING id").get(source);
+    return Number(inserted!.id);
   }
 
   // 최초 상세 결과가 재시도 대기 상태로 저장되어도 구간 완료 조건을 충족한다.
@@ -175,15 +185,19 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
     },
     enqueueRun(period, requestKey, source = "manual") {
       return transaction(async () => {
-        const existing = requestKey && (await db.prepare("SELECT id, startMinute, endMinute, source FROM g2b_notice_runs WHERE requestKey = ?").get(requestKey));
-        if (existing) {
-          if (existing.startMinute !== period.startMinute || existing.endMinute !== period.endMinute || existing.source !== source) {
-            throw new RangeError("같은 요청 키로 기간 또는 출처가 다른 수집을 접수할 수 없습니다.");
-          }
-          return Number(existing.id);
+        // 동시 요청의 중복 여부는 조회 결과가 아니라 DB의 요청 키 고유 제약으로 판단한다.
+        const inserted = await db.prepare(`INSERT INTO g2b_notice_runs(startMinute, endMinute, requestKey, source)
+          VALUES (?, ?, ?, ?) ON CONFLICT (requestKey) DO NOTHING RETURNING id`)
+          .get(period.startMinute, period.endMinute, requestKey ?? null, source);
+        // 생성된 요청이면 추가 조회 없이 ID를 반환한다.
+        if (inserted) return Number(inserted.id);
+        // 이미 접수된 키의 기간과 출처가 같은 경우에만 기존 실행을 재사용한다.
+        const existing = await db.prepare('SELECT id, startMinute AS "startMinute", endMinute AS "endMinute", source FROM g2b_notice_runs WHERE requestKey = ?')
+          .get(requestKey ?? null);
+        if (!existing || existing.startMinute !== period.startMinute || existing.endMinute !== period.endMinute || existing.source !== source) {
+          throw new RangeError("같은 요청 키로 기간 또는 출처가 다른 수집을 접수할 수 없습니다.");
         }
-        return Number((await db.prepare("INSERT INTO g2b_notice_runs(startMinute, endMinute, requestKey, source) VALUES (?, ?, ?, ?)")
-          .run(period.startMinute, period.endMinute, requestKey ?? null, source)).lastInsertRowid);
+        return Number(existing.id);
       });
     },
     claimRun(source) {

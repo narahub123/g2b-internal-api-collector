@@ -14,12 +14,12 @@ export async function readAttachmentExtractionSettings(db: G2bDatabase) {
   const row = await db.prepare("SELECT enabled, options_json FROM collection_schedule_settings WHERE key = ?")
     .get(attachmentExtractionKey);
   // 설정을 읽을 수 없으면 자동 등록을 보류한다.
-  if (!row || (row.enabled !== 0 && row.enabled !== 1) || typeof row.options_json !== "string") {
+  if (!row || ![0, 1, "0", "1"].includes(row.enabled as number | string) || typeof row.options_json !== "string") {
     throw new Error("첨부파일 추출 설정을 읽을 수 없습니다.");
   }
   // 저장 옵션을 해석해 현재 지원하는 값인지 확인한다.
   const options = JSON.parse(row.options_json);
-  const settings = parseAttachmentExtractionSettings(row.enabled === 1, options?.documentKinds, options?.fileFormats);
+  const settings = parseAttachmentExtractionSettings(Number(row.enabled) === 1, options?.documentKinds, options?.fileFormats);
   // 손상된 목록을 기본 선택으로 대체하지 않는다.
   if (!settings) throw new Error("첨부파일 추출 설정이 올바르지 않습니다.");
   // 호출 시점에 저장된 설정을 반환한다.
@@ -34,8 +34,11 @@ export async function readAttachmentExtractionSettings(db: G2bDatabase) {
  */
 export async function writeAttachmentExtractionSettings(db: G2bDatabase, settings: AttachmentExtractionSettingsValue) {
   // 향후 추가할 옵션을 보존하면서 관리자가 편집한 키만 갱신한다.
+  const options = db.dialect === "postgres"
+    ? "(options_json::jsonb || jsonb_build_object('documentKinds', ?::jsonb, 'fileFormats', ?::jsonb))::text"
+    : "json_set(options_json, '$.documentKinds', json(?), '$.fileFormats', json(?))";
   const result = await db.prepare(`UPDATE collection_schedule_settings
-    SET enabled = ?, options_json = json_set(options_json, '$.documentKinds', json(?), '$.fileFormats', json(?))
+    SET enabled = ?, options_json = ${options}
     WHERE key = ?`).run(Number(settings.enabled), JSON.stringify(settings.documentKinds),
       JSON.stringify(settings.fileFormats), attachmentExtractionKey);
   // 갱신 대상이 없는 경우 성공으로 처리하지 않는다.

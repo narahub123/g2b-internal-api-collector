@@ -56,7 +56,7 @@ export async function runNoticeWorker(
   { once = false, onCollected }: { once?: boolean; onCollected?: () => Promise<unknown> } = {},
 ) {
   if (signal.aborted) return;
-  const lease = await acquireNoticeWorkerLease(getG2bDatabase().client);
+  const lease = await acquireNoticeWorkerLease(getG2bDatabase());
   if (!lease) return;
 
   const heartbeat = new AbortController();

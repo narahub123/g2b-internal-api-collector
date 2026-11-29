@@ -66,6 +66,21 @@ let sharedQueue: ReturnType<typeof openDictionaryQueue> | undefined;
  * @returns 설정, 수집, 정리 작업.
  */
 export function openDictionaryQueue(db: G2bDatabase) {
+  // PostgreSQL은 같은 조건을 사용하고 인덱스 선택은 실행 계획에 맡긴다.
+  const dueSql = db.dialect === "postgres"
+    ? dictionaryQueueQueries.due.replace(" INDEXED BY dictionary_schedule_due", "") : dictionaryQueueQueries.due;
+
+  /**
+   * PostgreSQL에서 사전 큐의 다중 문장 상태 변경을 단일 실행권 행으로 직렬화한다.
+   * @throws 실행권 행을 잠그지 못한 경우.
+   */
+  async function lockQueue() {
+    // SQLite 쓰기 트랜잭션은 이미 쓰기를 직렬화한다.
+    if (db.dialect === "postgres") {
+      await db.prepare("SELECT id FROM dictionary_worker WHERE id = 1 FOR UPDATE").get();
+    }
+  }
+
   /**
    * 두 사전의 영속 설정과 실행 시각을 조회한다.
    * @returns 사전별 설정 및 실행 일정.
@@ -92,6 +107,8 @@ export function openDictionaryQueue(db: G2bDatabase) {
       throw new RangeError("확인 주기는 양의 정수 일수여야 합니다.");
     }
     await db.transaction(async () => {
+      // 일정 변경이 접수·복구와 엇갈리지 않도록 먼저 실행권 행을 잠근다.
+      await lockQueue();
       // 설정은 공고와 같은 테이블에 두고 사전의 실행 시각만 별도 갱신한다.
       const setting = await db.prepare("SELECT enabled, interval_seconds FROM collection_schedule_settings WHERE key = ?").get(key);
       if (!setting) throw new Error("사전 자동 수집 설정 없음");
@@ -116,6 +133,8 @@ export function openDictionaryQueue(db: G2bDatabase) {
    */
   function enqueueManual(keys: readonly DictionaryId[], now = Date.now()) {
     return db.transaction(async () => {
+      // 접수와 기존 작업 재사용이 같은 큐 상태를 보도록 잠근다.
+      await lockQueue();
       // 중단된 실행을 먼저 정리해 수동 요청이 만료된 작업의 실행을 다시 호출할 수 있게 한다.
       await recover(now);
       const ids: number[] = [];
@@ -123,8 +142,9 @@ export function openDictionaryQueue(db: G2bDatabase) {
         // 재시도 대기 중에도 사용자가 수동으로 즉시 실행할 수 있게 한다.
         await db.prepare(`UPDATE dictionary_jobs SET source = 'manual', status = 'pending', available_at = ?
           WHERE key = ? AND source = 'automatic' AND status IN ('pending','retry_wait')`).run(now, key);
-        await db.prepare(`INSERT OR IGNORE INTO dictionary_jobs(key,source,status,available_at)
-          VALUES (?,'manual','pending',?)`).run(key, now);
+        // 이미 활성 작업이 있으면 해당 사전의 고유 제약을 통해 중복 접수를 건너뛴다.
+        await db.prepare(`INSERT INTO dictionary_jobs(key,source,status,available_at)
+          VALUES (?,'manual','pending',?) ON CONFLICT DO NOTHING`).run(key, now);
         const job = await db.prepare(`SELECT id FROM dictionary_jobs WHERE key = ? AND ${active}`).get(key);
         ids.push(Number(job.id));
       }
@@ -138,11 +158,14 @@ export function openDictionaryQueue(db: G2bDatabase) {
    */
   async function tick(now = Date.now()) {
     await db.transaction(async () => {
+      // 다른 요청이 만료 복구나 정기 접수를 병행하지 않도록 잠근다.
+      await lockQueue();
       await recover(now);
-      const due = await db.prepare(dictionaryQueueQueries.due).all(now);
+      const due = await db.prepare(dueSql).all(now);
       for (const { key } of due) {
-        await db.prepare(`INSERT OR IGNORE INTO dictionary_jobs(key,source,status,available_at)
-          VALUES (?,'automatic','pending',?)`).run(key, now);
+        // 이미 활성인 사전은 고유 제약 충돌을 건너뛴다.
+        await db.prepare(`INSERT INTO dictionary_jobs(key,source,status,available_at)
+          VALUES (?,'automatic','pending',?) ON CONFLICT DO NOTHING`).run(key, now);
       }
     });
   }
@@ -226,6 +249,8 @@ export function openDictionaryQueue(db: G2bDatabase) {
    */
   function claim(now = Date.now()) {
     return db.transaction(async () => {
+      // 경쟁 워커가 동일한 빈 실행권을 읽는 것을 막는다.
+      await lockQueue();
       const worker = await db.prepare("SELECT token, expires_at FROM dictionary_worker WHERE id = 1").get();
       if (worker.token && Number(worker.expires_at) > now) return { kind: "busy" } as const;
       await recover(now);
@@ -251,6 +276,8 @@ export function openDictionaryQueue(db: G2bDatabase) {
    */
   function finish(id: number, token: string, outcome: DictionaryOutcome | { retry: boolean }, now = Date.now()) {
     return db.transaction(async () => {
+      // 만료 복구와 완료 처리가 같은 작업을 동시에 변경하지 않도록 잠근다.
+      await lockQueue();
       const job = await db.prepare(`SELECT j.key, j.source, j.failures, s.enabled, s.interval_seconds
         FROM dictionary_jobs j JOIN collection_schedule_settings s ON j.key = s.key
         JOIN dictionary_worker w ON w.id = 1 AND w.token = j.worker_token
@@ -259,8 +286,9 @@ export function openDictionaryQueue(db: G2bDatabase) {
       const success = typeof outcome === "string";
       const retryAt = !success && outcome.retry && job.source === "automatic" && Number(job.enabled) && Number(job.failures) + 1 < maxFailures
         ? now + dictionaryRetryMs : undefined;
+      // 기존 실패 이력은 성공 후에도 보존하고 현재 실행이 실패하면 표시를 설정한다.
       await db.prepare(`UPDATE dictionary_jobs SET status = ?, available_at = ?, finished_at = ?, result = ?,
-        failures = failures + ?, had_failure = MAX(had_failure, ?), worker_token = NULL WHERE id = ?`)
+        failures = failures + ?, had_failure = CASE WHEN CAST(? AS INTEGER) = 1 THEN 1 ELSE had_failure END, worker_token = NULL WHERE id = ?`)
         .run(success ? "succeeded" : retryAt ? "retry_wait" : "failed", retryAt ?? 0, retryAt ? null : now,
           success ? outcome : null, Number(!success), Number(!success), id);
       // 실패한 수동 실행은 기존 자동 일정을 미루지 않는다.

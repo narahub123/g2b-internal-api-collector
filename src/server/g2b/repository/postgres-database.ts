@@ -13,6 +13,14 @@ export class PostgresDatabase {
   constructor(private readonly pool: Pick<Pool, "query" | "connect">) {}
 
   /**
+   * 현재 비동기 작업에 이미 열린 트랜잭션이 있는지 확인한다.
+   * @returns 후속 쓰기가 같은 연결에 참여할 수 있으면 true.
+   */
+  get inTransaction() {
+    return this.scope.getStore() !== undefined;
+  }
+
+  /**
    * 현재 트랜잭션 연결이나 풀에서 바인딩된 PostgreSQL 문장 하나를 실행한다.
    * @param sql PostgreSQL의 번호가 붙은 자리표시자를 사용하는 SQL.
    * @param values SQL 자리표시자 순서에 맞춘 값.

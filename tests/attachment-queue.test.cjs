@@ -368,7 +368,8 @@ test('저장된 PDF 페이지 하나를 복합 기본 키로 조회한다', asyn
 });
 
 test('PDF 페이지 API는 결과별 서명을 검증하고 유효한 요청만 조회한다', async (t) => {
-  const env = { TURSO_DATABASE_URL: ':memory:', TURSO_AUTH_TOKEN: 'pdf-route-test' };
+  // DB 연결 자격 증명을 미리보기 서명 키로 재사용하지 않는지 검증한다.
+  const env = { TURSO_DATABASE_URL: ':memory:', TURSO_AUTH_TOKEN: 'db-test-token', ATTACHMENT_PREVIEW_SIGNING_SECRET: 'pdf-route-test' };
   for (const [key, value] of Object.entries(env)) {
     const previous = process.env[key];
     process.env[key] = value;
@@ -395,6 +396,15 @@ test('PDF 페이지 API는 결과별 서명을 검증하고 유효한 요청만 
     );
     assert.equal((await request('1', '0')).status, 400);
     assert.equal((await request('1', '1')).status, 403);
+    // 서명 키가 없으면 DB 토큰이 있어도 발급과 조회를 모두 차단한다.
+    delete process.env.ATTACHMENT_PREVIEW_SIGNING_SECRET;
+    assert.equal(signAttachmentResult(1), undefined);
+    assert.equal((await request('1', '1', 'a'.repeat(64))).status, 403);
+    // 발급 키가 다른 서명과 결과 ID에 맞지 않는 서명을 거절한다.
+    process.env.ATTACHMENT_PREVIEW_SIGNING_SECRET = 'old-preview-key';
+    const oldSignature = signAttachmentResult(1);
+    process.env.ATTACHMENT_PREVIEW_SIGNING_SECRET = env.ATTACHMENT_PREVIEW_SIGNING_SECRET;
+    assert.equal((await request('1', '1', oldSignature)).status, 403);
     assert.equal((await request('2', '1', signAttachmentResult(1))).status, 403);
     assert.equal((await request('1', '2', signAttachmentResult(1))).status, 404);
     const response = await request('1', '1', signAttachmentResult(1));

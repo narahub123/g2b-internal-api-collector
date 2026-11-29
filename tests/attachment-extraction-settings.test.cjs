@@ -139,9 +139,20 @@ async function verifyReusableSettings(context) {
   const messages = [];
   const refs = context.mock.method(React, "useRef", (current) => ({ current }));
   const ids = context.mock.method(React, "useId", () => "attachment-test");
-  const states = context.mock.method(React, "useState", (initial) => [initial, (value) => messages.push(value)]);
+  // 저장된 값과 다른 활성 상태를 만들어 실제 제출 조건을 충족한다.
+  let stateIndex = 0;
+  const states = context.mock.method(React, "useState", (initial) => [stateIndex++ === 1 ? !initial : initial, () => {}]);
+  const { toast } = require("sonner");
+  context.mock.method(toast, "error", (message) => messages.push(message));
+  context.mock.method(toast, "success", (message) => messages.push(message));
+  // 브라우저 폼 대신 위에서 만든 유효한 입력을 제출 바디로 전달한다.
+  context.mock.method(globalThis, "FormData", function mockFormData() { return form; });
   const formElement = second.props.children[1].props.children;
-  const { onSubmit } = formElement.type(formElement.props).props;
+  // 아코디언으로 감싼 실제 HTML 폼에서 클릭과 Enter의 공통 제출 핸들러를 읽는다.
+  const accordion = formElement.type(formElement.props);
+  const formNode = accordion.props.children.props.children;
+  assert.equal(formNode.type, "form");
+  const { onSubmit } = formNode.props;
   refs.mock.restore();
   ids.mock.restore();
   states.mock.restore();

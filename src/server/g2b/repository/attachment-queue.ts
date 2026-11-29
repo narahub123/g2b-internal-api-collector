@@ -49,16 +49,24 @@ function* unitBatches(units: string[]) {
  * @param resolveExtractor 자동·수동 접수에서 작업 모드와 캐시 키를 결정한다.
  */
 export function openAttachmentQueue(db: G2bDatabase, workerToken?: string, resolveExtractor = findAttachmentExtractor) {
+  // PostgreSQL에서는 실행권과 대기 행을 명시적으로 잠그고 DB 시각을 사용한다.
+  const postgres = db.dialect === "postgres";
+  const now = postgres ? "floor(extract(epoch FROM statement_timestamp()))::bigint" : "unixepoch()";
+  const lockWorker = postgres ? " FOR UPDATE" : "";
+  const lockPending = postgres ? " FOR UPDATE SKIP LOCKED" : "";
+  // 바인딩한 JSON 배열에서 번호와 본문을 추출한다.
+  const unitRows = postgres ? "SELECT ?, (value ->> 0)::bigint, value ->> 1 FROM jsonb_array_elements(?::jsonb)"
+    : "SELECT ?, json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?)";
   const insert = db.prepare(`INSERT INTO g2b_attachment_jobs(id,file,priority,mode) VALUES (?,?,?,?)
     ON CONFLICT(id) DO NOTHING`);
   const read = db.prepare(`SELECT j.status, j.priority, j.attempts, j.hash, j.error, j.mode,
-    j.result_id AS resultId, r.character_count AS characterCount, r.unit_count AS unitCount, r.format
+    j.result_id AS "resultId", r.character_count AS "characterCount", r.unit_count AS "unitCount", r.format
     FROM g2b_attachment_jobs j LEFT JOIN g2b_attachment_results r ON r.id = j.result_id WHERE j.id = ?`);
   const findResult = db.prepare("SELECT id FROM g2b_attachment_results WHERE hash = ? AND format = ? AND extractor_version = ?");
-  const ownsJob = "id = ? AND token = ? AND status = 'running' AND expires_at > unixepoch()";
+  const ownsJob = `id = ? AND token = ? AND status = 'running' AND expires_at > ${now}`;
   async function verifyWorker() {
     if (!await db.prepare(`SELECT 1 FROM g2b_attachment_dispatch WHERE id = 1 AND worker_token = ?
-      AND worker_expires_at > unixepoch()`).get(workerToken!)) {
+      AND worker_expires_at > ${now}${lockWorker}`).get(workerToken!)) {
       throw new Error("첨부 워커 실행권이 만료되었거나 교체되었습니다.");
     }
   }
@@ -89,10 +97,10 @@ export function openAttachmentQueue(db: G2bDatabase, workerToken?: string, resol
           const cached = typeof current.hash === "string" && current.status !== "running"
             ? await findResult.get(current.hash, extractor.format, extractor.version) : undefined;
           // 이미 수동 추출 대기 중인 작업은 다시 제출해도 새 실행을 예약하지 않는다.
-          const alreadyPending = current.status === "pending" && current.priority === 1 && current.mode === "extract";
+          const alreadyPending = current.status === "pending" && Number(current.priority) === 1 && current.mode === "extract";
           if (alreadyPending && !cached) return { job: current, shouldDispatch: changed };
           await db.prepare(`UPDATE g2b_attachment_jobs SET priority = 1, mode = 'extract',
-            status = CASE WHEN status = 'running' THEN status WHEN ? IS NOT NULL THEN 'succeeded' ELSE 'pending' END,
+            status = CASE WHEN status = 'running' THEN status WHEN CAST(? AS BIGINT) IS NOT NULL THEN 'succeeded' ELSE 'pending' END,
             result_id = ?, available_at = 0,
             attempts = CASE WHEN mode = 'hash_only' OR status IN ('failed','succeeded') THEN 0 ELSE attempts END,
             error = NULL WHERE id = ?`).run(cached?.id ?? null, cached?.id ?? null, file.id);
@@ -116,7 +124,7 @@ export function openAttachmentQueue(db: G2bDatabase, workerToken?: string, resol
     /** DB 시각에 실행 가능한 가장 이른 수집 이벤트를 반환한다. */
     async event() {
       return await db.prepare(`SELECT id, section, number, revision, failures, generation FROM g2b_attachment_events
-        WHERE failed_at IS NULL AND available_at <= unixepoch() ORDER BY available_at, id LIMIT 1`)
+        WHERE failed_at IS NULL AND available_at <= ${now} ORDER BY available_at, id LIMIT 1`)
         .get() as AttachmentEvent | undefined;
     },
     /** 현재 이벤트의 삭제와 등록을 함께 확정한다. 이미 처리된 시도는 false를 반환한다. */
@@ -135,8 +143,8 @@ export function openAttachmentQueue(db: G2bDatabase, workerToken?: string, resol
     async failEvent(event: AttachmentEvent, error: string) {
       const retry = ATTACHMENT_EVENT_RETRY_SECONDS[event.failures];
       return workerTransaction(() => db.prepare(`UPDATE g2b_attachment_events SET failures = failures + 1, error = ?,
-        available_at = unixepoch() + ?, failed_at = CASE WHEN ? THEN unixepoch() END
-        WHERE ${currentEvent} RETURNING failures, available_at AS retryAt, failed_at AS failedAt`)
+        available_at = ${now} + ?, failed_at = CASE WHEN CAST(? AS INTEGER) = 1 THEN ${now} END
+        WHERE ${currentEvent} RETURNING failures, available_at AS "retryAt", failed_at AS "failedAt"`)
         .get(error.slice(0, 300), retry ?? 0, Number(retry === undefined), event.id, event.failures, event.generation));
     },
     /** 만료·재시도 대기를 회수하고 수동 우선, 등록 순으로 한 파일을 원자적으로 선점한다. */
@@ -144,19 +152,19 @@ export function openAttachmentQueue(db: G2bDatabase, workerToken?: string, resol
       // 유휴 워커가 수집 저장과 쓰기 잠금을 두고 경쟁하지 않게 먼저 읽기만 한다.
       const ready = await db.prepare(`SELECT 1 WHERE
         EXISTS (SELECT 1 FROM g2b_attachment_jobs WHERE status = 'pending') OR
-        EXISTS (SELECT 1 FROM g2b_attachment_jobs WHERE status = 'retry_wait' AND available_at <= unixepoch()) OR
-        EXISTS (SELECT 1 FROM g2b_attachment_jobs WHERE status = 'running' AND expires_at <= unixepoch())`).get();
+        EXISTS (SELECT 1 FROM g2b_attachment_jobs WHERE status = 'retry_wait' AND available_at <= ${now}) OR
+        EXISTS (SELECT 1 FROM g2b_attachment_jobs WHERE status = 'running' AND expires_at <= ${now})`).get();
       if (!ready) return;
       const token = randomUUID();
       return workerTransaction(async () => {
         await db.prepare(`UPDATE g2b_attachment_jobs SET status = 'pending'
-          WHERE status = 'retry_wait' AND available_at <= unixepoch()`).run();
+          WHERE status = 'retry_wait' AND available_at <= ${now}`).run();
         await db.prepare(`UPDATE g2b_attachment_jobs
           SET status = CASE WHEN attempts >= ${ATTACHMENT_MAX_ATTEMPTS} THEN 'failed' ELSE 'pending' END,
           token = NULL, expires_at = NULL, error = '첨부 작업 선점 만료'
-          WHERE status = 'running' AND expires_at <= unixepoch()`).run();
+          WHERE status = 'running' AND expires_at <= ${now}`).run();
         const row = await db.prepare(`UPDATE g2b_attachment_jobs
-          SET status = 'running', token = ?, expires_at = unixepoch() + ${ATTACHMENT_LEASE_SECONDS}, attempts = attempts + 1
+          SET status = 'running', token = ?, expires_at = ${now} + ${ATTACHMENT_LEASE_SECONDS}, attempts = attempts + 1
           WHERE position = (SELECT position FROM g2b_attachment_jobs WHERE status = 'pending'
             ORDER BY priority DESC, position LIMIT 1) RETURNING file, attempts, mode`).get(token);
         if (row) return { file: JSON.parse(String(row.file)), token, attempts: Number(row.attempts), mode: row.mode as Mode };
@@ -164,8 +172,8 @@ export function openAttachmentQueue(db: G2bDatabase, workerToken?: string, resol
     },
     /** DB 시각 기준으로 유효한 동일 토큰만 선점을 연장한다. */
     async renew(claim: Claim) {
-      return workerTransaction(async () => Boolean((await db.prepare(`UPDATE g2b_attachment_jobs SET expires_at = unixepoch() + ${ATTACHMENT_LEASE_SECONDS}
-        WHERE id = ? AND token = ? AND status = 'running' AND expires_at > unixepoch()`)
+      return workerTransaction(async () => Boolean((await db.prepare(`UPDATE g2b_attachment_jobs SET expires_at = ${now} + ${ATTACHMENT_LEASE_SECONDS}
+        WHERE id = ? AND token = ? AND status = 'running' AND expires_at > ${now}`)
         .run(claim.file.id, claim.token)).rowsAffected));
     },
     /** 현재 실행권의 결과만 저장하고 추출 결과와 첨부 완료를 같은 트랜잭션에서 확정한다. */
@@ -194,7 +202,7 @@ export function openAttachmentQueue(db: G2bDatabase, workerToken?: string, resol
               VALUES (?,?,?,?,?) RETURNING id`).get(outcome.hash, format, version, document?.units.length ?? texts.length, characterCount);
             if (document) {
               const insertDocument = db.prepare(`INSERT INTO g2b_attachment_document_units(result_id,unit_number,payload)
-                SELECT ?, json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?)`);
+                ${unitRows}`);
               let bytes = 0;
               const units = document.units.map((unit) => {
                 const payload = JSON.stringify({ schemaVersion: document.schemaVersion, ...unit });
@@ -205,14 +213,14 @@ export function openAttachmentQueue(db: G2bDatabase, workerToken?: string, resol
               console.info("[첨부 추출 JSON 크기]", { format, bytes });
             } else {
               const insertUnits = db.prepare(`INSERT INTO g2b_attachment_result_units(result_id,unit_number,text)
-                SELECT ?, json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?)`);
+                ${unitRows}`);
               for (const batch of unitBatches(texts)) await insertUnits.run(saved!.id, batch);
             }
           }
           if (!saved) throw new Error("재사용할 첨부 추출 결과가 없습니다.");
           resultId = saved.id;
         }
-        const updated = await db.prepare(`UPDATE g2b_attachment_jobs SET status = ?, available_at = unixepoch() + ?,
+        const updated = await db.prepare(`UPDATE g2b_attachment_jobs SET status = ?, available_at = ${now} + ?,
           hash = COALESCE(?, hash), error = ?, result_id = ?, token = NULL, expires_at = NULL WHERE ${ownsJob}`)
           .run(promoted ? "pending" : success ? "succeeded" : retry ? "retry_wait" : "failed",
             !promoted && retry ? ATTACHMENT_RETRY_BASE_SECONDS * 2 ** (claim.attempts - 1) : 0,

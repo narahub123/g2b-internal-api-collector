@@ -153,6 +153,7 @@ export function openCollectionAttempts(db: G2bDatabase) {
   const insert = db.prepare(`
     INSERT INTO g2b_collection_attempts (section, number, revision, opening_revision, input, started_at, job_id)
     VALUES (?, ?, ?, ?, ?, ?, ?)
+    RETURNING id
   `);
   const finish = db.prepare(`
     UPDATE g2b_collection_attempts SET finished_at = ?, status = ?, error = ?, diagnostics = ?, attachment_number = ?
@@ -373,10 +374,11 @@ export function openCollectionAttempts(db: G2bDatabase) {
      * 외부 조회 직전에 입력과 시작 시각을 기록한다.
      * @param jobId 공고 워커가 시작한 경우 연결할 영속 작업 ID.
      * @returns 종료 결과를 기록하거나 재시도할 때 쓰는 시도 ID.
-     * @throws Turso가 이력 행을 저장하지 못한 경우.
+     * @throws DB가 이력 행을 저장하지 못한 경우.
      */
     async start(target: CollectionTarget, jobId?: number): Promise<number> {
-      return Number((await insert.run(
+      // 이력 삽입 결과에서 후속 성공·실패 기록에 사용할 식별자를 읽는다.
+      const inserted = await insert.get(
         target.section,
         target.number,
         "revision" in target ? target.revision : "",
@@ -384,7 +386,9 @@ export function openCollectionAttempts(db: G2bDatabase) {
         JSON.stringify(target),
         new Date().toISOString(),
         jobId ?? null,
-      )).lastInsertRowid);
+      );
+      // 드라이버의 정수 표현을 호출자가 기대하는 숫자로 맞춘다.
+      return Number(inserted!.id);
     },
 
     /**

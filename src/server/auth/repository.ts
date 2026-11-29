@@ -1,4 +1,5 @@
-import type { Client, Row } from "@libsql/client";
+import type { Value } from "@libsql/client";
+import type { RepositoryExecutor } from "@/server/g2b/repository/database";
 import type { AuthOAuthProfile, AuthUserState, OAuthConnection } from "./types";
 
 /** 실제 조회와 인덱스 검증에서 동일하게 사용하는 SQL. */
@@ -24,7 +25,7 @@ export const authQueries = {
   // 이름만 바꾸면 변경된 이미지와 관계없이 현재 경로를 유지한다.
   updateNickname: "UPDATE auth_users SET nickname = ? WHERE id = ?",
   // 이미지 교체는 업로드가 시작될 때 읽은 기존 경로가 여전히 맞아야 한다.
-  replaceProfileImage: "UPDATE auth_users SET nickname = ?, image = ? WHERE id = ? AND image IS ?",
+  replaceProfileImage: "UPDATE auth_users SET nickname = ?, image = ? WHERE id = ? AND image IS NOT DISTINCT FROM ?",
   emailCandidates: "SELECT id, nickname FROM auth_users WHERE email = ? COLLATE NOCASE ORDER BY id",
   // 공급자 복합 기본 키로 연결을 찾고 내부 사용자 기본 키로 표시 프로필을 읽는다.
   oauthProfile: `SELECT u.id, u.email, u.nickname, u.image, a.email AS oauth_email, a.link_generation
@@ -32,7 +33,7 @@ export const authQueries = {
     WHERE a.provider = ? AND a.provider_user_id = ?`,
   // 조회한 연결과 이메일이 여전히 일치할 때만 공급자가 확인한 이메일을 저장한다.
   oauthEmailUpdate: `UPDATE auth_oauth_accounts SET email = ?
-    WHERE provider = ? AND provider_user_id = ? AND link_generation = ? AND email IS ?`,
+    WHERE provider = ? AND provider_user_id = ? AND link_generation = ? AND email IS NOT DISTINCT FROM ?`,
   latestConsent: `
     SELECT id, user_id, item_id, version, agreed, agreed_at, created_at
     FROM auth_consent_records WHERE user_id = ? AND item_id = ?
@@ -48,11 +49,11 @@ export const authQueries = {
  * @param row 최신 동의 인덱스에서 가져온 한 행.
  * @returns 최신 버전과 동의·철회 상태, 사건 시각을 담은 기록.
  */
-function decodeConsent(row: Row) {
+function decodeConsent(row: Record<string, Value>) {
   // 철회나 미동의에는 표시할 동의 시각이 없다.
   return {
     id: Number(row.id), userId: String(row.user_id), itemId: String(row.item_id),
-    version: String(row.version), agreed: row.agreed === 1,
+    version: String(row.version), agreed: Number(row.agreed) === 1,
     agreedAt: row.agreed_at == null ? null : Number(row.agreed_at), createdAt: Number(row.created_at),
   };
 }
@@ -68,10 +69,14 @@ export function latestConsentListSql(count: number) {
 }
 
 /**
- * 기존 libSQL 연결로 인증 조회 저장소를 연다. 연결 수명은 호출자가 관리한다.
+ * 현재 DB 방언의 이메일 인덱스를 사용해 인증 저장소를 연다.
  * 각 조회는 DB 오류를 호출자에게 전달해 미등록 사용자와 장애를 구분할 수 있게 한다.
+ * @param client 인증 쿼리를 실행하는 저장소 연결.
+ * @returns 계정, OAuth 연결 및 동의 내역을 조회하고 변경하는 저장소.
  */
-export function openAuthRepository(client: Pick<Client, "execute">) {
+export function openAuthRepository(client: RepositoryExecutor) {
+  // 각 초기 스키마가 사용하는 이메일 검색 인덱스와 동일한 비교식을 사용한다.
+  const postgres = client.dialect === "postgres";
   return {
     /**
      * 보호 요청의 기본 키 조회를 사용해 최신 역할과 표시 프로필을 함께 읽는다.
@@ -208,7 +213,9 @@ export function openAuthRepository(client: Pick<Client, "execute">) {
 
     /** 미연결 OAuth 가입에서 검증된 이메일과 일치하는 선택 후보만 읽는다. */
     async findEmailCandidates(verifiedEmail: string) {
-      const { rows } = await client.execute({ sql: authQueries.emailCandidates, args: [verifiedEmail] });
+      // PostgreSQL은 lower(email) 인덱스로 동일 이메일 후보를 조회한다.
+      const sql = postgres ? "SELECT id, nickname FROM auth_users WHERE lower(email) = lower(?) ORDER BY id" : authQueries.emailCandidates;
+      const { rows } = await client.execute({ sql, args: [verifiedEmail] });
       return rows.map((row) => ({ id: String(row.id), nickname: String(row.nickname) }));
     },
 
@@ -222,7 +229,8 @@ export function openAuthRepository(client: Pick<Client, "execute">) {
     async isEmailCandidate(id: string, verifiedEmail: string): Promise<boolean> {
       // 내부 키로 한 행만 검색하고 이메일 비교는 후보 목록과 동일하게 처리한다.
       const { rows } = await client.execute({
-        sql: "SELECT 1 FROM auth_users WHERE id = ? AND email = ? COLLATE NOCASE",
+        sql: postgres ? "SELECT 1 FROM auth_users WHERE id = ? AND lower(email) = lower(?)"
+          : "SELECT 1 FROM auth_users WHERE id = ? AND email = ? COLLATE NOCASE",
         args: [id, verifiedEmail],
       });
       return rows.length > 0;

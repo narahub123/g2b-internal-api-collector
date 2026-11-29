@@ -303,3 +303,117 @@ test("업무 원본의 저장·갱신·삭제가 PostgreSQL 목록과 검색에 
     await pool.end();
   }
 });
+
+/** 이미 설치된 로컬 스키마에서 가입과 공고 요청 경합의 실제 PostgreSQL 동작을 검증한다. */
+test("PostgreSQL 인증 가입과 공고 요청 및 실행권은 동시 요청을 처리한다", { skip: !localUrl }, async () => {
+  // 운영 설정과 관계없이 테스트에 명시한 루프백 연결만 사용한다.
+  const url = new URL(localUrl);
+  assert.ok(["postgresql:", "postgres:"].includes(url.protocol) && ["127.0.0.1", "[::1]"].includes(url.hostname) && !url.search);
+  const { execFileSync } = require("node:child_process");
+  const { Pool } = require("pg");
+  const { G2bDatabase, withNoticeWorkerToken, NoticeWorkerLeaseLostError } = require("../src/server/g2b/repository/database");
+  const { PostgresDatabase } = require("../src/server/g2b/repository/postgres-database");
+  const { resolveEnrollment } = require("../src/server/auth/enrollment");
+  const { openAuthRepository } = require("../src/server/auth/repository");
+  const { openNoticeQueue } = require("../src/server/g2b/repository/notice-queue");
+  const { acquireNoticeWorkerLease } = require("../src/server/g2b/repository/notice-worker-lease");
+  const { openDictionaryQueue } = require("../src/server/collections/dictionary-queue");
+  // 별도 실행이 가능하도록 실제 마이그레이션 실행기로 필요한 스키마를 준비한다.
+  execFileSync(process.execPath, ["scripts/g2b-postgres-migrate.cjs"], { env: { ...process.env, DATABASE_URL_UNPOOLED: localUrl } });
+  const pool = new Pool({ connectionString: localUrl });
+  const db = new G2bDatabase(new PostgresDatabase(pool));
+  const auth = openAuthRepository(db);
+  const queue = openNoticeQueue(db);
+  const dictionaries = openDictionaryQueue(db);
+  // 실제 사용자 정보와 겹치지 않는 테스트용 가입과 수집 기간을 사용한다.
+  const identity = { provider: "google", providerUserId: "local-postgres-stage2", email: "stage2@example.test", nickname: "테스트", image: null };
+  const consent = [{ id: "terms", version: "1", agreed: true }];
+  const period = { startMinute: "2026-01-01T09:00", endMinute: "2026-01-01T09:29" };
+  try {
+    // 독립 트랜잭션 둘이 같은 계정을 가입시켜도 사용자와 동의 행은 한 번만 생성된다.
+    const results = await Promise.all([
+      resolveEnrollment(db, "signup", identity, consent),
+      resolveEnrollment(db, "signup", identity, consent),
+    ]);
+    assert.deepEqual(results.map(({ status }) => status).sort(), ["existing", "registered"]);
+    const userId = results[0].user.id;
+    assert.equal(results[1].user.id, userId);
+    assert.equal((await auth.findLatestConsent(userId, "terms")).agreed, true);
+    assert.deepEqual(await auth.findEmailCandidates(identity.email.toUpperCase()), [{ id: userId, nickname: identity.nickname }]);
+    // 가입 후 DB에서 부여한 역할이 인증 조회에 반영된다.
+    await db.execute({ sql: "UPDATE auth_users SET role = 'ADMIN' WHERE id = ?", args: [userId] });
+    assert.equal((await auth.findUserState(userId)).role, "ADMIN");
+
+    // 같은 요청 키로 동시에 접수하면 같은 ID를 반환하고 다른 기간의 재사용은 거절한다.
+    const run = await Promise.all([queue.enqueueRun(period, "stage2-race"), queue.enqueueRun(period, "stage2-race")]);
+    assert.equal(run[0], run[1]);
+    await assert.rejects(queue.enqueueRun({ ...period, endMinute: "2026-01-01T09:59" }, "stage2-race"), RangeError);
+
+    // 공고 실행권은 하나만 발급되며, 반납한 토큰으로는 후속 쓰기를 할 수 없다.
+    const leases = await Promise.all([acquireNoticeWorkerLease(db), acquireNoticeWorkerLease(db)]);
+    const acquired = leases.filter(Boolean);
+    assert.equal(acquired.length, 1);
+    const [lease] = acquired;
+    assert.equal(await lease.renew(), true);
+    await lease.release();
+    await assert.rejects(withNoticeWorkerToken(lease.token, () =>
+      db.prepare("UPDATE g2b_notice_queue SET generation = generation + 1 WHERE id = 1").run()), NoticeWorkerLeaseLostError);
+
+    // 사전 접수와 작업 선점이 겹치더라도 한 작업과 한 실행권만 유지한다.
+    const now = 1_800_000_000_000;
+    await dictionaries.configure("industry-law", true, 7, now);
+    const requests = await Promise.all([dictionaries.enqueueManual(["industry-law"], now), dictionaries.enqueueManual(["industry-law"], now)]);
+    assert.deepEqual(requests[0], requests[1]);
+    const claims = await Promise.all([dictionaries.claim(now), dictionaries.claim(now)]);
+    assert.deepEqual(claims.map(({ kind }) => kind).sort(), ["busy", "job"]);
+    const task = claims.find(({ kind }) => kind === "job");
+    await dictionaries.finish(task.id, task.token, "updated", now + 1);
+    // 자동 실행은 실패 후 예약 시각에 재시도되고 같은 작업 ID를 유지한다.
+    await dictionaries.configure("legal-districts", true, 7, now);
+    await dictionaries.tick(now);
+    const automatic = await dictionaries.claim(now);
+    assert.equal(automatic.kind, "job");
+    const retryAt = await dictionaries.finish(automatic.id, automatic.token, { retry: true }, now + 1);
+    assert.ok(retryAt > now);
+    assert.equal((await dictionaries.claim(retryAt - 1)).kind, "empty");
+    const retry = await dictionaries.claim(retryAt);
+    assert.equal(retry.id, automatic.id);
+    await dictionaries.finish(retry.id, retry.token, "unchanged", retryAt + 1);
+
+    // 첨부 작업은 실행권을 가진 워커만 선점하고 배치 본문을 저장한다.
+    const { openAttachmentDispatch } = require("../src/server/g2b/repository/attachment-dispatch");
+    const { openAttachmentQueue } = require("../src/server/g2b/repository/attachment-queue");
+    const { readAttachmentResultUnit } = require("../src/server/g2b/repository/attachment-results");
+    const { readAttachmentExtractionSettings, writeAttachmentExtractionSettings } = require("../src/server/g2b/repository/attachment-extraction-settings");
+    const settings = await readAttachmentExtractionSettings(db);
+    await writeAttachmentExtractionSettings(db, settings);
+    const file = { id: "local-stage2-file", filename: "fixture.pdf", owner: { section: "notices", number: "LOCAL", revision: "000" } };
+    const queued = await openAttachmentQueue(db).enqueue(file, true);
+    assert.equal(queued.shouldDispatch, true);
+    const dispatch = openAttachmentDispatch(db);
+    const reservation = await dispatch.reserve();
+    assert.ok(reservation);
+    const attachmentLease = await dispatch.acquireWorker(reservation);
+    assert.ok(attachmentLease);
+    const attachments = openAttachmentQueue(db, attachmentLease.token);
+    const claimsForFile = await Promise.all([attachments.claim(), attachments.claim()]);
+    const claim = claimsForFile.find(Boolean);
+    assert.equal(claimsForFile.filter(Boolean).length, 1);
+    assert.equal(claim.file.id, file.id);
+    assert.equal(await attachments.finish(claim, { hash: "stage2-fixture-hash", extraction: {
+      format: "pdf", version: "local", result: { units: ["첫 페이지", ""] },
+    } }), true);
+    const saved = await attachments.status(file.id);
+    assert.equal(saved.status, "succeeded");
+    assert.deepEqual(await readAttachmentResultUnit(db, Number(saved.resultId), 1), { unitNumber: 1, text: "첫 페이지" });
+    await attachmentLease.release();
+  } finally {
+    // 검증이 다른 기반 테스트의 기준 상태를 바꾸지 않도록 픽스처와 연결을 정리한다.
+    try {
+      await db.execute("DELETE FROM auth_users WHERE email = 'stage2@example.test'");
+      await db.execute("DELETE FROM g2b_notice_runs WHERE requestKey = 'stage2-race'");
+    } finally {
+      await pool.end();
+    }
+  }
+});

@@ -91,6 +91,8 @@ test('일회 워커가 수동 호출 실패를 복구하고 선점 기한 이후
   const { migrateG2bDatabase } = require('../src/server/g2b/repository/migrations');
   process.env.TURSO_DATABASE_URL = ':memory:';
   process.env.TURSO_AUTH_TOKEN = 'test';
+  // 통합 미리보기 요청에 전용 서명 키를 제공한다.
+  process.env.ATTACHMENT_PREVIEW_SIGNING_SECRET = 'pdf-preview-test';
   const db = getG2bDatabase();
   const stop = new AbortController();
   const originalFetch = global.fetch;
