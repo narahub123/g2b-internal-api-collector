@@ -40,6 +40,74 @@ test("PostgreSQL 트랜잭션은 같은 연결을 사용하고 실패하면 롤�
 // 실제 검증은 명시적으로 전달한 임시 로컬 DB에서만 실행한다.
 const localUrl = process.env.G2B_POSTGRES_TEST_URL;
 
+/** 002 중간 파일에서 충돌시켜 앞서 실행한 SQL과 버전 기록의 롤백을 확인한다. */
+test("002 마이그레이션 실패는 해당 버전 전체를 롤백하고 재실행할 수 있다", { skip: !localUrl }, async () => {
+  // 빈 루프백 DB만 사용하고 자식 프로세스에 동일한 연결을 전달한다.
+  const url = new URL(localUrl);
+  assert.ok(["postgresql:", "postgres:"].includes(url.protocol) && ["127.0.0.1", "[::1]"].includes(url.hostname) && !url.search);
+  const { readFileSync } = require("node:fs");
+  const { join } = require("node:path");
+  const { spawnSync } = require("node:child_process");
+  const { Client } = require("pg");
+  const env = { ...process.env, DATABASE_URL_UNPOOLED: localUrl };
+  const script = join(__dirname, "../scripts/g2b-postgres-migrate.cjs");
+  const initial = readFileSync(join(__dirname, "../src/server/g2b/repository/postgres/001-initial.sql"), "utf8");
+  const client = new Client({ connectionString: localUrl });
+
+  /**
+   * 마이그레이션으로 생성되는 공개 스키마의 함수·트리거와 적용 이력을 읽는다.
+   * @returns 스키마 변경과 버전 기록을 비교할 스냅샷.
+   */
+  async function readSchema() {
+    // 함수에는 인자 서명을, 트리거에는 대상 릴레이션을 함께 기록한다.
+    const functions = await client.query(`SELECT p.oid::regprocedure::text AS signature
+      FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+      WHERE n.nspname = 'public' ORDER BY signature`);
+    const triggers = await client.query(`SELECT c.relname AS relation, t.tgname AS trigger
+      FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'public' AND NOT t.tgisinternal ORDER BY relation, trigger`);
+    const versions = await client.query("SELECT version FROM g2b_schema_migrations ORDER BY version");
+    // 실행 전후에 비교할 카탈로그와 버전 기록을 반환한다.
+    return { functions: functions.rows, triggers: triggers.rows, versions: versions.rows };
+  }
+
+  // 실제 001 SQL을 먼저 적용하고 이미 완료된 설치 상태를 만든다.
+  await client.connect();
+  try {
+    await client.query(initial);
+    await client.query("CREATE TABLE g2b_schema_migrations (version integer PRIMARY KEY); INSERT INTO g2b_schema_migrations VALUES (1)");
+    // 002의 세 번째 파일인 발주계획 투영 함수와 동일한 서명을 미리 등록한다.
+    await client.query("CREATE FUNCTION apply_g2b_order_plan_list_refresh_key() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$");
+    const before = await readSchema();
+
+    // 앞선 002 파일들이 실행된 뒤 발주계획 함수에서 중복 오류가 나야 한다.
+    const failed = spawnSync(process.execPath, [script], { env, encoding: "utf8" });
+    assert.ifError(failed.error);
+    assert.equal(failed.status, 1, failed.stderr);
+    assert.match(failed.stderr, /42723/);
+    // 002의 함수와 트리거가 남지 않고 001 상태와 이력이 모두 유지되어야 한다.
+    assert.deepEqual(await readSchema(), before);
+    assert.deepEqual(before.versions, [{ version: 1 }]);
+    assert.equal((await client.query("SELECT pending FROM g2b_notice_queue_counts WHERE id = 1")).rows[0]?.pending, "0");
+
+    // 중복 함수만 제거하고 같은 실행기로 002부터 끝까지 적용한다.
+    await client.query("DROP FUNCTION apply_g2b_order_plan_list_refresh_key()");
+    const retried = spawnSync(process.execPath, [script], { env, encoding: "utf8" });
+    assert.ifError(retried.error);
+    assert.equal(retried.status, 0, retried.stderr);
+    const after = await readSchema();
+    assert.deepEqual(after.versions, [1, 2, 3, 4].map((version) => ({ version })));
+    // 앞서 롤백한 객체와 후속 버전의 대표 트리거가 다시 설치되었는지 확인한다.
+    assert.ok(after.functions.some(({ signature }) => signature === "g2b_projection_array(jsonb)"));
+    for (const name of ["g2b_notice_list_refresh_key", "g2b_notice_list_number_grams_insert", "g2b_prior_spec_unavailable_notice"]) {
+      assert.ok(after.triggers.some(({ trigger }) => trigger === name), name);
+    }
+  } finally {
+    // 검사에 사용한 로컬 연결을 닫는다.
+    await client.end();
+  }
+});
+
 /** 빈 DB 설치를 재실행하고 실제 PostgreSQL의 저장, 큐 트리거, 롤백을 확인한다. */
 test("로컬 PostgreSQL 초기 설치와 큐 집계가 일관된다", { skip: !localUrl }, async () => {
   // 운영 연결이나 외부 데이터베이스의 변경을 차단한다.
@@ -57,8 +125,8 @@ test("로컬 PostgreSQL 초기 설치와 큐 집계가 일관된다", { skip: !l
   const pool = new Pool({ connectionString: localUrl });
   const db = new PostgresDatabase(pool);
   try {
-    const { rows: versions } = await db.execute("SELECT version FROM g2b_schema_migrations");
-    assert.deepEqual(versions, [{ version: 1 }]);
+    const { rows: versions } = await db.execute("SELECT version FROM g2b_schema_migrations ORDER BY version");
+    assert.deepEqual(versions, [1, 2, 3, 4].map((version) => ({ version })));
     /** 쓰기 결과와 트리거의 파생 상태를 검증하고 롤백을 유도한다. */
     await assert.rejects(db.transaction(async () => {
       // 새 공고 작업은 생성 ID와 함께 대기 건수에 반영된다.
@@ -88,6 +156,150 @@ test("로컬 PostgreSQL 초기 설치와 큐 집계가 일관된다", { skip: !l
     assert.deepEqual((await db.execute("SELECT pending, completed FROM g2b_notice_queue_counts")).rows, [{ pending: "0", completed: "0" }]);
   } finally {
     // 테스트 성공 여부와 관계없이 풀을 닫는다.
+    await pool.end();
+  }
+});
+
+/** 같은 원본과 수집 이력을 양쪽 DB에 적용하여 목록과 검색 파생 결과를 비교한다. */
+test("업무 원본의 저장·갱신·삭제가 PostgreSQL 목록과 검색에 반영된다", { skip: !localUrl }, async () => {
+  // 앞선 설치 검증과 동일한 루프백 DB를 사용한다.
+  const url = new URL(localUrl);
+  assert.ok(["postgresql:", "postgres:"].includes(url.protocol) && ["127.0.0.1", "[::1]"].includes(url.hostname) && !url.search);
+  const { Pool } = require("pg");
+  const { createClient } = require("@libsql/client");
+  const { PostgresDatabase } = require("../src/server/g2b/repository/postgres-database");
+  const { migrateG2bDatabase } = require("../src/server/g2b/repository/migrations");
+  const pool = new Pool({ connectionString: localUrl });
+  const db = new PostgresDatabase(pool);
+  const sqlite = createClient({ url: "file::memory:" });
+
+  // 날짜, 제목, 지역, 업종을 포함한 수집 원본과 파생 조회 입력을 만든다.
+  const fields = { date: "2026-01-01", posted: "2026-01-01 09:00", written: "2026-01-01",
+    released: "2026-01-01", budget: 100, searchTitle: "first title", sortTitle: "first title",
+    regions: ["서울"], unrestrictedRegion: 1, businesses: [{ code: "X", label: "물품" }], agencies: [] };
+  const input = JSON.stringify({ mock: 0, searchTitle: "first title", singleBusiness: null, fields });
+  const noticeInput = JSON.stringify({ mock: 0, fields, orderPlanLookup: "ALIAS", openingSearchTitle: "linked title",
+    linkedBusiness: [{ code: "LINK", label: "공사" }], linkedAgency: "연결기관" });
+  const noticeData = JSON.stringify({ orderPlanNumber: "PLAN", priorSpecStatus: "unavailable", payload: {
+    dmItemMap: { bfSpecRegNo: "SPEC", rgnLmtYn: "Y", prcmBsneSeCd: "X", prcmBsneSeNm: "물품" },
+  } });
+  // SQL 문자열에 들어가는 JSON은 고정된 테스트 픽스처다.
+  const writes = [
+    "INSERT INTO g2b_collection_attempts (id, section, number, revision, opening_revision, input, started_at) VALUES (9001, 'order-plans', 'ALIAS', '', '', '{}', '2026-01-01'), (9002, 'prior-specs', 'SPEC', '', '', '{}', '2026-01-01')",
+    "INSERT INTO order_plans VALUES ('PLAN', '2026-01-01', '{}', '" + input + "')",
+    "INSERT INTO notices VALUES ('BID', '000', '2026-01-01', '" + noticeData + "', '" + noticeInput + "')",
+    "INSERT INTO opening_results VALUES ('BID', '000', '001', '2026-01-01', '{}', '" + input + "')",
+    "INSERT INTO prior_specs VALUES ('SPEC', '2026-01-01', '{}', '" + input + "')",
+    "INSERT INTO contract_requests VALUES ('REQUEST', '000', '2026-01-01', '{}', '" + input + "')",
+    "INSERT INTO contracts VALUES ('CONTRACT', '000', '2026-01-01', '{}', '" + input + "')",
+    "UPDATE notices SET query_data = '" + noticeInput.replaceAll("first title", "second title").replace("linked title", "new linked title") + "' WHERE number = 'BID'",
+    "UPDATE order_plans SET query_data = '" + input.replaceAll("first title", "second title") + "' WHERE number = 'PLAN'",
+    "UPDATE prior_specs SET query_data = '" + input.replaceAll("first title", "second title") + "' WHERE number = 'SPEC'",
+    "UPDATE contract_requests SET data = '{\"detail\":{\"prcmBsneAreaNm\":\"물품\"}}' WHERE number = 'REQUEST'",
+    "UPDATE contracts SET query_data = '" + input.replace('"code":"X"', '"code":"Y"') + "' WHERE number = 'CONTRACT'",
+    "DELETE FROM notices WHERE number = 'BID'",
+    "DELETE FROM opening_results WHERE number = 'BID'",
+    "DELETE FROM order_plans WHERE number = 'PLAN'",
+    "DELETE FROM prior_specs WHERE number = 'SPEC'",
+    "DELETE FROM contract_requests WHERE number = 'REQUEST'",
+    "DELETE FROM contracts WHERE number = 'CONTRACT'",
+    "DELETE FROM g2b_collection_attempts WHERE id IN (9001, 9002)",
+  ];
+  // 두 엔진에서 비교할 파생 테이블과 업무별 표시 값을 정의한다.
+  const reads = [
+    "SELECT number, revision, collected_at FROM g2b_notice_list ORDER BY number, revision",
+    "SELECT number, revision, sorttitle FROM g2b_opening_result_list ORDER BY number, revision",
+    "SELECT number, visible, latest_id FROM g2b_order_plan_list ORDER BY number",
+    "SELECT number, visible FROM g2b_prior_spec_list ORDER BY number",
+    "SELECT number, sorttitle FROM g2b_contract_request_list ORDER BY number",
+    "SELECT number, sorttitle FROM g2b_contract_list ORDER BY number",
+    "SELECT * FROM g2b_order_plan_aliases ORDER BY lookup_number",
+    "SELECT * FROM g2b_prior_spec_unavailable_links ORDER BY notice_number",
+    "SELECT * FROM g2b_notice_region_keys ORDER BY kind, region, number, revision, opening_revision",
+    "SELECT * FROM g2b_list_business_keys ORDER BY section, business, number, revision, opening_revision",
+    "SELECT * FROM g2b_notice_list_options ORDER BY kind, value",
+    "SELECT * FROM g2b_contract_list_businesses ORDER BY pair",
+    "SELECT * FROM g2b_contract_request_list_businesses ORDER BY label",
+    "SELECT * FROM g2b_prior_spec_list_businesses ORDER BY pair",
+    "SELECT * FROM g2b_opening_result_list_businesses ORDER BY pair",
+    "SELECT * FROM g2b_list_date_buckets ORDER BY section, bucket",
+    "SELECT * FROM g2b_number_search_grams ORDER BY section, source, gram, number, revision, opening_revision",
+    "SELECT * FROM g2b_collection_list_counts ORDER BY section, scope",
+  ];
+
+  /**
+   * 드라이버마다 다른 컬럼 대소문자와 정수 표현을 비교 가능한 형태로 맞춘다.
+   * @param rows SQL 조회 결과.
+   * @returns 동일한 컬럼 이름과 정수 표현으로 정리된 결과.
+   */
+  function comparable(rows) {
+    return rows.map((row) => JSON.stringify(Object.fromEntries(Object.entries(row).map(([key, value]) =>
+      [key.toLowerCase(), typeof value === "number" || typeof value === "bigint" ? String(value) : value])))).sort();
+  }
+
+  // 업무 원본과 파생 데이터의 모든 열을 읽어 내부 표현까지 이전 상태와 비교한다.
+  const rollbackTables = [
+    "notices", "order_plans", "prior_specs", "contract_requests", "contracts", "opening_results", "g2b_collection_attempts",
+    "g2b_notice_list", "g2b_order_plan_list", "g2b_prior_spec_list", "g2b_contract_request_list",
+    "g2b_contract_list", "g2b_opening_result_list", "g2b_number_search_grams",
+    "g2b_notice_region_keys", "g2b_list_business_keys", "g2b_notice_list_options", "g2b_order_plan_list_businesses",
+    "g2b_prior_spec_list_businesses", "g2b_contract_request_list_businesses", "g2b_contract_list_businesses",
+    "g2b_opening_result_list_businesses", "g2b_collection_list_counts", "g2b_list_date_buckets",
+    "g2b_order_plan_aliases", "g2b_prior_spec_unavailable_links",
+  ];
+
+  /**
+   * 트랜잭션 경계에 따라 현재 연결에서 보이는 데이터 상태를 기록한다.
+   * @returns 테이블별로 정렬한 전체 행 스냅샷.
+   */
+  async function readData() {
+    // 고정된 테이블 목록을 순서대로 조회한다.
+    const snapshot = {};
+    for (const table of rollbackTables) {
+      snapshot[table] = comparable((await db.execute("SELECT * FROM " + table)).rows);
+    }
+    return snapshot;
+  }
+
+  try {
+    // SQLite는 기존 마이그레이션의 최종 상태를 기준으로 사용한다.
+    await migrateG2bDatabase(sqlite);
+    // 트랜잭션 전 기준 상태를 기록하고 삭제 검증 뒤에도 일부 변경을 남겨 롤백을 검증한다.
+    const before = await readData();
+    const scenario = [...writes, ...writes.slice(0, 7)];
+    /** 업무 원본 변경마다 파생 결과를 비교하고 PostgreSQL 테스트 데이터를 롤백한다. */
+    await assert.rejects(db.transaction(async () => {
+      for (const write of scenario) {
+        await sqlite.execute(write);
+        await db.execute(write);
+        for (const read of reads) {
+          assert.deepEqual(comparable((await db.execute(read)).rows), comparable((await sqlite.execute(read)).rows), read + " / " + write.split(" ").slice(0, 3).join(" "));
+        }
+        // 개찰 목록에 표시할 연결 업종과 기관은 JSON 직렬화 순서를 제외하고 비교한다.
+        const openingFields = "SELECT fields FROM g2b_opening_result_list WHERE number = 'BID'";
+        const pgFields = (await db.execute(openingFields)).rows[0]?.fields;
+        const sqliteFields = (await sqlite.execute(openingFields)).rows[0]?.fields;
+        assert.deepEqual(pgFields == null ? pgFields : JSON.parse(pgFields),
+          sqliteFields == null ? sqliteFields : JSON.parse(sqliteFields));
+      }
+      // 삭제 뒤 다시 저장한 원본과 파생 데이터가 롤백 시점에 실제로 존재해야 한다.
+      const pending = await readData();
+      for (const table of ["notices", "g2b_notice_list", "g2b_number_search_grams", "g2b_notice_region_keys",
+        "g2b_list_business_keys", "g2b_collection_list_counts", "g2b_list_date_buckets",
+        "g2b_order_plan_aliases", "g2b_prior_spec_unavailable_links"]) {
+        assert.notDeepEqual(pending[table], before[table], table);
+      }
+      throw new Error("업무 픽스처 롤백");
+    }), (error) => {
+      // 예상한 롤백 외에는 원인과 SQL 진단을 보존한다.
+      if (error.message !== "업무 픽스처 롤백") throw error;
+      return true;
+    });
+    // 별도 쿼리에서 읽은 롤백 후 상태가 모든 테이블에서 기준과 일치해야 한다.
+    assert.deepEqual(await readData(), before);
+  } finally {
+    // 임시 SQLite와 PostgreSQL 연결을 정리한다.
+    sqlite.close();
     await pool.end();
   }
 });
