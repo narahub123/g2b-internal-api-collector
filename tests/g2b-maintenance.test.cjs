@@ -112,8 +112,9 @@ const group = '00000000-0000-0000-0000-000000000001';
 const collectedAt = '2026-11-01T00:00:00.000Z';
 const key = { number: 'R26BK00000001', revision: '000' };
 // 저장소가 작업 디렉터리를 기준으로 DB를 열므로 테스트는 임시 디렉터리로 격리한다.
-process.env.TURSO_DATABASE_URL = ':memory:';
-process.env.TURSO_AUTH_TOKEN = 'test-token';
+// 기존 회귀 사례는 격리 SQLite 연결로 실행한다.
+
+require('./use-sqlite-repository.cjs').useSqliteRepository();
 const { getG2bDatabase } = require('../src/server/g2b/repository');
 const db = getG2bDatabase();
 const repository = getG2bRepository();

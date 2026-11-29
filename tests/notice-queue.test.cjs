@@ -145,8 +145,9 @@ test('기간 수집 API 접수 후 워커가 초기 공고와 연관 공고를 �
     const byId = require(${JSON.stringify(byId)}).GET;
     const { runNoticeWorker } = require(${JSON.stringify(worker)});
     (async () => {
-      process.env.TURSO_DATABASE_URL = ':memory:';
-      process.env.TURSO_AUTH_TOKEN = 'test-token';
+      // 자식 테스트의 저장소에는 독립 SQLite 연결을 주입한다.
+
+      require(${JSON.stringify(require.resolve('./use-sqlite-repository.cjs'))}).useSqliteRepository();
       const { getG2bDatabase } = require(${JSON.stringify(require.resolve('../src/server/g2b/repository/index.ts'))});
       await require(${JSON.stringify(require.resolve('../src/server/g2b/repository/migrations.ts'))}).migrateG2bDatabase(getG2bDatabase().client);
       const period = { startMinute: '2026-11-11T23:30', endMinute: '2026-11-11T23:59' };
@@ -276,8 +277,9 @@ test('큐 완료 기록 실패 시 같은 결과를 다시 기록하고 외부 �
     const assert = require('node:assert/strict');
     require(${JSON.stringify(loader)});
     (async () => {
-    process.env.TURSO_DATABASE_URL = ':memory:';
-      process.env.TURSO_AUTH_TOKEN = 'test-token';
+    // 자식 테스트의 저장소에는 독립 SQLite 연결을 주입한다.
+
+    require(${JSON.stringify(require.resolve('./use-sqlite-repository.cjs'))}).useSqliteRepository();
       const { getG2bDatabase } = require(${JSON.stringify(require.resolve('../src/server/g2b/repository/index.ts'))});
       await require(${JSON.stringify(require.resolve('../src/server/g2b/repository/migrations.ts'))}).migrateG2bDatabase(getG2bDatabase().client);
     const { noticeQueue: queue, collectionAttempts } = require(${JSON.stringify(repository)}).getG2bRepository();
@@ -692,8 +694,9 @@ test('자동 수집 설정 API에서 시작과 중단을 접수하고 워커가 
     const assert = require('node:assert/strict');
     require(${JSON.stringify(loader)});
     require(${JSON.stringify(require.resolve("./mock-business-session.cjs"))}).mockBusinessSession();
-    process.env.TURSO_DATABASE_URL = ':memory:';
-    process.env.TURSO_AUTH_TOKEN = 'test-token';
+    // 자식 테스트의 저장소에는 독립 SQLite 연결을 주입한다.
+
+    require(${JSON.stringify(require.resolve('./use-sqlite-repository.cjs'))}).useSqliteRepository();
     const { GET, PATCH } = require(${JSON.stringify(api)});
     const { GET: list } = require(${JSON.stringify(listApi)});
     const { runNoticeWorker } = require(${JSON.stringify(worker)});

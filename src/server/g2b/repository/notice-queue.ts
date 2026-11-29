@@ -91,7 +91,7 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
 
   // 기간 탐색은 여러 페이지를 한꺼번에 등록한다. 각 공고마다 원격 왕복을 반복하면 쓰기 잠금이 길어진다.
   const incomingRows = postgres
-    ? "SELECT position, value::text AS input, value ->> 'number' AS number, value ->> 'revision' AS revision FROM jsonb_array_elements(?::jsonb) WITH ORDINALITY AS items(value, position)"
+    ? "SELECT position, value::text AS input, payload ->> 'number' AS number, payload ->> 'revision' AS revision FROM json_array_elements(?::json) WITH ORDINALITY AS items(value, position) CROSS JOIN LATERAL (SELECT public.g2b_search_json(value::text) AS payload) search"
     : "SELECT CAST(key AS INTEGER) AS position, value AS input, json_extract(value, '$.number') AS number, json_extract(value, '$.revision') AS revision FROM json_each(?)";
   const incoming = `
     WITH incoming AS MATERIALIZED (
@@ -126,19 +126,44 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
             ORDER BY j.status = 'running' DESC, j.id LIMIT 1) AS job_id
         FROM first_targets AS t
       )`;
-    // 일반 등록은 실행 중인 작업을 우선 재사용하고 부족한 제목·방법 코드만 보완한다.
-    // PostgreSQL은 객체를 병합하고 채울 제목·방법 코드가 없으면 해당 키를 제거한다.
-    const mergedInput = postgres ? `CASE WHEN
-        COALESCE(c.input::jsonb ->> 'title', '') <> ''
-        OR COALESCE(c.input::jsonb ->> 'methodCode', '') <> ''
-        OR c.input::jsonb ->> 'lookup' IS NOT NULL
-      THEN ((j.input::jsonb - 'title' - 'methodCode')
-        || CASE WHEN c.input::jsonb ->> 'lookup' IS NULL THEN '{}'::jsonb
-          ELSE jsonb_build_object('lookup', c.input::jsonb -> 'lookup') END
-        || jsonb_strip_nulls(jsonb_build_object(
-          'title', COALESCE(NULLIF(j.input::jsonb ->> 'title', ''), c.input::jsonb ->> 'title'),
-          'methodCode', COALESCE(NULLIF(j.input::jsonb ->> 'methodCode', ''), c.input::jsonb ->> 'methodCode')
-        )))::text ELSE j.input END` : `CASE WHEN
+    if (postgres) {
+      // 저장용 입력은 검색용 변환을 거치지 않고 직렬화된 원본 문자열 그대로 읽는다.
+      const selected = await db.prepare(`${chosen}
+        SELECT j.id, j.input AS saved, c.input AS incoming
+        FROM chosen c JOIN g2b_notice_jobs j ON j.id = c.job_id`).all(payload, walk);
+      // 기존 큐 잠금 아래 입력을 병합하고 한 번의 갱신에 사용할 행을 모은다.
+      const updates = selected.map(
+        /**
+         * 부족한 제목·방법 코드를 채우고 새 조회 키가 있으면 교체한다.
+         * @param row 선택한 작업의 원본 JSON 문자열과 이번 등록의 원본 JSON 문자열.
+         * @returns 저장할 작업 ID와 제어 문자를 보존한 JSON 문자열.
+         */
+        (row) => {
+          // JavaScript JSON 파서에서만 본문을 해석해 NUL과 U+0001을 구분한다.
+          const saved = String(row.saved);
+          const incoming = JSON.parse(String(row.incoming)) as NoticeQueueInput;
+          if (!incoming.title && !incoming.methodCode && incoming.lookup == null) {
+            return { id: row.id, input: saved };
+          }
+          const current = JSON.parse(saved) as NoticeQueueInput;
+          const merged = {
+            ...current,
+            title: (current.title || incoming.title) ?? undefined,
+            methodCode: (current.methodCode || incoming.methodCode) ?? undefined,
+            lookup: incoming.lookup ?? current.lookup,
+          };
+          return { id: row.id, input: JSON.stringify(merged) };
+        },
+      );
+      // 행 배열의 input은 JSON 객체로 다시 파싱하지 않고 문자열로 펼쳐 저장한다.
+      await db.prepare(`UPDATE g2b_notice_jobs AS j
+        SET input = replacement.input, source = CASE WHEN w.source = 'manual' THEN 'manual' ELSE j.source END
+        FROM jsonb_to_recordset(?::jsonb) AS replacement(id bigint, input text)
+        CROSS JOIN g2b_notice_walks AS w
+        WHERE j.id = replacement.id AND w.id = ?`).run(JSON.stringify(updates), walk);
+    } else {
+      // SQLite는 기존 객체 병합에서 부족한 제목·방법 코드와 새 조회 키만 반영한다.
+      const mergedInput = `CASE WHEN
         COALESCE(json_extract(c.input, '$.title'), '') <> ''
         OR COALESCE(json_extract(c.input, '$.methodCode'), '') <> ''
         OR json_extract(c.input, '$.lookup') IS NOT NULL
@@ -150,10 +175,11 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
           'methodCode', COALESCE(NULLIF(json_extract(j.input, '$.methodCode'), ''), json_extract(c.input, '$.methodCode'))
         )
       ) ELSE j.input END`;
-    await db.prepare(`${chosen}
-      UPDATE g2b_notice_jobs AS j SET input = ${mergedInput}, source = CASE WHEN w.source = 'manual' THEN 'manual' ELSE j.source END
-      FROM chosen AS c CROSS JOIN g2b_notice_walks AS w
-      WHERE j.id = c.job_id AND w.id = ?`).run(payload, walk, walk);
+      await db.prepare(`${chosen}
+        UPDATE g2b_notice_jobs AS j SET input = ${mergedInput}, source = CASE WHEN w.source = 'manual' THEN 'manual' ELSE j.source END
+        FROM chosen AS c CROSS JOIN g2b_notice_walks AS w
+        WHERE j.id = c.job_id AND w.id = ?`).run(payload, walk, walk);
+    }
 
     await db.prepare(`${chosen}
       INSERT INTO g2b_notice_walk_visits (walk_id, number, revision, job_id)

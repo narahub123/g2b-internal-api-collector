@@ -105,7 +105,7 @@ export async function withBusinessKeys<T>(
     const postgres = db.dialect === "postgres";
     const selected = postgres ? "IN (SELECT value FROM jsonb_array_elements_text(?::jsonb))"
       : "IN (SELECT value FROM json_each(?))";
-    const value = postgres ? "(fields::jsonb ->> 'business')" : businessValue;
+    const value = postgres ? "(public.g2b_search_json(fields) ->> 'business')" : businessValue;
     const hint = postgres ? "" : ` INDEXED BY ${table}_business`;
     const source = multiple
       ? `g2b_list_business_keys WHERE section = '${section}' AND business ${selected}`

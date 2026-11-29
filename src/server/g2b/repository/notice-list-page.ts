@@ -44,8 +44,8 @@ export async function queryNoticePage(db: G2bDatabase, query: NoticeListQuery, o
   const adaptiveBudget = !postgres && order === "posted" && !ascending && where.length > 0
     && where.every((clause) => clause.startsWith(budgetExpression));
   const sortValue = order === "posted" ? "posted" : !postgres ? `json_extract(fields, '$.${order}')`
-    : order === "budget" ? "(CASE WHEN jsonb_typeof(fields::jsonb -> 'budget') = 'number' THEN (fields::jsonb ->> 'budget')::numeric END)"
-      : `(fields::jsonb ->> '${order}')`;
+    : order === "budget" ? "(CASE WHEN jsonb_typeof(public.g2b_search_json(fields) -> 'budget') = 'number' THEN (public.g2b_search_json(fields) ->> 'budget')::numeric END)"
+      : `(public.g2b_search_json(fields) ->> '${order}')`;
   const direction = ascending ? "ASC NULLS LAST" : postgres ? "DESC NULLS LAST" : "DESC";
   // 게시일 오름차순에서는 빈 날짜를 마지막에 두는 순서까지 인덱스와 일치시킨다.
   // 미수집 제목순은 기존 상태 인덱스를 우선할 수 있도록 제목 인덱스 정렬을 제외한다.
@@ -117,10 +117,10 @@ export async function queryNoticePage(db: G2bDatabase, query: NoticeListQuery, o
   const pageCtes = rangePage?.sql ?? `${source.prefix}totals AS MATERIALIZED (${totals}), ${pageSql}`;
   const sql = `WITH ${pageCtes}
     SELECT paged.number, paged.revision, paged.opening_revision AS "openingRevision",
-      paged.collected_at AS "collectedAt", ${postgres ? "saved.data::jsonb ->> 'title'" : "json_extract(saved.data, '$.title')"} AS title,
-      CAST(COALESCE(${postgres ? "saved.data::jsonb #>> '{payload,dlUntyBidPbancM,prcmBsneSeCd}'" : "json_extract(saved.data, '$.payload.dlUntyBidPbancM.prcmBsneSeCd')"},
-        ${postgres ? "saved.data::jsonb #>> '{payload,dmItemMap,prcmBsneSeCd}'" : "json_extract(saved.data, '$.payload.dmItemMap.prcmBsneSeCd')"}) AS TEXT) AS "businessCode",
-      ${postgres ? "saved.data::jsonb #>> '{payload,dmItemMap,prcmBsneSeNm}'" : "json_extract(saved.data, '$.payload.dmItemMap.prcmBsneSeNm')"} AS "businessLabel",
+      paged.collected_at AS "collectedAt", ${postgres ? "public.g2b_search_json(saved.data) ->> 'title'" : "json_extract(saved.data, '$.title')"} AS title,
+      CAST(COALESCE(${postgres ? "public.g2b_search_json(saved.data) #>> '{payload,dlUntyBidPbancM,prcmBsneSeCd}'" : "json_extract(saved.data, '$.payload.dlUntyBidPbancM.prcmBsneSeCd')"},
+        ${postgres ? "public.g2b_search_json(saved.data) #>> '{payload,dmItemMap,prcmBsneSeCd}'" : "json_extract(saved.data, '$.payload.dmItemMap.prcmBsneSeCd')"}) AS TEXT) AS "businessCode",
+      ${postgres ? "public.g2b_search_json(saved.data) #>> '{payload,dmItemMap,prcmBsneSeNm}'" : "json_extract(saved.data, '$.payload.dmItemMap.prcmBsneSeNm')"} AS "businessLabel",
       attempt.id, attempt.started_at AS "startedAt", attempt.status, attempt.error, attempt.diagnostics,
       paged.sortValue AS "sortValue", totals.total, totals.collected, ${selected} AS "selectedCount"
     FROM totals LEFT JOIN paged ON TRUE

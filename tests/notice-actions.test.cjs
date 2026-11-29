@@ -4,8 +4,9 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 
 test('정기 호출은 인증하고 실행 가능한 작업만 호출하며 실패한 호출은 다음 요청에서 복구한다', async (t) => {
-  process.env.TURSO_DATABASE_URL = ':memory:';
-  process.env.TURSO_AUTH_TOKEN = 'test-token';
+  // 기존 회귀 사례는 격리 SQLite 연결로 실행한다.
+
+  require('./use-sqlite-repository.cjs').useSqliteRepository();
   process.env.NOTICE_WORKER_MODE = 'github-actions';
   process.env.NOTICE_CRON_TOKEN = 'cron-test-token';
   process.env.NOTICE_GITHUB_TOKEN = 'github-test-token';

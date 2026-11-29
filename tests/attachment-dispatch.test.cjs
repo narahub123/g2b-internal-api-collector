@@ -9,8 +9,9 @@ const { dispatchPendingAttachments } = require('../src/features/download-g2b-att
 const { POST } = require('../app/api/g2b/attachment-queue/tick/route');
 
 test('복구 호출은 실행 가능 이벤트만 예약하고 중복 호출과 GitHub 실패를 처리한다', async (t) => {
-  process.env.TURSO_DATABASE_URL = ':memory:';
-  process.env.TURSO_AUTH_TOKEN = 'test';
+  // 기존 회귀 사례는 격리 SQLite 연결로 실행한다.
+
+  require('./use-sqlite-repository.cjs').useSqliteRepository();
   process.env.ATTACHMENT_WORKER_MODE = 'github-actions';
   process.env.NOTICE_CRON_TOKEN = 'test-cron';
   process.env.NOTICE_GITHUB_REPOSITORY = 'example/project';

@@ -57,8 +57,8 @@ export function normalizeBusinessNumber(input: string) {
  * @returns 서비스 키, DB 연결 문자열 및 비밀번호가 마스킹된 문자열.
  */
 function redactCredentials(value: string) {
-  // 외부 서비스 키와 기존 DB 인증값을 마스킹 대상으로 모은다.
-  const keys = [process.env.PPS_USER_INFO_SERVICE_KEY, process.env.SMPP_CERT_INFO_SERVICE_KEY, process.env.TURSO_AUTH_TOKEN];
+  // 외부 서비스 키를 마스킹 대상으로 모은다.
+  const keys = [process.env.PPS_USER_INFO_SERVICE_KEY, process.env.SMPP_CERT_INFO_SERVICE_KEY];
   // 새 DB의 풀링·직접 연결 문자열과 분리되어 표시될 수 있는 비밀번호를 추가한다.
   for (const configuredUrl of [process.env.DATABASE_URL, process.env.DATABASE_URL_UNPOOLED]) {
     // 비어 있는 환경 변수는 파싱할 필요가 없다.

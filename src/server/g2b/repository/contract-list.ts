@@ -30,7 +30,7 @@ export function contractFields(raw: unknown, rawCode: unknown, rawLabel: unknown
 export function openContractList(db: G2bDatabase) {
   // 집계 선택지와 본문에서 동일한 JSON 경로를 DB 방언별로 읽는다.
   const postgres = db.dialect === "postgres";
-  const optionValues = postgres ? "pair::jsonb ->> 0 AS value, pair::jsonb ->> 1 AS label"
+  const optionValues = postgres ? "public.g2b_search_json(pair) ->> 0 AS value, public.g2b_search_json(pair) ->> 1 AS label"
     : "json_extract(pair, '$[0]') AS value, json_extract(pair, '$[1]') AS label";
   const min = postgres ? "least" : "min";
   const max = postgres ? "greatest" : "max";
@@ -125,9 +125,9 @@ export function openContractList(db: G2bDatabase) {
         const pageCtes = rangePage?.sql ?? `${source.prefix}totals AS MATERIALIZED (${totals}), ${pageSql}`;
         const sql = `WITH ${pageCtes}
           SELECT paged.number, paged.revision, paged.opening_revision AS "openingRevision",
-            paged.collected_at AS "collectedAt", ${postgres ? "saved.data::jsonb #>> '{detail,ctrtNm}'" : "json_extract(saved.data, '$.detail.ctrtNm')"} AS title,
-            ${postgres ? "saved.data::jsonb #>> '{detail,prcmBsneSeCd}'" : "CAST(json_extract(saved.data, '$.detail.prcmBsneSeCd') AS TEXT)"} AS "businessCode",
-            ${postgres ? "saved.data::jsonb #>> '{detail,prcmBsneSeNm}'" : "json_extract(saved.data, '$.detail.prcmBsneSeNm')"} AS "businessLabel",
+            paged.collected_at AS "collectedAt", ${postgres ? "public.g2b_search_json(saved.data) #>> '{detail,ctrtNm}'" : "json_extract(saved.data, '$.detail.ctrtNm')"} AS title,
+            ${postgres ? "public.g2b_search_json(saved.data) #>> '{detail,prcmBsneSeCd}'" : "CAST(json_extract(saved.data, '$.detail.prcmBsneSeCd') AS TEXT)"} AS "businessCode",
+            ${postgres ? "public.g2b_search_json(saved.data) #>> '{detail,prcmBsneSeNm}'" : "json_extract(saved.data, '$.detail.prcmBsneSeNm')"} AS "businessLabel",
             attempt.id, attempt.started_at AS "startedAt", attempt.status, attempt.error, paged.sortValue AS "sortValue",
             totals.total, totals.collected, ${selected} AS "selectedCount", attempt.diagnostics
           FROM totals LEFT JOIN paged ON TRUE

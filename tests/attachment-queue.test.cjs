@@ -369,7 +369,9 @@ test('저장된 PDF 페이지 하나를 복합 기본 키로 조회한다', asyn
 
 test('PDF 페이지 API는 결과별 서명을 검증하고 유효한 요청만 조회한다', async (t) => {
   // DB 연결 자격 증명을 미리보기 서명 키로 재사용하지 않는지 검증한다.
-  const env = { TURSO_DATABASE_URL: ':memory:', TURSO_AUTH_TOKEN: 'db-test-token', ATTACHMENT_PREVIEW_SIGNING_SECRET: 'pdf-route-test' };
+  const env = { ATTACHMENT_PREVIEW_SIGNING_SECRET: 'pdf-route-test' };
+  // 서명 검증의 조회 대상은 로컬 인메모리 테이블에만 저장한다.
+  require('./use-sqlite-repository.cjs').useSqliteRepository();
   for (const [key, value] of Object.entries(env)) {
     const previous = process.env[key];
     process.env[key] = value;

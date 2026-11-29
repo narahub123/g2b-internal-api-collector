@@ -38,7 +38,7 @@ export function orderPlanFields(data: unknown) {
 export function openOrderPlanList(db: G2bDatabase) {
   // 사용 중인 코드와 라벨 조합만 읽어 기존 표시 규칙을 적용한다.
   // 업무구분 집계에 저장된 코드와 라벨을 각 DB의 JSON 연산자로 읽는다.
-  const options = db.dialect === "postgres" ? "pair::jsonb ->> 0 AS code, pair::jsonb ->> 1 AS label"
+  const options = db.dialect === "postgres" ? "public.g2b_search_json(pair) ->> 0 AS code, public.g2b_search_json(pair) ->> 1 AS label"
     : "json_extract(pair, '$[0]') AS code, json_extract(pair, '$[1]') AS label";
   const businesses = db.prepare(`SELECT ${options}
     FROM g2b_order_plan_list_businesses WHERE uses > 0`);
@@ -96,7 +96,7 @@ export function openOrderPlanList(db: G2bDatabase) {
       }
       const selected = query.filters.business;
       if (Array.isArray(selected) && selected.length) {
-        where.push(postgres ? "(fields::jsonb ->> 'business') IN (SELECT value FROM jsonb_array_elements_text(?::jsonb))"
+        where.push(postgres ? "(public.g2b_search_json(fields) ->> 'business') IN (SELECT value FROM jsonb_array_elements_text(?::jsonb))"
           : "+json_extract(fields, '$.business') IN (SELECT value FROM json_each(?))");
         values.push(JSON.stringify(selected));
       }
@@ -176,9 +176,9 @@ export function openOrderPlanList(db: G2bDatabase) {
         const pageCtes = rangePage?.sql ?? `${source.prefix}totals AS MATERIALIZED (${totals}), ${pageSql}`;
         const sql = `WITH ${pageCtes}
           SELECT paged.number, paged.revision, paged.opening_revision AS "openingRevision",
-            paged.collected_at AS "collectedAt", COALESCE(NULLIF(TRIM(${postgres ? "saved.data::jsonb #>> '{payload,dlOderPlanM,bizNm}'" : "json_extract(saved.data, '$.payload.dlOderPlanM.bizNm')"}), ''), ${postgres ? "saved.data::jsonb #>> '{payload,dlOderPlanM,itemNm}'" : "json_extract(saved.data, '$.payload.dlOderPlanM.itemNm')"}) AS title,
-            CAST(${postgres ? "saved.data::jsonb #>> '{payload,dlOderPlanM,prcmBsneSeCd}'" : "json_extract(saved.data, '$.payload.dlOderPlanM.prcmBsneSeCd')"} AS TEXT) AS "businessCode",
-            ${postgres ? "saved.data::jsonb #>> '{payload,dlOderPlanM,prcmBsneSeCdNm}'" : "json_extract(saved.data, '$.payload.dlOderPlanM.prcmBsneSeCdNm')"} AS "businessLabel",
+            paged.collected_at AS "collectedAt", COALESCE(NULLIF(TRIM(${postgres ? "public.g2b_search_json(saved.data) #>> '{payload,dlOderPlanM,bizNm}'" : "json_extract(saved.data, '$.payload.dlOderPlanM.bizNm')"}), ''), ${postgres ? "public.g2b_search_json(saved.data) #>> '{payload,dlOderPlanM,itemNm}'" : "json_extract(saved.data, '$.payload.dlOderPlanM.itemNm')"}) AS title,
+            CAST(${postgres ? "public.g2b_search_json(saved.data) #>> '{payload,dlOderPlanM,prcmBsneSeCd}'" : "json_extract(saved.data, '$.payload.dlOderPlanM.prcmBsneSeCd')"} AS TEXT) AS "businessCode",
+            ${postgres ? "public.g2b_search_json(saved.data) #>> '{payload,dlOderPlanM,prcmBsneSeCdNm}'" : "json_extract(saved.data, '$.payload.dlOderPlanM.prcmBsneSeCdNm')"} AS "businessLabel",
             attempt.id, attempt.started_at AS "startedAt", attempt.status, attempt.error, paged.sortValue AS "sortValue",
             totals.total, totals.collected, ${selectedCountSql} AS "selectedCount", attempt.diagnostics
           FROM totals LEFT JOIN paged ON TRUE

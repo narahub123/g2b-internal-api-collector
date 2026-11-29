@@ -485,13 +485,12 @@ test("실패 기록 장애에서 수집 오류와 DB 오류를 안전하게 기�
   await migrateG2bDatabase(client);
   // 테스트용 인증값을 설정하고 테스트가 끝나면 원래 환경을 복원한다.
   const key = "fixture/service+key";
-  const token = "fixture/database+token";
   // 풀링 연결과 직접 연결의 URL 및 각 비밀번호가 진단에서 숨겨지는지 확인한다.
   const password = "pooled/test+password";
   const directPassword = "direct/test+password";
   const databaseUrl = `postgresql://user:${encodeURIComponent(password)}@127.0.0.1/app`;
   const directUrl = `postgresql://user:${encodeURIComponent(directPassword)}@127.0.0.1/app`;
-  const settings = { PPS_USER_INFO_SERVICE_KEY: key, TURSO_AUTH_TOKEN: token, DATABASE_URL: databaseUrl, DATABASE_URL_UNPOOLED: directUrl };
+  const settings = { PPS_USER_INFO_SERVICE_KEY: key, DATABASE_URL: databaseUrl, DATABASE_URL_UNPOOLED: directUrl };
   for (const [name, value] of Object.entries(settings)) {
     const previous = process.env[name];
     process.env[name] = value;
@@ -503,7 +502,7 @@ test("실패 기록 장애에서 수집 오류와 DB 오류를 안전하게 기�
   await client.executeMultiple(`
     INSERT INTO auth_users(id,email,nickname) VALUES ('a','a@example.test','a');
     CREATE TRIGGER reject_failure BEFORE UPDATE OF status ON business_collection WHEN NEW.status = 'failed'
-      BEGIN SELECT RAISE(ABORT, '쓰기 오류 ${token} ${encodeURIComponent(token)} ${databaseUrl} ${password} ${directUrl} ${directPassword}'); END;
+      BEGIN SELECT RAISE(ABORT, '쓰기 오류 ${databaseUrl} ${password} ${directUrl} ${directPassword}'); END;
   `);
   // 수집과 상태 저장 오류를 실제 호출부에서 처리하도록 콘솔 기록을 관측한다.
   const logger = context.mock.method(console, "error", () => {});
@@ -533,7 +532,7 @@ test("실패 기록 장애에서 수집 오류와 DB 오류를 안전하게 기�
   assert.equal(original.request.path, "/business");
   assert.match(write.message, /쓰기 오류/);
   const logged = JSON.stringify(logger.mock.calls[0].arguments);
-  for (const secret of [key, token, encodeURIComponent(key), encodeURIComponent(token), databaseUrl, password,
+  for (const secret of [key, encodeURIComponent(key), databaseUrl, password,
     encodeURIComponent(password), directUrl, directPassword, encodeURIComponent(directPassword), "marker=hidden"]) {
     assert.ok(!logged.includes(secret));
   }

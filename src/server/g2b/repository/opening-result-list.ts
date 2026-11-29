@@ -39,22 +39,22 @@ export function openOpeningResultList(db: G2bDatabase) {
   const postgres = db.dialect === "postgres";
   const min = postgres ? "least" : "min";
   const max = postgres ? "greatest" : "max";
-  const optionValues = postgres ? "pair::jsonb ->> 0 AS value, pair::jsonb ->> 1 AS label"
+  const optionValues = postgres ? "public.g2b_search_json(pair) ->> 0 AS value, public.g2b_search_json(pair) ->> 1 AS label"
     : "json_extract(pair, '$[0]') AS value, json_extract(pair, '$[1]') AS label";
   // 연결 공고, 예정가격 자료, 응답 배열 순으로 유효한 제목을 찾는다.
-  const title = postgres ? `COALESCE(NULLIF(trim(notice.data::jsonb ->> 'title'), ''),
-    NULLIF(trim(result.data::jsonb #>> '{price,pbancInfo,bidPbancNm}'), ''),
-    (SELECT candidate.title FROM jsonb_array_elements(result.data::jsonb -> 'results') WITH ORDINALITY AS entry(value, position)
+  const title = postgres ? `COALESCE(NULLIF(trim(public.g2b_search_json(notice.data) ->> 'title'), ''),
+    NULLIF(trim(public.g2b_search_json(result.data) #>> '{price,pbancInfo,bidPbancNm}'), ''),
+    (SELECT candidate.title FROM jsonb_array_elements(public.g2b_search_json(result.data) -> 'results') WITH ORDINALITY AS entry(value, position)
       CROSS JOIN LATERAL (SELECT COALESCE(
         NULLIF(trim(entry.value #>> '{detail,bidPbancNm}'), ''),
         NULLIF(trim(entry.value #>> '{detail,bidPrgrs,bidPbancNm}'), ''),
         NULLIF(trim(entry.value #>> '{detail,bidInfo,bidPbancNm}'), '')) AS title) candidate
       WHERE candidate.title IS NOT NULL ORDER BY entry.position LIMIT 1))` : openingResultTitleSql;
   // 연결 공고 코드가 없으면 모든 개찰 항목에 일치하는 업무 코드만 사용한다.
-  const businessCode = postgres ? `COALESCE(NULLIF(trim(notice.data::jsonb #>> '{payload,dmItemMap,prcmBsneSeCd}'), ''),
+  const businessCode = postgres ? `COALESCE(NULLIF(trim(public.g2b_search_json(notice.data) #>> '{payload,dmItemMap,prcmBsneSeCd}'), ''),
     (SELECT CASE WHEN count(DISTINCT value #>> '{query,businessCode}') = 1
-      THEN min(value #>> '{query,businessCode}') END FROM jsonb_array_elements(result.data::jsonb -> 'results')))` : openingResultBusinessCodeSql;
-  const businessLabel = postgres ? "notice.data::jsonb #>> '{payload,dmItemMap,prcmBsneSeNm}'" : openingResultBusinessLabelSql;
+      THEN min(value #>> '{query,businessCode}') END FROM jsonb_array_elements(public.g2b_search_json(result.data) -> 'results')))` : openingResultBusinessCodeSql;
+  const businessLabel = postgres ? "public.g2b_search_json(notice.data) #>> '{payload,dmItemMap,prcmBsneSeNm}'" : openingResultBusinessLabelSql;
   const validNotice = postgres ? "notice.data IS JSON" : "json_valid(notice.data)";
   // 원본 전체를 읽지 않고 현재 사용 중인 선택지의 값과 라벨을 반환한다.
   const options = db.prepare(`SELECT ${optionValues}

@@ -89,8 +89,9 @@ test('빈 PDF를 완료하고 암호화·손상·페이지·용량 제한을 구
 test('일회 워커가 수동 호출 실패를 복구하고 선점 기한 이후 남은 PDF를 다음 실행에 넘긴다', async (t) => {
   const { getG2bDatabase } = require('../src/server/g2b/repository');
   const { migrateG2bDatabase } = require('../src/server/g2b/repository/migrations');
-  process.env.TURSO_DATABASE_URL = ':memory:';
-  process.env.TURSO_AUTH_TOKEN = 'test';
+  // 기존 회귀 사례는 격리 SQLite 연결로 실행한다.
+
+  require('./use-sqlite-repository.cjs').useSqliteRepository();
   // 통합 미리보기 요청에 전용 서명 키를 제공한다.
   process.env.ATTACHMENT_PREVIEW_SIGNING_SECRET = 'pdf-preview-test';
   const db = getG2bDatabase();

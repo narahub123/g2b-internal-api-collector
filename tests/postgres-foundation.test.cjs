@@ -96,7 +96,7 @@ test("002 마이그레이션 실패는 해당 버전 전체를 롤백하고 재�
     assert.ifError(retried.error);
     assert.equal(retried.status, 0, retried.stderr);
     const after = await readSchema();
-    assert.deepEqual(after.versions, [1, 2, 3, 4, 5].map((version) => ({ version })));
+    assert.deepEqual(after.versions, [1, 2, 3, 4, 5, 6].map((version) => ({ version })));
     // 앞서 롤백한 객체와 후속 버전의 대표 트리거가 다시 설치되었는지 확인한다.
     assert.ok(after.functions.some(({ signature }) => signature === "g2b_projection_array(jsonb)"));
     for (const name of ["g2b_notice_list_refresh_key", "g2b_notice_list_number_grams_insert", "g2b_prior_spec_unavailable_notice"]) {
@@ -126,7 +126,7 @@ test("로컬 PostgreSQL 초기 설치와 큐 집계가 일관된다", { skip: !l
   const db = new PostgresDatabase(pool);
   try {
     const { rows: versions } = await db.execute("SELECT version FROM g2b_schema_migrations ORDER BY version");
-    assert.deepEqual(versions, [1, 2, 3, 4, 5].map((version) => ({ version })));
+    assert.deepEqual(versions, [1, 2, 3, 4, 5, 6].map((version) => ({ version })));
     /** 목록의 기준 조회와 후속 페이지가 하나의 읽기 스냅샷을 유지하는지 확인한다. */
     await db.transaction(async () => {
       // 읽기 트랜잭션의 첫 조회 이후 독립 연결에서 같은 집계 행을 갱신한다.
@@ -474,15 +474,15 @@ test("PostgreSQL 업무 원본과 사업자 수집 저장소를 실행한다", {
   const url = new URL(localUrl);
   assert.ok(["postgres:", "postgresql:"].includes(url.protocol) && ["127.0.0.1", "[::1]"].includes(url.hostname) && !url.search);
   const { execFileSync } = require("node:child_process");
-  const { Pool } = require("pg");
-  const { G2bDatabase } = require("../src/server/g2b/repository/database");
-  const { PostgresDatabase } = require("../src/server/g2b/repository/postgres-database");
-  const { openG2bRepository } = require("../src/server/g2b/repository/collection-repository");
+  const { getG2bDatabase, getG2bRepository, closeG2bDatabase } = require("../src/server/g2b/repository");
   const { openBusinessInformation } = require("../src/server/g2b/repository/business-information");
   const { openInterests } = require("../src/server/g2b/repository/interests");
-  const pool = new Pool({ connectionString: localUrl });
-  const db = new G2bDatabase(new PostgresDatabase(pool));
-  const store = openG2bRepository(db);
+  // 웹과 워커의 공통 진입점에 동일한 로컬 연결을 전달한다.
+  const previousUrl = process.env.DATABASE_URL;
+  process.env.DATABASE_URL = localUrl;
+  const db = getG2bDatabase();
+  const store = getG2bRepository();
+  assert.equal(db.dialect, "postgres");
   const business = openBusinessInformation(db);
   const collectedAt = "2026-01-02T00:00:00Z";
   const notice = { number: "STORAGE-BID", revision: "000", collectedAt, title: "원본 공고",
@@ -508,7 +508,7 @@ test("PostgreSQL 업무 원본과 사업자 수집 저장소를 실행한다", {
       assert.equal(noticePage.rows[0]?.number, notice.number);
 
       // 발주계획 첨부는 일치하는 수집 시각에 한 번만 반영하고 원본 payload를 보존한다.
-      const plan = { number: "STORAGE-PLAN", collectedAt, payload: { dlOderPlanM: { bizNm: "발주계획" } } };
+      const plan = { number: "STORAGE-PLAN", collectedAt, payload: { dlOderPlanM: { bizNm: "발주계획", itemNm: "원본\0품명" } } };
       const attachments = { dlUntyAtchFileL: [] };
       await store.saveOrderPlan(plan);
       await store.saveOrderPlanAttachments(plan.number, collectedAt, attachments);
@@ -556,6 +556,13 @@ test("PostgreSQL 업무 원본과 사업자 수집 저장소를 실행한다", {
       const requests = store.collectionAttempts.contractRequestList;
       const requestPage = await requests.page(parseContractRequestListQuery({ field: "item", q: "물품" }, await requests.businesses()));
       assert.deepEqual(requestPage.rows.map(({ number }) => number), [request.number]);
+      // JSON NUL과 문자 그대로의 이스케이프를 원본에 남기고 검색에서 양쪽 품명을 이어 붙이지 않는다.
+      const nulRequest = { ...request, number: "STORAGE-NUL", items: [{ dtlsPrnm: "앞쪽\0\0뒤쪽\\u0000" }] };
+      await store.saveContractRequest(nulRequest);
+      assert.deepEqual(await store.findContractRequest(nulRequest), nulRequest);
+      const searchRequest = (q) => requests.page(parseContractRequestListQuery({ field: "item", q }, []));
+      assert.equal((await searchRequest("앞쪽뒤쪽")).rows.length, 0);
+      assert.deepEqual((await searchRequest("뒤쪽")).rows.map(({ number }) => number), [nulRequest.number]);
       assert.deepEqual(await store.findOpeningResult(opening), opening);
       assert.deepEqual(await store.listOpeningResults(notice), [opening]);
       // 사전규격의 예산 경계와 개찰결과의 연결 공고 제목을 화면 조회 경로로 확인한다.
@@ -623,8 +630,43 @@ test("PostgreSQL 업무 원본과 사업자 수집 저장소를 실행한다", {
       if (error !== rollback) throw error;
       return true;
     });
+
+    // 기본 저장소에 접수한 작업을 실제 공고 워커 진입점에서 읽고 완료한다.
+    const { runNoticeWorker } = require("../src/features/collect-g2b/api/notice-worker");
+    const stopped = new AbortController();
+    const signal = AbortSignal.any([stopped.signal, AbortSignal.timeout(10_000)]);
+    const workerNotice = { ...notice, number: "STORAGE-WORKER", payload: {
+      dmItemMap: { ...notice.payload.dmItemMap, bidPbancNo: "STORAGE-WORKER", extra: "원본\0보존" },
+    } };
+    const [jobId] = await store.noticeQueue.enqueue([{ number: workerNotice.number, revision: workerNotice.revision,
+      title: "워커 검증", methodCode: "" }], true);
+    /** 실제 워커가 선점하면 외부 응답 대신 픽스처 원본을 저장하고 같은 루프에서 완료하게 한다. */
+    await runNoticeWorker(signal, async (job) => {
+      // 실행권이 있는 요청만 원본 저장과 시도 이력을 남긴다.
+      assert.equal(job.id, jobId);
+      const attempt = await store.collectionAttempts.start({ section: "notices", number: workerNotice.number, revision: workerNotice.revision }, job.id);
+      await store.save(workerNotice);
+      await store.collectionAttempts.finish(attempt, "succeeded");
+      stopped.abort();
+      return { kind: "success", related: [], result: { noticeSaved: true } };
+    });
+    // 실행권 반환 뒤에도 후속 요청이 완료 상태와 원본을 조회할 수 있다.
+    assert.equal((await store.noticeQueue.get(jobId))?.status, "succeeded");
+    assert.deepEqual(await store.find(workerNotice), workerNotice);
+
+    // 새 작업과 중복 작업에 NUL과 실제 U+0001을 함께 넣어 두 문자를 구분하는지 검증한다.
+    const title = "공고\0제목\u0001";
+    const lookup = { registrationType: "변환\0전", businessCode: "01", rawRevision: "0" };
+    const original = { number: "STORAGE-MERGE", revision: "000", methodCode: "", title };
+    const [initialJob] = await store.noticeQueue.enqueue([original], false);
+    assert.equal((await store.noticeQueue.get(initialJob))?.input.title, title);
+    const [mergedJob] = await store.noticeQueue.enqueue([{ ...original, title: "다른 제목", methodCode: "10", lookup }], false);
+    assert.equal(mergedJob, initialJob);
+    assert.deepEqual((await store.noticeQueue.get(initialJob))?.input, { ...original, methodCode: "10", lookup });
   } finally {
     // 테스트의 독립 연결을 종료한다.
-    await pool.end();
+    await closeG2bDatabase();
+    if (previousUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = previousUrl;
   }
 });

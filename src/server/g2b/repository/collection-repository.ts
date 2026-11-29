@@ -52,7 +52,7 @@ export function openG2bRepository(db: G2bDatabase): G2bRepository {
    * @returns 해당 DB에 맞는 JSON 값 조회식.
    */
   function jsonValue(column: string, path: string) {
-    return postgres ? `(${column}::jsonb #>> '{${path.split(".").join(",")}}')` : `json_extract(${column}, '$.${path}')`;
+    return postgres ? `(public.g2b_search_json(${column}) #>> '{${path.split(".").join(",")}}')` : `json_extract(${column}, '$.${path}')`;
   }
   // 손상된 원본은 공고 요약 및 계획번호 연결에 사용하지 않는다.
   const validNotice = postgres ? "data IS JSON" : "json_valid(data)";
@@ -60,8 +60,6 @@ export function openG2bRepository(db: G2bDatabase): G2bRepository {
   const usableFlag = jsonValue("notices.query_data", "usable");
   const savedNoticeIsUnusable = postgres ? `COALESCE(${usableFlag}, '0') <> '1'` : `COALESCE(${usableFlag}, 0) = 0`;
   // 첨부 목록은 아직 저장하지 않은 동일 버전의 발주계획에만 추가한다.
-  const setAttachments = postgres ? "jsonb_set(data::jsonb, '{attachments}', ?::jsonb)::text" : "json_set(data, '$.attachments', json(?))";
-  const needsAttachments = postgres ? "data::jsonb -> 'attachments' IS NULL" : "json_type(data, '$.attachments') IS NULL";
 
   const collectionCounts = db.prepare(`
     SELECT
@@ -125,8 +123,8 @@ export function openG2bRepository(db: G2bDatabase): G2bRepository {
     ON CONFLICT (number) DO NOTHING
   `);
   const saveOrderPlanAttachments = db.prepare(`
-    UPDATE order_plans SET data = ${setAttachments}
-    WHERE number = ? AND collected_at = ? AND ${needsAttachments}
+    UPDATE order_plans SET data = json_set(data, '$.attachments', json(?))
+    WHERE number = ? AND collected_at = ? AND json_type(data, '$.attachments') IS NULL
   `);
   // 실제 저장 번호를 우선 사용하고 기존 공고는 원본 응답에 기록된 계획번호로 연결한다.
   const findNoticesForOrderPlan = db.prepare(`
@@ -201,6 +199,21 @@ export function openG2bRepository(db: G2bDatabase): G2bRepository {
       await saveOrderPlan.run(plan.number, plan.collectedAt, JSON.stringify(plan), collectionQueryData("order-plans", plan));
     },
     async saveOrderPlanAttachments(number, collectedAt, attachments) {
+      // PostgreSQL에서는 원본 JSON을 조회용 표현으로 변환하지 않고 원래 값을 그대로 유지한다.
+      if (postgres) {
+        await db.transaction(async () => {
+          // 같은 수집본의 첨부를 두 번 채우거나 새 수집본을 덮어쓰지 않도록 원본을 먼저 잠근다.
+          const row = await db.prepare("SELECT data FROM order_plans WHERE number = ? AND collected_at = ? FOR UPDATE")
+            .get(number, collectedAt);
+          if (!row) return;
+          // JSON 문자열의 제어 문자도 파싱·재직렬화 과정에서 원래 값으로 보존된다.
+          const original = JSON.parse(String(row.data)) as OrderPlan;
+          if (Object.hasOwn(original, "attachments")) return;
+          await db.prepare("UPDATE order_plans SET data = ? WHERE number = ? AND collected_at = ?")
+            .run(JSON.stringify({ ...original, attachments }), number, collectedAt);
+        });
+        return;
+      }
       await saveOrderPlanAttachments.run(JSON.stringify(attachments), number, collectedAt);
     },
     async findNoticesForOrderPlan(number) {

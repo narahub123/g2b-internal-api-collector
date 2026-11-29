@@ -97,7 +97,7 @@ export function openNoticeList(db: G2bDatabase) {
   // JSON 값과 배열 조건을 현재 DB의 연산자로 읽는다.
   const postgres = db.dialect === "postgres";
   const regionOrder = postgres ? "value::jsonb #>> '{}'" : "json_extract(value, '$')";
-  const budgetValue = postgres ? "(CASE WHEN jsonb_typeof(fields::jsonb -> 'budget') = 'number' THEN (fields::jsonb ->> 'budget')::numeric END)"
+  const budgetValue = postgres ? "(CASE WHEN jsonb_typeof(public.g2b_search_json(fields) -> 'budget') = 'number' THEN (public.g2b_search_json(fields) ->> 'budget')::numeric END)"
     : "json_extract(fields, '$.budget')";
   // 화면별로 한 건 이상 사용 중인 선택지의 원래 값을 조회한다.
   const choices = db.prepare(`
@@ -155,8 +155,8 @@ export function openNoticeList(db: G2bDatabase) {
         const match = postgres ? (query.search.field === "number"
           ? "strpos(lower(number || revision), ?) > 0"
           : query.search.field === "agency"
-            ? "EXISTS (SELECT 1 FROM jsonb_array_elements_text(fields::jsonb -> 'agencies') WHERE strpos(value, ?) > 0)"
-            : "strpos(fields::jsonb ->> 'searchTitle', ?) > 0")
+            ? "EXISTS (SELECT 1 FROM jsonb_array_elements_text(public.g2b_search_json(fields) -> 'agencies') WHERE strpos(value, ?) > 0)"
+            : "strpos(public.g2b_search_json(fields) ->> 'searchTitle', ?) > 0")
           : query.search.field === "number"
             ? "instr(lower(number || revision), ?) > 0"
             : query.search.field === "agency"
@@ -167,7 +167,7 @@ export function openNoticeList(db: G2bDatabase) {
       }
       // 날짜 경계는 게시일 열과 제출 시작일 인덱스의 표현식에 직접 적용한다.
       appendCollectionDateRange(where, values, "posted", query.filters.posted);
-      appendCollectionDateRange(where, values, postgres ? "(fields::jsonb ->> 'submission')" : "json_extract(fields, '$.submission')", query.filters.submission);
+      appendCollectionDateRange(where, values, postgres ? "(public.g2b_search_json(fields) ->> 'submission')" : "json_extract(fields, '$.submission')", query.filters.submission);
       // 예산은 JSON에 저장한 숫자에 기존의 포함 범위를 적용한다.
       const budget = query.filters.budget;
       if (budget && ("from" in budget || "to" in budget)) {
@@ -186,14 +186,14 @@ export function openNoticeList(db: G2bDatabase) {
       if (Array.isArray(selected) && selected.length) {
         where.push(
           postgres
-            ? "((fields::jsonb ->> 'unrestrictedRegion') IN ('1', 'true') OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(fields::jsonb -> 'regions') WHERE value IN (SELECT value FROM jsonb_array_elements_text(?::jsonb))))"
+            ? "((public.g2b_search_json(fields) ->> 'unrestrictedRegion') IN ('1', 'true') OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(public.g2b_search_json(fields) -> 'regions') WHERE value IN (SELECT value FROM jsonb_array_elements_text(?::jsonb))))"
             : "(json_extract(fields, '$.unrestrictedRegion') = 1 OR EXISTS (SELECT 1 FROM json_each(fields, '$.regions') WHERE value IN (SELECT value FROM json_each(?))))",
         );
         values.push(JSON.stringify(selected));
       }
       const business = query.filters.business;
       if (Array.isArray(business) && business.length) {
-        where.push(postgres ? "(fields::jsonb ->> 'business') IN (SELECT value FROM jsonb_array_elements_text(?::jsonb))"
+        where.push(postgres ? "(public.g2b_search_json(fields) ->> 'business') IN (SELECT value FROM jsonb_array_elements_text(?::jsonb))"
           : "+json_extract(fields, '$.business') IN (SELECT value FROM json_each(?))");
         values.push(JSON.stringify(business));
       }

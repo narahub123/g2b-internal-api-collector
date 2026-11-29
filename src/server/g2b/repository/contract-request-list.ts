@@ -70,7 +70,7 @@ export function openContractRequestList(db: G2bDatabase) {
       if (keyword) {
         // 표시용 파생 품명에서 존재 여부만 확인해 여러 품목이 일치해도 요청을 한 번만 센다.
         if (field === "item") {
-          where.push(postgres ? "EXISTS (SELECT 1 FROM jsonb_array_elements_text(fields::jsonb -> 'names') WHERE strpos(value, ?) > 0)"
+          where.push(postgres ? "EXISTS (SELECT 1 FROM jsonb_array_elements_text(public.g2b_search_json(fields) -> 'names') WHERE strpos(value, ?) > 0)"
             : "EXISTS (SELECT 1 FROM json_each(fields, '$.names') WHERE instr(value, ?) > 0)");
           values.push(searchText(keyword));
         } else if (field === "number") {
@@ -87,7 +87,7 @@ export function openContractRequestList(db: G2bDatabase) {
       appendCollectionDateRange(where, values, "written", query.filters.written);
       const selected = query.filters.business;
       if (Array.isArray(selected) && selected.length) {
-        where.push(postgres ? "(fields::jsonb ->> 'business') IN (SELECT value FROM jsonb_array_elements_text(?::jsonb))"
+        where.push(postgres ? "(public.g2b_search_json(fields) ->> 'business') IN (SELECT value FROM jsonb_array_elements_text(?::jsonb))"
           : "+json_extract(fields, '$.business') IN (SELECT value FROM json_each(?))");
         values.push(JSON.stringify(selected));
       }
@@ -151,9 +151,9 @@ export function openContractRequestList(db: G2bDatabase) {
         const pageCtes = rangePage?.sql ?? `${source.prefix}totals AS MATERIALIZED (${totals}), ${pageSql}`;
         const sql = `WITH ${pageCtes}
           SELECT paged.number, paged.revision, paged.opening_revision AS "openingRevision",
-            paged.collected_at AS "collectedAt", ${postgres ? "saved.data::jsonb #>> '{detail,bizNm}'" : "json_extract(saved.data, '$.detail.bizNm')"} AS title,
+            paged.collected_at AS "collectedAt", ${postgres ? "public.g2b_search_json(saved.data) #>> '{detail,bizNm}'" : "json_extract(saved.data, '$.detail.bizNm')"} AS title,
             NULL AS "businessCode",
-            ${postgres ? "saved.data::jsonb #>> '{detail,prcmBsneAreaNm}'" : "json_extract(saved.data, '$.detail.prcmBsneAreaNm')"} AS "businessLabel",
+            ${postgres ? "public.g2b_search_json(saved.data) #>> '{detail,prcmBsneAreaNm}'" : "json_extract(saved.data, '$.detail.prcmBsneAreaNm')"} AS "businessLabel",
             attempt.id, attempt.started_at AS "startedAt", attempt.status, attempt.error, paged.sortValue AS "sortValue",
             totals.total, totals.collected, ${selectedCountSql} AS "selectedCount", attempt.diagnostics
           FROM totals LEFT JOIN paged ON TRUE

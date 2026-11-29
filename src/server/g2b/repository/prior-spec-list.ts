@@ -42,9 +42,9 @@ export function priorSpecFields(raw: unknown, rawCode: unknown, rawLabel: unknow
 function budgetConditions(range: (id: string, expression: string) => string, postgres = false) {
   // 두 통화의 범위는 해당 통화 행에만 값이 있으므로 하나라도 충족하면 표시한다.
   const conditions = [
-    range("budget", postgres ? "(CASE WHEN jsonb_typeof(fields::jsonb -> 'budget') = 'number' THEN (fields::jsonb ->> 'budget')::numeric END)"
+    range("budget", postgres ? "(CASE WHEN jsonb_typeof(public.g2b_search_json(fields) -> 'budget') = 'number' THEN (public.g2b_search_json(fields) ->> 'budget')::numeric END)"
       : "json_extract(fields, '$.budget')"),
-    range("budgetUsd", postgres ? "(CASE WHEN jsonb_typeof(fields::jsonb -> 'budgetUsd') = 'number' THEN (fields::jsonb ->> 'budgetUsd')::numeric END)"
+    range("budgetUsd", postgres ? "(CASE WHEN jsonb_typeof(public.g2b_search_json(fields) -> 'budgetUsd') = 'number' THEN (public.g2b_search_json(fields) ->> 'budgetUsd')::numeric END)"
       : "json_extract(fields, '$.budgetUsd')"),
   ].filter(Boolean);
   // 두 통화를 결합할 때 각 OR 분기에도 공개 조건을 넣어 통화별 부분 인덱스를 탐색한다.
@@ -65,7 +65,7 @@ export function openPriorSpecList(db: G2bDatabase) {
   const postgres = db.dialect === "postgres";
   const min = postgres ? "least" : "min";
   const max = postgres ? "greatest" : "max";
-  const optionValues = postgres ? "pair::jsonb ->> 0 AS value, pair::jsonb ->> 1 AS label"
+  const optionValues = postgres ? "public.g2b_search_json(pair) ->> 0 AS value, public.g2b_search_json(pair) ->> 1 AS label"
     : "json_extract(pair, '$[0]') AS value, json_extract(pair, '$[1]') AS label";
   // 원본 전체를 읽지 않고 현재 사용 중인 선택지의 값과 라벨을 반환한다.
   const options = db.prepare(`SELECT ${optionValues}
@@ -174,9 +174,9 @@ export function openPriorSpecList(db: G2bDatabase) {
         const pageCtes = rangePage?.sql ?? `${source.prefix}totals AS MATERIALIZED (${totals}), ${pageSql}`;
         const sql = `WITH ${pageCtes}
           SELECT paged.number, paged.revision, paged.opening_revision AS "openingRevision",
-            paged.collected_at AS "collectedAt", ${postgres ? "saved.data::jsonb #>> '{payload,dlBfSpecM,bfSpecNm}'" : "json_extract(saved.data, '$.payload.dlBfSpecM.bfSpecNm')"} AS title,
-            ${postgres ? "saved.data::jsonb #>> '{payload,dlBfSpecM,prcmBsneSeCd}'" : "CAST(json_extract(saved.data, '$.payload.dlBfSpecM.prcmBsneSeCd') AS TEXT)"} AS "businessCode",
-            ${postgres ? "saved.data::jsonb #>> '{payload,dlBfSpecM,prcmBsneSeCdNm}'" : "json_extract(saved.data, '$.payload.dlBfSpecM.prcmBsneSeCdNm')"} AS "businessLabel",
+            paged.collected_at AS "collectedAt", ${postgres ? "public.g2b_search_json(saved.data) #>> '{payload,dlBfSpecM,bfSpecNm}'" : "json_extract(saved.data, '$.payload.dlBfSpecM.bfSpecNm')"} AS title,
+            ${postgres ? "public.g2b_search_json(saved.data) #>> '{payload,dlBfSpecM,prcmBsneSeCd}'" : "CAST(json_extract(saved.data, '$.payload.dlBfSpecM.prcmBsneSeCd') AS TEXT)"} AS "businessCode",
+            ${postgres ? "public.g2b_search_json(saved.data) #>> '{payload,dlBfSpecM,prcmBsneSeCdNm}'" : "json_extract(saved.data, '$.payload.dlBfSpecM.prcmBsneSeCdNm')"} AS "businessLabel",
             attempt.id, attempt.started_at AS "startedAt", attempt.status, attempt.error, paged.sortValue AS "sortValue",
             totals.total, totals.collected, ${selected} AS "selectedCount", attempt.diagnostics
           FROM totals LEFT JOIN paged ON TRUE

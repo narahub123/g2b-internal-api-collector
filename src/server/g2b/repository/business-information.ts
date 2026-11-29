@@ -41,7 +41,7 @@ SELECT NULL AS kind, NULL AS payload FROM target UNION ALL ${[
 export function openBusinessInformation(db: G2bDatabase) {
   // PostgreSQL에서는 JSON 배열을 행으로 펼치되 원본 문자열의 직렬화 형식을 보존한다.
   const postgres = db.dialect === "postgres";
-  const companyName = postgres ? "p.payload::jsonb ->> 'corpNm'" : "json_extract(p.payload, '$.corpNm')";
+  const companyName = postgres ? "public.g2b_search_json(p.payload) ->> 'corpNm'" : "json_extract(p.payload, '$.corpNm')";
   const sourceRows = postgres
     ? "SELECT ?::bigint, value ->> 'kind', 'running', value ->> 'date', ?::text, ?::bigint FROM jsonb_array_elements(?::jsonb)"
     : "SELECT ?, value ->> '$.kind', 'running', value ->> '$.date', ?, ? FROM json_each(?)";

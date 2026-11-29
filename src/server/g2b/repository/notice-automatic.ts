@@ -50,7 +50,7 @@ export function openNoticeAutomatic(db: G2bDatabase) {
   /** @param range 내부 쿼리의 SQLite 인덱스 절과 조건. @returns 현재 DB에서 적용할 조회 범위. */
   const adaptRange = (range: string) => postgres ? range.replace(/^INDEXED BY \w+ /, "") : range;
   /** @param column 내부 쿼리의 JSON 열. @param key 조회할 키. @returns 저장된 JSON 문자열 값을 읽는 식. */
-  const jsonText = (column: string, key: string) => postgres ? `(${column}::jsonb ->> '${key}')` : `json_extract(${column}, '$.${key}')`;
+  const jsonText = (column: string, key: string) => postgres ? `(public.g2b_search_json(${column}) ->> '${key}')` : `json_extract(${column}, '$.${key}')`;
   /**
    * 자동 스케줄 변경과 수동 큐의 선점을 같은 제어 행에서 직렬화한다.
    * @throws DB 행 잠금을 얻지 못한 경우.

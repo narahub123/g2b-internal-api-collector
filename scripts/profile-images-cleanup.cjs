@@ -2,7 +2,7 @@ require("./register-project-typescript.cjs");
 const { parseProfileImageKey } = require("../src/server/auth/profile");
 const { openProfileStorage } = require("../src/server/auth/profile-storage");
 const { openAuthRepository } = require("../src/server/auth/repository");
-const { createTursoClient } = require("../src/server/g2b/repository/turso-client");
+const { getG2bDatabase, closeG2bDatabase } = require("../src/server/g2b/repository");
 
 /**
  * 관리되는 프로필 이미지 중 하루 이상 지난 미참조 파일을 확인하고 선택적으로 삭제한다.
@@ -53,16 +53,15 @@ async function main() {
   const cutoff = Date.now() - 24 * 60 * 60 * 1000;
   require("@next/env").loadEnvConfig(process.cwd());
   const storage = openProfileStorage();
-  const client = createTursoClient();
   try {
     // 같은 DB 연결로 자산의 현재 참조 여부를 확인한다.
-    const result = await cleanupProfileImages(storage, openAuthRepository(client), { apply, cutoff });
+    const result = await cleanupProfileImages(storage, openAuthRepository(getG2bDatabase()), { apply, cutoff });
     // 객체 키, 저장소 주소 및 인증 정보 없이 집계만 출력한다.
     console.log(JSON.stringify(result));
     if (result.failed) process.exitCode = 1;
   } finally {
     // 중간 조회 실패 시에도 연결을 닫고 남은 객체는 다음 실행에서 처리한다.
-    client.close();
+    await closeG2bDatabase();
   }
 }
 
