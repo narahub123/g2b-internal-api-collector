@@ -18,6 +18,7 @@ const migrations = [
   ] },
   { version: 3, files: ["003-search-and-filters.sql"] },
   { version: 4, files: ["004-cross-stage-links.sql"] },
+  { version: 5, files: ["005-notice-visit-order.sql"] },
 ];
 
 /**

@@ -5,23 +5,58 @@ import { openNoticeAutomatic } from "./notice-automatic";
 import { noticePageWindow } from "./notice-page-window";
 import type { NoticeJob, NoticeQueue, NoticeQueueInput, NoticeRun, NoticeRunNoticePage, NoticeRunPeriod, NoticeSource } from "./notice-queue-types";
 
-type JobRow = Omit<NoticeJob, "input" | "result" | "force"> & { input: string; result: string | null; force: number };
+type JobRow = Omit<NoticeJob, "input" | "result" | "force"> & { input: string; result: string | null; force: number; availableat?: string };
 
+/**
+ * 저장된 공고 작업의 정수와 직렬화된 본문을 큐 인터페이스에 맞춘다.
+ * @param row 공고 작업 저장 행.
+ * @returns 숫자, 수집 입력 및 결과를 복원한 공고 작업.
+ */
 function job(row: JobRow): NoticeJob {
-  return { ...row, force: Boolean(row.force), input: JSON.parse(row.input), result: row.result ? JSON.parse(row.result) : null };
+  const { availableat, ...fields } = row;
+  return { ...fields, id: Number(row.id), failures: Number(row.failures), executions: Number(row.executions),
+    availableAt: Number(row.availableAt ?? availableat), force: Number(row.force) === 1,
+    input: JSON.parse(row.input), result: row.result ? JSON.parse(row.result) : null };
 }
 
 /**
- * 공고 큐와 탐색 방문 기록을 업무 데이터와 같은 Turso DB에서 관리한다.
+ * 공고 큐와 탐색 방문 기록을 업무 데이터와 같은 DB에서 관리한다.
  * 외부 호출 전에 선점 트랜잭션을 끝내고 결과와 후속 등록을 한 번에 커밋한다.
+ * @param db 공고 큐와 수집 원본이 사용하는 공유 DB.
+ * @returns 공고 접수, 선점, 갱신과 조회를 제공하는 큐.
  */
 export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
-  const transaction = db.transaction.bind(db);
+  // PostgreSQL 방문 순서는 DB가 발급하는 명시적 식별자로 유지한다.
+  const postgres = db.dialect === "postgres";
+  const visitId = postgres ? "visit_id" : "rowid";
+  const epoch = postgres ? "floor(extract(epoch FROM statement_timestamp()))::bigint" : "unixepoch()";
+  /**
+   * 기존 SQLite의 인덱스 지정을 유지하고 PostgreSQL은 플래너에 선택을 맡긴다.
+   * @param index SQLite의 해당 조회에 사용할 인덱스 이름.
+   * @returns SQLite 인덱스 지정 절 또는 PostgreSQL에서 사용할 빈 문자열.
+   */
+  const hint = (index: string) => postgres ? "" : `INDEXED BY ${index}`;
+  /**
+   * 쓰기 트랜잭션에서 큐 제어 행을 잠가 후보 조회와 상태 변경을 직렬화한다.
+   * @param work 잠금 안에서 수행할 큐 작업.
+   * @param write 쓰기 작업이면 true. 조회 전용 경로에서는 잠금을 생략한다.
+   * @returns 작업 결과.
+   * @throws DB 잠금 또는 작업 수행 실패를 전달한다.
+   */
+  function transaction<T>(work: () => Promise<T>, write = true) {
+    return db.transaction(async () => {
+      if (postgres && write) {
+        // 기간 실행과 공고 작업의 중복 선점을 같은 잠금으로 방지한다.
+        await db.prepare("SELECT id FROM g2b_notice_queue WHERE id = 1 FOR UPDATE").get();
+      }
+      return work();
+    }, write);
+  }
 
   async function state() {
-    return await db.prepare(`SELECT q.manual, q.maintenance, (a.generation > 0 AND a.enabled = 0) AS automaticPaused
-      FROM g2b_notice_queue q JOIN g2b_notice_automatic_state a ON a.id = q.id WHERE q.id = 1`).get() as
-      { manual: number; maintenance: number; automaticPaused: number };
+    const row = await db.prepare(`SELECT q.manual, q.maintenance, CASE WHEN a.generation > 0 AND a.enabled = 0 THEN 1 ELSE 0 END AS "automaticPaused"
+      FROM g2b_notice_queue q JOIN g2b_notice_automatic_state a ON a.id = q.id WHERE q.id = 1`).get();
+    return { manual: Number(row!.manual), maintenance: Number(row!.maintenance), automaticPaused: Number(row!.automaticPaused) };
   }
 
   async function attachForced(walk: number, input: NoticeQueueInput) {
@@ -35,7 +70,7 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
     `).get(number, revision) as JobRow | undefined;
     let id: number;
     if (existing) {
-      id = existing.id;
+      id = Number(existing.id);
       const prior = job(existing).input;
       const merged = {
         ...prior, ...input, methodCode: input.methodCode || prior.methodCode,
@@ -55,11 +90,12 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
   }
 
   // 기간 탐색은 여러 페이지를 한꺼번에 등록한다. 각 공고마다 원격 왕복을 반복하면 쓰기 잠금이 길어진다.
+  const incomingRows = postgres
+    ? "SELECT position, value::text AS input, value ->> 'number' AS number, value ->> 'revision' AS revision FROM jsonb_array_elements(?::jsonb) WITH ORDINALITY AS items(value, position)"
+    : "SELECT CAST(key AS INTEGER) AS position, value AS input, json_extract(value, '$.number') AS number, json_extract(value, '$.revision') AS revision FROM json_each(?)";
   const incoming = `
     WITH incoming AS MATERIALIZED (
-      SELECT CAST(key AS INTEGER) AS position, value AS input,
-        json_extract(value, '$.number') AS number, json_extract(value, '$.revision') AS revision
-      FROM json_each(?)
+      ${incomingRows}
     ),
     first_targets AS MATERIALIZED (
       SELECT item.* FROM (
@@ -91,8 +127,18 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
         FROM first_targets AS t
       )`;
     // 일반 등록은 실행 중인 작업을 우선 재사용하고 부족한 제목·방법 코드만 보완한다.
-    await db.prepare(`${chosen}
-      UPDATE g2b_notice_jobs AS j SET input = CASE WHEN
+    // PostgreSQL은 객체를 병합하고 채울 제목·방법 코드가 없으면 해당 키를 제거한다.
+    const mergedInput = postgres ? `CASE WHEN
+        COALESCE(c.input::jsonb ->> 'title', '') <> ''
+        OR COALESCE(c.input::jsonb ->> 'methodCode', '') <> ''
+        OR c.input::jsonb ->> 'lookup' IS NOT NULL
+      THEN ((j.input::jsonb - 'title' - 'methodCode')
+        || CASE WHEN c.input::jsonb ->> 'lookup' IS NULL THEN '{}'::jsonb
+          ELSE jsonb_build_object('lookup', c.input::jsonb -> 'lookup') END
+        || jsonb_strip_nulls(jsonb_build_object(
+          'title', COALESCE(NULLIF(j.input::jsonb ->> 'title', ''), c.input::jsonb ->> 'title'),
+          'methodCode', COALESCE(NULLIF(j.input::jsonb ->> 'methodCode', ''), c.input::jsonb ->> 'methodCode')
+        )))::text ELSE j.input END` : `CASE WHEN
         COALESCE(json_extract(c.input, '$.title'), '') <> ''
         OR COALESCE(json_extract(c.input, '$.methodCode'), '') <> ''
         OR json_extract(c.input, '$.lookup') IS NOT NULL
@@ -103,7 +149,9 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
           'title', COALESCE(NULLIF(json_extract(j.input, '$.title'), ''), json_extract(c.input, '$.title')),
           'methodCode', COALESCE(NULLIF(json_extract(j.input, '$.methodCode'), ''), json_extract(c.input, '$.methodCode'))
         )
-      ) ELSE j.input END, source = CASE WHEN w.source = 'manual' THEN 'manual' ELSE j.source END
+      ) ELSE j.input END`;
+    await db.prepare(`${chosen}
+      UPDATE g2b_notice_jobs AS j SET input = ${mergedInput}, source = CASE WHEN w.source = 'manual' THEN 'manual' ELSE j.source END
       FROM chosen AS c CROSS JOIN g2b_notice_walks AS w
       WHERE j.id = c.job_id AND w.id = ?`).run(payload, walk, walk);
 
@@ -150,9 +198,9 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
       const token = randomUUID();
       // 예약·실행권 검사는 같은 UPDATE에서 판단해 여러 웹 인스턴스의 호출이 겹치지 않게 한다.
       const result = await db.prepare(`
-        UPDATE g2b_notice_queue AS q SET dispatchToken = ?, dispatchUntil = unixepoch() + 180
-        WHERE q.id = 1 AND q.dispatchUntil <= unixepoch()
-          AND NOT EXISTS (SELECT 1 FROM g2b_notice_worker_lease WHERE token IS NOT NULL AND expires_at > unixepoch())
+        UPDATE g2b_notice_queue AS q SET dispatchToken = ?, dispatchUntil = ${epoch} + 180
+        WHERE q.id = 1 AND q.dispatchUntil <= ${epoch}
+          AND NOT EXISTS (SELECT 1 FROM g2b_notice_worker_lease WHERE token IS NOT NULL AND expires_at > ${epoch})
           AND EXISTS (
             SELECT 1 FROM g2b_notice_automatic_state a WHERE a.id = 1 AND (
               (a.enabled = 1 AND a.nextAt <= ? AND (q.manual = 0 OR q.maintenance <> 0))
@@ -174,14 +222,14 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
     },
     async releaseWorkerDispatch(token) {
       await db.prepare(`UPDATE g2b_notice_queue SET dispatchToken = NULL, dispatchUntil = 0
-        WHERE id = 1 AND (? IS NULL OR dispatchToken = ?)`).run(token ?? null, token ?? null);
+        WHERE id = 1 AND (CAST(? AS TEXT) IS NULL OR dispatchToken = ?)`).run(token ?? null, token ?? null);
     },
     async nextRetryAt() {
-      const row = await db.prepare(`SELECT MIN(j.availableAt) AS readyAt
+      const row = await db.prepare(`SELECT MIN(j.availableAt) AS "readyAt"
         FROM g2b_notice_jobs j CROSS JOIN g2b_notice_queue q CROSS JOIN g2b_notice_automatic_state a
         WHERE q.id = 1 AND a.id = 1 AND q.manual = 0 AND q.maintenance = 0
           AND j.status = 'retry_wait' AND (j.source = 'manual' OR a.enabled = 1)`).get();
-      return typeof row?.readyAt === "number" ? row.readyAt : null;
+      return row?.readyAt == null ? null : Number(row.readyAt);
     },
     enqueueRun(period, requestKey, source = "manual") {
       return transaction(async () => {
@@ -204,18 +252,20 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
       return transaction(async () => {
         const { manual, maintenance, automaticPaused } = await state();
         if (manual || maintenance) return;
-        return await db.prepare(`UPDATE g2b_notice_runs SET phase = 'discovering', error = NULL WHERE id = (
-          SELECT id FROM g2b_notice_runs WHERE phase = 'pending' AND (? IS NULL OR source = ?)
+        const claimed = await db.prepare(`UPDATE g2b_notice_runs SET phase = 'discovering', error = NULL WHERE id = (
+          SELECT id FROM g2b_notice_runs WHERE phase = 'pending' AND (CAST(? AS TEXT) IS NULL OR source = ?)
           AND (? = 0 OR source = 'manual')
           ORDER BY source = 'manual' DESC, id LIMIT 1
         ) AND NOT EXISTS (SELECT 1 FROM g2b_notice_runs WHERE phase = 'discovering')
           AND NOT EXISTS (SELECT 1 FROM g2b_notice_jobs WHERE status = 'running')
-        RETURNING id, startMinute, endMinute`).get(source ?? null, source ?? null, automaticPaused) as
+        RETURNING id, startMinute AS "startMinute", endMinute AS "endMinute"`).get(source ?? null, source ?? null, automaticPaused) as
           (NoticeRunPeriod & { id: number }) | undefined;
+        // PostgreSQL의 bigint 결과를 큐 응답의 숫자 ID로 바꾼다.
+        return claimed && { ...claimed, id: Number(claimed.id) };
       });
     },
     async getAutomaticCoveredThrough() {
-      const row = await db.prepare("SELECT MAX(coveredThrough) AS coveredThrough FROM g2b_notice_runs WHERE source = 'automatic'").get();
+      const row = await db.prepare(`SELECT MAX(coveredThrough) AS "coveredThrough" FROM g2b_notice_runs WHERE source = 'automatic'`).get();
       return (row?.coveredThrough as string | null | undefined) ?? null;
     },
     finishRun(id, outcome, now = Date.now()) {
@@ -241,32 +291,32 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
     },
     getRun(id) {
       return transaction(async () => {
-        const run = await db.prepare(`SELECT id, startMinute, endMinute, source, phase, walkId, initialCount, error
+        const run = await db.prepare(`SELECT id, startMinute AS "startMinute", endMinute AS "endMinute", source, phase, walkId AS "walkId", initialCount AS "initialCount", error
           FROM g2b_notice_runs WHERE id = COALESCE(?, (SELECT MAX(id) FROM g2b_notice_runs WHERE source = 'manual'))`).get(id ?? null) as
           (NoticeRunPeriod & { id: number; source: NoticeSource; phase: NoticeRun["status"]; walkId: number | null; initialCount: number | null; error: string | null }) | undefined;
         if (!run) return;
         const notices = (await db.prepare(`SELECT j.* FROM g2b_notice_walk_visits v JOIN g2b_notice_jobs j ON j.id = v.job_id
-          WHERE v.walk_id = ? ORDER BY v.rowid`).all(run.walkId) as JobRow[]).map(runNotice);
+          WHERE v.walk_id = ? ORDER BY v.${visitId}`).all(run.walkId) as JobRow[]).map(runNotice);
         const succeededCount = notices.filter(({ status }) => status === "succeeded").length;
         const failedCount = notices.filter(({ status }) => status === "failed").length;
         const status = run.phase === "collecting" && succeededCount + failedCount === notices.length ? "completed" : run.phase;
         const { manual, maintenance, automaticPaused } = await state();
         const pauseReason = status === "completed" || status === "failed" ? null :
           maintenance ? "maintenance" : manual ? "manual" : automaticPaused && run.source === "automatic" ? "automatic" : null;
-        return { id: run.id, startMinute: run.startMinute, endMinute: run.endMinute, status, pauseReason,
-          initialCount: run.initialCount, totalCount: notices.length, succeededCount, failedCount, error: run.error, notices };
+        return { id: Number(run.id), startMinute: run.startMinute, endMinute: run.endMinute, status, pauseReason,
+          initialCount: run.initialCount == null ? null : Number(run.initialCount), totalCount: notices.length, succeededCount, failedCount, error: run.error, notices };
       }, false);
     },
     getRunSummary(id) {
       return transaction(async () => {
         const row = await db.prepare(`
-          SELECT r.id, r.startMinute, r.endMinute, r.phase, r.initialCount, r.error,
-            COALESCE(c.total, 0) AS totalCount, COALESCE(c.completed, 0) AS succeededCount,
-            COALESCE(c.failed, 0) AS failedCount, q.manual, q.maintenance
+          SELECT r.id, r.startMinute AS "startMinute", r.endMinute AS "endMinute", r.phase, r.initialCount AS "initialCount", r.error,
+            COALESCE(c.total, 0) AS "totalCount", COALESCE(c.completed, 0) AS "succeededCount",
+            COALESCE(c.failed, 0) AS "failedCount", q.manual, q.maintenance
           FROM g2b_notice_runs r CROSS JOIN g2b_notice_queue q
           LEFT JOIN g2b_notice_period_counts c ON c.walk_id = r.walkId
           WHERE q.id = 1 AND r.source = 'manual' AND r.id = COALESCE(?, (
-            SELECT id FROM g2b_notice_runs INDEXED BY g2b_notice_manual_runs
+            SELECT id FROM g2b_notice_runs ${hint("g2b_notice_manual_runs")}
             WHERE source = 'manual' ORDER BY id DESC LIMIT 1
           ))`).get(id ?? null) as (NoticeRunPeriod & {
             id: number; phase: NoticeRun["status"]; initialCount: number | null; error: string | null;
@@ -274,31 +324,32 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
           }) | undefined;
         if (!row) return;
         const { phase, manual, maintenance, ...summary } = row;
-        const status = phase === "collecting" && summary.succeededCount + summary.failedCount === summary.totalCount
+        const status = phase === "collecting" && Number(summary.succeededCount) + Number(summary.failedCount) === Number(summary.totalCount)
           ? "completed" : phase;
         const pauseReason = status === "completed" || status === "failed" ? null
-          : maintenance ? "maintenance" : manual ? "manual" : null;
-        return { ...summary, status, pauseReason };
+          : Number(maintenance) ? "maintenance" : Number(manual) ? "manual" : null;
+        return { ...summary, id: Number(summary.id), initialCount: summary.initialCount == null ? null : Number(summary.initialCount),
+          totalCount: Number(summary.totalCount), succeededCount: Number(summary.succeededCount), failedCount: Number(summary.failedCount), status, pauseReason };
       }, false);
     },
     listRunNotices(id, kind, cursor) {
       return transaction(async () => {
-        const run = await db.prepare("SELECT walkId FROM g2b_notice_runs WHERE id = ? AND source = 'manual'").get(id);
+        const run = await db.prepare(`SELECT walkId AS "walkId" FROM g2b_notice_runs WHERE id = ? AND source = 'manual'`).get(id);
         if (!run) return;
         const walkId = run.walkId;
         async function readPage(boundary?: typeof cursor) {
           const reverse = boundary?.direction === "before";
           const order = reverse ? "DESC" : "ASC";
-          const range = boundary ? (reverse ? "AND v.rowid < ?" : "AND v.rowid > ?") : "";
+          const range = boundary ? `AND v.${visitId} ${reverse ? "<" : ">"} ?` : "";
           const index = kind === "failed" ? "g2b_notice_period_failed" : "g2b_notice_period_visits";
           const filter = kind === "failed" ? "AND v.periodStatus = 'failed'" : "";
           // 방문 인덱스에서 21건으로 제한하고, 해당 작업만 기본 키로 읽는다.
           const rows = await db.prepare(`
-            SELECT v.rowid AS visitId, j.* FROM g2b_notice_walk_visits v INDEXED BY ${index}
-            CROSS JOIN g2b_notice_jobs j ON j.id = v.job_id
-            WHERE v.walk_id = ? ${filter} ${range} ORDER BY v.rowid ${order} LIMIT 21
+            SELECT v.${visitId} AS "visitId", j.* FROM g2b_notice_walk_visits v ${hint(index)}
+            ${postgres ? "JOIN" : "CROSS JOIN"} g2b_notice_jobs j ON j.id = v.job_id
+            WHERE v.walk_id = ? ${filter} ${range} ORDER BY v.${visitId} ${order} LIMIT 21
           `).all(walkId, ...(boundary ? [boundary.visitId] : [])) as (JobRow & { visitId: number })[];
-          const items = rows.slice(0, 20).map((row) => ({ ...runNotice(row), id: row.visitId }));
+          const items = rows.slice(0, 20).map((row) => ({ ...runNotice(row), id: Number(row.visitId) }));
           if (reverse) items.reverse();
           return { items, more: rows.length > 20 };
         }
@@ -317,7 +368,7 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
     numberRunNotices(id, kind, requested) {
       return transaction(async () => {
         const run = await db.prepare(`
-          SELECT r.walkId, c.total, c.failed FROM g2b_notice_runs r
+          SELECT r.walkId AS "walkId", c.total, c.failed FROM g2b_notice_runs r
           LEFT JOIN g2b_notice_period_counts c ON c.walk_id = r.walkId
           WHERE r.id = ? AND r.source = 'manual'
         `).get(id);
@@ -329,14 +380,14 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
         // 경계까지는 좁은 방문 인덱스로 이동하고 선택된 방문만 공고 본문과 연결한다.
         const rows = await db.prepare(`
           WITH selected AS MATERIALIZED (
-            SELECT rowid FROM g2b_notice_walk_visits INDEXED BY ${index}
-            WHERE walk_id = ? ${filter} ORDER BY rowid ${reverse ? "DESC" : "ASC"} LIMIT ? OFFSET ?
+            SELECT ${visitId} FROM g2b_notice_walk_visits ${hint(index)}
+            WHERE walk_id = ? ${filter} ORDER BY ${visitId} ${reverse ? "DESC" : "ASC"} LIMIT ? OFFSET ?
           )
-          SELECT v.rowid AS visitId, j.* FROM selected
-          CROSS JOIN g2b_notice_walk_visits v ON v.rowid = selected.rowid
-          CROSS JOIN g2b_notice_jobs j ON j.id = v.job_id ORDER BY v.rowid
+          SELECT v.${visitId} AS "visitId", j.* FROM selected
+          ${postgres ? "JOIN" : "CROSS JOIN"} g2b_notice_walk_visits v ON v.${visitId} = selected.${visitId}
+          ${postgres ? "JOIN" : "CROSS JOIN"} g2b_notice_jobs j ON j.id = v.job_id ORDER BY v.${visitId}
         `).all(run.walkId, limit, offset) as (JobRow & { visitId: number })[];
-        return { page, totalPages, items: rows.map((row) => ({ ...runNotice(row), id: row.visitId })) };
+        return { page, totalPages, items: rows.map((row) => ({ ...runNotice(row), id: Number(row.visitId) })) };
       }, false);
     },
     async findRunNotice(number, revision) {
@@ -363,7 +414,7 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
           // 이력 검증부터 접수까지 쓰기 잠금 안에서 처리해 워커의 새 시도와 경합하지 않게 한다.
           const latest = await db.prepare(`SELECT id, status FROM g2b_collection_attempts
             WHERE section = 'notices' AND number = ? AND revision = ? ORDER BY id DESC LIMIT 1`).get(number, revision);
-          if (latest?.id !== retryAttemptId || latest.status === "succeeded") return [];
+          if (!latest || Number(latest.id) !== retryAttemptId || latest.status === "succeeded") return [];
         }
         const walk = await createWalk();
         if (!force) {
@@ -387,7 +438,7 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
             AND (? = 0 OR source = 'manual')
             AND NOT EXISTS (SELECT 1 FROM g2b_notice_jobs WHERE status = 'running')
             AND NOT EXISTS (SELECT 1 FROM g2b_notice_runs WHERE phase = 'discovering')
-            AND (? IS NULL OR (? = 'manual' AND source = 'manual') OR (? = 'retry' AND failures > 0))
+            AND (CAST(? AS TEXT) IS NULL OR (? = 'manual' AND source = 'manual') OR (? = 'retry' AND failures > 0))
             ORDER BY source = 'manual' DESC, (source = 'automatic' AND failures > 0) DESC, id LIMIT 1
           ) RETURNING *
         `).get(now, automaticPaused, priority ?? null, priority ?? null, priority ?? null) as JobRow | undefined;
@@ -453,7 +504,7 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
         }
         // 종료 시 이미 예약된 강제 작업이 있으면 현재 작업은 일반 재시도 규칙을 그대로 따른다.
         await db.prepare(`UPDATE g2b_notice_jobs SET status = ?, failures = ?, availableAt = ?, error = ?, result = ?,
-          hasFirstResult = MAX(hasFirstResult, ?) WHERE id = ?`)
+          hasFirstResult = CASE WHEN CAST(? AS INTEGER) = 1 THEN 1 ELSE hasFirstResult END WHERE id = ?`)
           .run(status, failures, status === "retry_wait" ? now + noticeRetryDelayMs : 0,
             outcome.kind === "success" ? null : outcome.error,
             JSON.stringify(("result" in outcome ? outcome.result : null) ?? null), Number(outcome.kind !== "maintenance"), id);
@@ -482,7 +533,7 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
     async overview() {
       const { manual, maintenance } = await state();
       const jobs = await db.prepare("SELECT * FROM g2b_notice_jobs ORDER BY status = 'running' DESC, id DESC LIMIT 50").all() as JobRow[];
-      return { manual: Boolean(manual), maintenance, active: jobs.find(({ status }) => status === "running")?.id ?? null, jobs: jobs.map(job) };
+      return { manual: Boolean(manual), maintenance, active: Number(jobs.find(({ status }) => status === "running")?.id) || null, jobs: jobs.map(job) };
     },
     getQueueSummary() {
       return transaction(async () => {
@@ -490,9 +541,10 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
           SELECT q.manual, q.maintenance, c.pending, c.running, c.completed, c.failed
           FROM g2b_notice_queue q JOIN g2b_notice_queue_counts c ON c.id = q.id WHERE q.id = 1
         `).get() as { manual: number; maintenance: number; pending: number; running: number; completed: number; failed: number };
-        const { manual, maintenance, pending, running, completed, failed } = row;
+        const [manual, maintenance, pending, running, completed, failed] =
+          [row.manual, row.maintenance, row.pending, row.running, row.completed, row.failed].map(Number);
         const current = running ? await db.prepare(`
-          SELECT * FROM g2b_notice_jobs INDEXED BY g2b_notice_jobs_running WHERE status = 'running' LIMIT 1
+          SELECT * FROM g2b_notice_jobs ${hint("g2b_notice_jobs_running")} WHERE status = 'running' LIMIT 1
         `).get() as JobRow | undefined : undefined;
         return { manual: Boolean(manual), maintenance, currentJob: current ? job(current) : null,
           totalPages: noticePageWindow(1, pending + completed + failed).totalPages,
@@ -509,13 +561,13 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
         if (!limit) return { page, totalPages, jobs: [] };
         // 인덱스로 페이지 경계까지 이동한 뒤 해당 작업만 읽어 깊은 페이지의 본문 조회를 제한한다.
         const range = failedOnly
-          ? "INDEXED BY g2b_notice_queue_failed WHERE status = 'failed'"
-          : "INDEXED BY g2b_notice_jobs_overview WHERE (status = 'running') = 0";
+          ? `${hint("g2b_notice_queue_failed")} WHERE status = 'failed'`
+          : `${hint("g2b_notice_jobs_overview")} WHERE ${postgres ? "status <> 'running'" : "(status = 'running') = 0"}`;
         const rows = await db.prepare(`
           WITH selected AS MATERIALIZED (
             SELECT id FROM g2b_notice_jobs ${range} ORDER BY id ${reverse ? "ASC" : "DESC"} LIMIT ? OFFSET ?
           )
-          SELECT j.* FROM selected CROSS JOIN g2b_notice_jobs j ON j.id = selected.id ORDER BY j.id DESC
+          SELECT j.* FROM selected ${postgres ? "JOIN" : "CROSS JOIN"} g2b_notice_jobs j ON j.id = selected.id ORDER BY j.id DESC
         `).all(limit, offset) as JobRow[];
         return { page, totalPages, jobs: rows.map(job) };
       }, false);
@@ -530,7 +582,7 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
     async clearMaintenance(version, scheduleGeneration) {
       await db.prepare(`UPDATE g2b_notice_queue SET maintenance = 0 WHERE id = 1 AND maintenance = ?
         AND EXISTS (SELECT 1 FROM g2b_notice_automatic_state
-          WHERE (? IS NULL AND enabled = 0) OR (enabled = 1 AND generation = ?))`)
+          WHERE (CAST(? AS BIGINT) IS NULL AND enabled = 0) OR (enabled = 1 AND generation = ?))`)
         .run(version, scheduleGeneration ?? null, scheduleGeneration ?? null);
     },
   };

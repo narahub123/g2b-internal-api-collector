@@ -96,7 +96,7 @@ test("002 마이그레이션 실패는 해당 버전 전체를 롤백하고 재�
     assert.ifError(retried.error);
     assert.equal(retried.status, 0, retried.stderr);
     const after = await readSchema();
-    assert.deepEqual(after.versions, [1, 2, 3, 4].map((version) => ({ version })));
+    assert.deepEqual(after.versions, [1, 2, 3, 4, 5].map((version) => ({ version })));
     // 앞서 롤백한 객체와 후속 버전의 대표 트리거가 다시 설치되었는지 확인한다.
     assert.ok(after.functions.some(({ signature }) => signature === "g2b_projection_array(jsonb)"));
     for (const name of ["g2b_notice_list_refresh_key", "g2b_notice_list_number_grams_insert", "g2b_prior_spec_unavailable_notice"]) {
@@ -126,7 +126,7 @@ test("로컬 PostgreSQL 초기 설치와 큐 집계가 일관된다", { skip: !l
   const db = new PostgresDatabase(pool);
   try {
     const { rows: versions } = await db.execute("SELECT version FROM g2b_schema_migrations ORDER BY version");
-    assert.deepEqual(versions, [1, 2, 3, 4].map((version) => ({ version })));
+    assert.deepEqual(versions, [1, 2, 3, 4, 5].map((version) => ({ version })));
     /** 쓰기 결과와 트리거의 파생 상태를 검증하고 롤백을 유도한다. */
     await assert.rejects(db.transaction(async () => {
       // 새 공고 작업은 생성 ID와 함께 대기 건수에 반영된다.
@@ -348,6 +348,45 @@ test("PostgreSQL 인증 가입과 공고 요청 및 실행권은 동시 요청�
     const run = await Promise.all([queue.enqueueRun(period, "stage2-race"), queue.enqueueRun(period, "stage2-race")]);
     assert.equal(run[0], run[1]);
     await assert.rejects(queue.enqueueRun({ ...period, endMinute: "2026-01-01T09:59" }, "stage2-race"), RangeError);
+    // 접수한 기간의 목록 탐색과 후속 상세 수집을 각 트랜잭션에서 진행한다.
+    assert.equal((await queue.claimNext(0, true)).run.id, run[0]);
+    const targets = Array.from({ length: 22 }, (_, index) => ({
+      number: "LOCAL" + index, revision: "000", methodCode: "", title: String(index),
+    }));
+    await queue.finishRun(run[0], { kind: "targets", targets: [...targets, targets[0]] });
+    let page = await queue.listRunNotices(run[0], "all");
+    assert.deepEqual(page.items.map(({ number }) => number), targets.slice(0, 20).map(({ number }) => number));
+    assert.ok(page.next);
+    page = await queue.listRunNotices(run[0], "all", page.next);
+    assert.deepEqual(page.items.map(({ number }) => number), ["LOCAL20", "LOCAL21"]);
+    assert.deepEqual((await queue.numberRunNotices(run[0], "all", 2)).items, page.items);
+    // 중복 선점이 없고 실패한 상세는 대기 시각 이후 같은 ID로 다시 실행된다.
+    const details = (await Promise.all([queue.claim(0), queue.claim(0)])).filter(Boolean);
+    assert.equal(details.length, 1);
+    assert.equal(details[0].input.number, "LOCAL0");
+    await queue.finish(details[0].id, { kind: "failure", error: "실패" }, 0);
+    const retryTime = await queue.nextRetryAt();
+    assert.ok(retryTime > 0);
+    const detail = await queue.claim(retryTime);
+    assert.equal(detail.id, details[0].id);
+    await queue.finish(detail.id, { kind: "success", related: [], result: { title: "완료" } }, retryTime);
+    assert.equal((await queue.getRunSummary(run[0])).succeededCount, 1);
+    // 나머지 수동 작업을 완료한 뒤 자동 스케줄의 동시 접수와 목록 갱신을 확인한다.
+    for (const target of targets.slice(1)) {
+      const pending = await queue.claim(retryTime);
+      assert.equal(pending.input.number, target.number);
+      await queue.finish(pending.id, { kind: "success", related: [], result: {} }, retryTime);
+    }
+    const scheduledAt = Date.parse("2026-01-01T09:30:00+09:00");
+    await queue.automatic.update({ action: "start", startMinute: period.startMinute, interval: 30 }, scheduledAt);
+    await Promise.all([queue.automatic.tick(scheduledAt), queue.automatic.tick(scheduledAt)]);
+    const automaticRuns = await db.prepare("SELECT count(*) AS count FROM g2b_notice_runs WHERE source = 'automatic'").get();
+    assert.equal(Number(automaticRuns.count), 1);
+    const automaticRun = await queue.claimRun("automatic");
+    await queue.finishRun(automaticRun.id, { kind: "targets", targets: [{ ...targets[0], number: "LOCAL-AUTO", methodCode: "10" }] });
+    assert.equal((await queue.automatic.get()).counts.pending, 1);
+    assert.equal((await queue.automatic.list("all")).items[0].methodCode, "10");
+    assert.equal((await queue.automatic.numberNotices("all", 1)).items[0].number, "LOCAL-AUTO");
 
     // 공고 실행권은 하나만 발급되며, 반납한 토큰으로는 후속 쓰기를 할 수 없다.
     const leases = await Promise.all([acquireNoticeWorkerLease(db), acquireNoticeWorkerLease(db)]);

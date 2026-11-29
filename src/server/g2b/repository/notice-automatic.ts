@@ -37,18 +37,49 @@ const activeJobs = "INDEXED BY g2b_notice_auto_active WHERE automaticWalkId IS N
 const terminalJobs = "INDEXED BY g2b_notice_auto_terminal WHERE automaticWalkId = ? AND status IN ('succeeded', 'failed')";
 const failedJobs = "INDEXED BY g2b_notice_auto_failed WHERE automaticWalkId = ? AND status = 'failed'";
 
-/** 자동 수집 설정과 회차 등록을 같은 Turso 연결에서 처리한다. */
+/**
+ * 자동 설정과 회차 등록을 같은 DB에서 처리한다.
+ * @param db 공고 큐가 사용하는 공유 DB 연결.
+ * @returns 자동 수집 일정과 목록을 관리하는 저장소.
+ */
 export function openNoticeAutomatic(db: G2bDatabase) {
-  async function read() {
-    return await db.prepare(`
-      SELECT a.*, q.maintenance, q.manual FROM g2b_notice_automatic_state a JOIN g2b_notice_queue q ON q.id = a.id WHERE a.id = 1
-    `).get() as Schedule;
+  // PostgreSQL은 인덱스를 자체 선택하고 JSON 텍스트에서 표시값을 조회한다.
+  const postgres = db.dialect === "postgres";
+  const unfinishedIndex = postgres ? "" : "INDEXED BY g2b_notice_auto_unfinished_runs";
+  const runningIndex = postgres ? "" : "INDEXED BY g2b_notice_jobs_running";
+  /** @param range 내부 쿼리의 SQLite 인덱스 절과 조건. @returns 현재 DB에서 적용할 조회 범위. */
+  const adaptRange = (range: string) => postgres ? range.replace(/^INDEXED BY \w+ /, "") : range;
+  /** @param column 내부 쿼리의 JSON 열. @param key 조회할 키. @returns 저장된 JSON 문자열 값을 읽는 식. */
+  const jsonText = (column: string, key: string) => postgres ? `(${column}::jsonb ->> '${key}')` : `json_extract(${column}, '$.${key}')`;
+  /**
+   * 자동 스케줄 변경과 수동 큐의 선점을 같은 제어 행에서 직렬화한다.
+   * @throws DB 행 잠금을 얻지 못한 경우.
+   */
+  async function lockQueue() {
+    if (postgres) await db.prepare("SELECT id FROM g2b_notice_queue WHERE id = 1 FOR UPDATE").get();
   }
 
+  /**
+   * 현재 설정과 큐 상태를 조회하고 정수 표현을 계산에 사용할 숫자로 변환한다.
+   * @returns 일정 주기, 일시 정지 여부, 다음 실행 시각과 세대.
+   */
+  async function read() {
+    const row = await db.prepare(`
+      SELECT a.enabled, a.interval, a.startMinute AS "startMinute", a.nextAt AS "nextAt", a.generation, a.immediate,
+        a.probeMaintenance AS "probeMaintenance", q.maintenance, q.manual
+      FROM g2b_notice_automatic_state a JOIN g2b_notice_queue q ON q.id = a.id WHERE a.id = 1
+    `).get() as Schedule;
+    return { ...row, enabled: Number(row.enabled), interval: Number(row.interval) as NoticeAutomaticInterval,
+      nextAt: row.nextAt == null ? null : Number(row.nextAt), generation: Number(row.generation), immediate: Number(row.immediate),
+      maintenance: Number(row.maintenance), manual: Number(row.manual),
+      probeMaintenance: row.probeMaintenance == null ? null : Number(row.probeMaintenance) };
+  }
+
+  /** @returns 자동 수집 목록의 최신 탐색 회차 또는 회차가 없으면 null. */
   async function latestRound() {
-    const row = await db.prepare(`SELECT walkId, startMinute, endMinute FROM g2b_notice_runs
+    const row = await db.prepare(`SELECT walkId AS "walkId", startMinute AS "startMinute", endMinute AS "endMinute" FROM g2b_notice_runs
       WHERE source = 'automatic' AND walkId IS NOT NULL ORDER BY walkId DESC LIMIT 1`).get();
-    return (row as NoticeAutomaticRound | undefined) ?? null;
+    return row ? { ...(row as NoticeAutomaticRound), walkId: Number(row.walkId) } : null;
   }
 
   return {
@@ -60,7 +91,7 @@ export function openNoticeAutomatic(db: G2bDatabase) {
           SELECT
             (EXISTS (SELECT 1 FROM g2b_notice_runs WHERE scheduleGeneration = ? AND phase = 'discovering')
              OR EXISTS (SELECT 1 FROM g2b_notice_jobs WHERE source = 'automatic' AND status = 'running')) AS running,
-            (EXISTS (SELECT 1 FROM g2b_notice_runs INDEXED BY g2b_notice_auto_unfinished_runs WHERE scheduleGeneration = ? AND ${unfinished})
+            (EXISTS (SELECT 1 FROM g2b_notice_runs ${unfinishedIndex} WHERE scheduleGeneration = ? AND ${unfinished})
              OR EXISTS (SELECT 1 FROM g2b_notice_jobs WHERE source = 'automatic' AND status IN ('pending', 'retry_wait'))) AS pending
         `).get(generation, generation);
         const round = await latestRound();
@@ -79,8 +110,8 @@ export function openNoticeAutomatic(db: G2bDatabase) {
         }
         const currentNotice = counts.running ? await db.prepare(`
           SELECT number, revision,
-            COALESCE(NULLIF(json_extract(input, '$.title'), ''), json_extract(result, '$.title'), '') AS title
-          FROM g2b_notice_jobs INDEXED BY g2b_notice_jobs_running
+            COALESCE(NULLIF(${jsonText("input", "title")}, ''), ${jsonText("result", "title")}, '') AS title
+          FROM g2b_notice_jobs ${runningIndex}
           WHERE status = 'running' AND automaticWalkId IS NOT NULL LIMIT 1
         `).get() as NoticeAutomaticSettings["currentNotice"] | undefined : null;
         let status: NoticeAutomaticSettings["status"];
@@ -107,8 +138,8 @@ export function openNoticeAutomatic(db: G2bDatabase) {
           walkId !== undefined && walkId !== round?.walkId ? 1 : requested, Number(count?.count ?? 0),
         );
         if (!limit) return { round, page, totalPages, items: [] };
-        const terminal = `SELECT id FROM g2b_notice_jobs ${kind === "failed" ? failedJobs : terminalJobs}`;
-        const active = `SELECT id FROM g2b_notice_jobs ${activeJobs}`;
+        const terminal = `SELECT id FROM g2b_notice_jobs ${adaptRange(kind === "failed" ? failedJobs : terminalJobs)}`;
+        const active = `SELECT id FROM g2b_notice_jobs ${adaptRange(activeJobs)}`;
         // 두 인덱스를 ID 순으로 합치고 페이지에 포함된 작업만 조회한다.
         const range = kind === "failed" ? terminal : round ? `${active} UNION ALL ${terminal}` : active;
         const rows = await db.prepare(`
@@ -116,9 +147,9 @@ export function openNoticeAutomatic(db: G2bDatabase) {
             ${range} ORDER BY id ${reverse ? "ASC" : "DESC"} LIMIT ? OFFSET ?
           )
           SELECT j.id, j.number, j.revision, j.status, j.error,
-            COALESCE(NULLIF(json_extract(j.input, '$.title'), ''), json_extract(j.result, '$.title'), '') AS title,
-            COALESCE(json_extract(j.input, '$.methodCode'), '') AS methodCode
-          FROM selected CROSS JOIN g2b_notice_jobs j ON j.id = selected.id ORDER BY j.id DESC
+            COALESCE(NULLIF(${jsonText("j.input", "title")}, ''), ${jsonText("j.result", "title")}, '') AS title,
+            COALESCE(${jsonText("j.input", "methodCode")}, '') AS "methodCode"
+          FROM selected ${postgres ? "JOIN" : "CROSS JOIN"} g2b_notice_jobs j ON j.id = selected.id ORDER BY j.id DESC
         `).all(...(round ? [round.walkId] : []), limit, offset);
         const items = rows.map((row): NumberedNoticePage["items"][number] => ({
           id: Number(row.id), number: String(row.number), revision: String(row.revision),
@@ -147,9 +178,9 @@ export function openNoticeAutomatic(db: G2bDatabase) {
           // 서로 겹치지 않는 인덱스 범위를 먼저 제한해 전체 회차 정렬을 피한다.
           const readJobs = (range: string, args: number[]) => db.prepare(`
             SELECT id, number, revision, status, error,
-              COALESCE(NULLIF(json_extract(input, '$.title'), ''), json_extract(result, '$.title'), '') AS title,
-              COALESCE(json_extract(input, '$.methodCode'), '') AS methodCode
-            FROM g2b_notice_jobs ${range} ${condition} ORDER BY id ${order} LIMIT ${pageSize + 1}
+              COALESCE(NULLIF(${jsonText("input", "title")}, ''), ${jsonText("result", "title")}, '') AS title,
+              COALESCE(${jsonText("input", "methodCode")}, '') AS "methodCode"
+            FROM g2b_notice_jobs ${adaptRange(range)} ${condition} ORDER BY id ${order} LIMIT ${pageSize + 1}
           `).all(...args, ...(boundary ? [boundary.jobId] : []));
           const rows = kind === "all" ? await readJobs(activeJobs, []) : [];
           if (round) rows.push(...await readJobs(kind === "failed" ? failedJobs : terminalJobs, [round.walkId]));
@@ -182,6 +213,8 @@ export function openNoticeAutomatic(db: G2bDatabase) {
      */
     update(command: NoticeAutomaticCommand, now = Date.now()) {
       return db.transaction(async () => {
+        // 스케줄 저장 전 큐 상태와 다음 회차의 경쟁 변경을 막는다.
+        await lockQueue();
         const schedule = await read();
         if (command.action === "stop") {
           // 공용 설정의 중단과 기존 회차 상태의 초기화를 함께 적용한다.
@@ -238,6 +271,8 @@ export function openNoticeAutomatic(db: G2bDatabase) {
       const snapshot = await read();
       if (!ready(snapshot)) return pendingProbe(snapshot);
       return db.transaction(async () => {
+        // 동시에 시작한 정기 호출은 잠금 뒤에 설정과 접수 여부를 다시 확인한다.
+        await lockQueue();
         const schedule = await read();
         const { startMinute, generation, interval, maintenance, nextAt } = schedule;
         if (!startMinute || !ready(schedule)) return pendingProbe(schedule);
@@ -259,7 +294,7 @@ export function openNoticeAutomatic(db: G2bDatabase) {
         }
         if (regular && maintenance) {
           // 점검 중 목록을 확정하지 못한 구간은 정상 여부를 다시 확인할 때까지 조회 범위를 확장한다.
-          await db.prepare(`UPDATE g2b_notice_runs SET endMinute = MAX(endMinute, ?)
+          await db.prepare(`UPDATE g2b_notice_runs SET endMinute = ${postgres ? "GREATEST" : "MAX"}(endMinute, ?)
             WHERE scheduleGeneration = ? AND phase = 'pending'`).run(noticeKoreanMinute(now), generation);
           await db.prepare("UPDATE g2b_notice_automatic SET probeMaintenance = ? WHERE id = 1").run(maintenance);
           return { maintenance, generation };
