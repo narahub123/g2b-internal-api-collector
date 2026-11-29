@@ -23,27 +23,21 @@ export type AttachmentPreviewLookup = (
   source: string, group: string | undefined, seq: string,
 ) => AttachmentPreview | undefined;
 
-// 버전은 파서 또는 텍스트 출력 방식이 바뀔 때 갱신해 캐시를 분리한다.
-export const pdfExtractor: AttachmentExtractor = {
-  format: "pdf",
-  version: "6.4.299 / reading-order-v2",
-  entrypoint: "scripts/attachment-pdf-extract.cjs",
-  maxBytes: 50 * 1024 * 1024,
-  timeoutMs: 300_000,
-  maxOldSpaceMiB: 256,
-};
-
 // 동일 진입점을 사용해도 캐시와 화면에서는 원본 확장자를 구분한다.
 export const supportedFormats: readonly string[] = [
   "pdf", "hwp", "hwpx", "hml", "hwpml", "xls", "xlsx", "docx", "pptx",
   "png", "jpg", "jpeg", "webp", "tif", "tiff", "gif", "bmp", "avif", "heic", "heif", "pcx", "dcx",
 ];
+// 모든 Kordoc 지원 형식에 같은 자식 실행 경로와 자원 제한을 적용한다.
 const extractors = new Map<string, AttachmentExtractor>(supportedFormats.map((format) => [format, {
   format,
+  // 파서 또는 출력 방식이 바뀌면 저장 결과 재사용을 분리하도록 버전을 갱신한다.
   version: "kordoc/4.25.2 / document-v1",
   entrypoint: "scripts/attachment-kordoc-extract.cjs",
-  maxBytes: pdfExtractor.maxBytes,
-  timeoutMs: pdfExtractor.timeoutMs,
+  // 다운로드 단계에서 원본 크기를 50 MiB로 제한한다.
+  maxBytes: 50 * 1024 * 1024,
+  // 파싱이 끝나지 않으면 300초 뒤 자식 실행을 중단한다.
+  timeoutMs: 300_000,
   maxOldSpaceMiB: 512,
 }]));
 

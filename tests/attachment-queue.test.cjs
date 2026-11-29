@@ -8,14 +8,26 @@ const { migrateG2bDatabase } = require('../src/server/g2b/repository/migrations'
 const { openAttachmentQueue } = require('../src/server/g2b/repository/attachment-queue');
 const { listAttachmentJobs, preferredPdfFiles } = require('../src/features/download-g2b-attachment/server/attachment-catalog');
 const { hashAttachmentBody } = require('../src/features/download-g2b-attachment/server/attachment-worker');
-const { pdfExtractor } = require('../src/shared/model/g2b/attachment-extraction');
+const { findAttachmentExtractor, supportedFormats } = require('../src/shared/model/g2b/attachment-extraction');
 
-test('format registry normalizes encoded extensions and keeps unsupported files hash-only', () => {
-  const { findAttachmentExtractor } = require('../src/shared/model/g2b/attachment-extraction');
+// 현재 지원 형식의 추출 설정과 미지원 확장자의 해시 전용 동작을 검증한다.
+test('지원 형식 22개를 Kordoc에 연결하고 미지원 형식은 해시만 처리한다', () => {
   assert.equal(findAttachmentExtractor('규격&#46;PDF').format, 'pdf');
-  assert.equal(findAttachmentExtractor('규격.hwp').entrypoint, findAttachmentExtractor('규격.pdf').entrypoint);
+  // 각 등록의 고유 형식과 공통 실행·재사용 설정을 확인한다.
+  assert.equal(new Set(supportedFormats).size, 22);
+  for (const format of supportedFormats) {
+    const extractor = findAttachmentExtractor('규격.' + format);
+    assert.equal(extractor.format, format);
+    assert.equal(extractor.entrypoint, 'scripts/attachment-kordoc-extract.cjs');
+    assert.equal(extractor.version, 'kordoc/4.25.2 / document-v1');
+    assert.equal(extractor.maxBytes, 50 * 1024 * 1024);
+    assert.equal(extractor.timeoutMs, 300_000);
+  }
   assert.equal(findAttachmentExtractor('규격.zip'), undefined);
 });
+
+// 큐 저장 테스트는 실제 버전 키를 사용하고 결과 본문만 직접 주입한다.
+const registeredPdf = findAttachmentExtractor('test.pdf');
 
 test('마이그레이션 14는 배포 전 모든 PDF 상태에서 해시 처리 모드를 유지한다', async () => {
   const client = createClient({ url: ':memory:' });
@@ -84,7 +96,7 @@ test('기존 PDF는 자동 인계에서 처리 모드를 보존하고 실행 중
   const client = createClient({ url: ':memory:' });
   try {
     await migrateG2bDatabase(client);
-    const queue = openAttachmentQueue(new G2bDatabase(client), undefined, () => pdfExtractor);
+    const queue = openAttachmentQueue(new G2bDatabase(client), undefined, () => registeredPdf);
     const old = { id: 'old', filename: 'old.pdf' };
     const fresh = { id: 'fresh', filename: 'fresh.PDF' };
     await client.execute({ sql: 'INSERT INTO g2b_attachment_jobs(id,file,priority) VALUES (?,?,0)', args: [old.id, JSON.stringify(old)] });
@@ -99,15 +111,15 @@ test('기존 PDF는 자동 인계에서 처리 모드를 보존하고 실행 중
     assert.equal(manual.file.id, old.id);
     assert.equal(manual.mode, 'extract');
     const stale = { ...manual, token: legacy.token };
-    assert.equal(await queue.finish(stale, { hash: 'stale', extraction: { format: pdfExtractor.format,
-      version: pdfExtractor.version, result: { units: ['미반영'] },
+    assert.equal(await queue.finish(stale, { hash: 'stale', extraction: { format: registeredPdf.format,
+      version: registeredPdf.version, result: { units: ['미반영'] },
     } }), false);
-    assert.equal(await queue.hasExtraction('stale', pdfExtractor), false);
-    await queue.finish(manual, { hash: 'same', extraction: { format: pdfExtractor.format, version: pdfExtractor.version, result: { units: ['본문'] } } });
+    assert.equal(await queue.hasExtraction('stale', registeredPdf), false);
+    await queue.finish(manual, { hash: 'same', extraction: { format: registeredPdf.format, version: registeredPdf.version, result: { units: ['본문'] } } });
     const automatic = await queue.claim();
     assert.equal(automatic.mode, 'extract');
-    assert.equal(await queue.hasExtraction('same', pdfExtractor), true);
-    assert.equal(await queue.finish(automatic, { hash: 'same', extraction: { format: pdfExtractor.format, version: pdfExtractor.version } }), true);
+    assert.equal(await queue.hasExtraction('same', registeredPdf), true);
+    assert.equal(await queue.finish(automatic, { hash: 'same', extraction: { format: registeredPdf.format, version: registeredPdf.version } }), true);
     assert.equal((await queue.status(old.id)).resultId, (await queue.status(fresh.id)).resultId);
     assert.ok((await queue.status(old.id)).resultId);
     const legacyDone = { id: 'done', filename: 'done.pdf' };
@@ -136,11 +148,11 @@ test('첨부 완료 갱신이 실패하면 같은 트랜잭션에서 쓴 결과�
       WHEN NEW.result_id IS NOT NULL BEGIN SELECT RAISE(ABORT, 'finish failed'); END;
     `);
     await assert.rejects(queue.finish(claim, { hash: 'new', extraction: {
-      format: pdfExtractor.format, version: pdfExtractor.version, result: {
+      format: registeredPdf.format, version: registeredPdf.version, result: {
         document: { schemaVersion: 1, units: [{ blocks: [{ id: '1', kind: 'paragraph', text: '본문' }] }] },
       },
     } }), /finish failed/);
-    assert.equal(await queue.hasExtraction('new', pdfExtractor), false);
+    assert.equal(await queue.hasExtraction('new', registeredPdf), false);
     const { rows } = await client.execute('SELECT count(*) AS count FROM g2b_attachment_document_units');
     assert.equal(rows[0].count, 0);
     assert.equal((await queue.status('rollback')).status, 'running');

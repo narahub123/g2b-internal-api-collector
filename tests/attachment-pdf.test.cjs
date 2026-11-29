@@ -2,19 +2,28 @@ require('../scripts/register-project-typescript.cjs');
 require("./mock-business-session.cjs").mockBusinessSession();
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { writeFile, truncate, readFile, readdir, mkdtemp, unlink, rmdir } = require('node:fs/promises');
+const { writeFile, readFile, readdir, mkdtemp, unlink, rmdir } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
-const { runExtractionProcess, PermanentExtractionError, temporaryAttachmentPath, removeTemporaryAttachment } =
+const { runExtractionProcess, temporaryAttachmentPath, removeTemporaryAttachment } =
   require('../src/features/download-g2b-attachment/server/extraction-process');
-const { pdfExtractor } = require("../src/shared/model/g2b/attachment-extraction");
+const { findAttachmentExtractor } = require("../src/shared/model/g2b/attachment-extraction");
 const { hashAttachmentBody, runAttachmentWorker } = require('../src/features/download-g2b-attachment/server/attachment-worker');
 
-function fixture({ stream = '', pageCount = 2, encrypted = false } = {}) {
+/**
+ * ToUnicode 폰트와 페이지별 콘텐츠 스트림으로 실제 추출에 쓸 PDF를 생성한다.
+ * @param {{stream: string, secondStream?: string}} options 첫 페이지와 선택적인 두 번째 페이지의 본문 명령.
+ * @returns {Buffer} Kordoc에 전달할 PDF 원본.
+ */
+function fixture({ stream, secondStream }) {
+  // 두 번째 콘텐츠가 있을 때만 페이지를 추가한다.
+  const pageCount = secondStream === undefined ? 1 : 2;
+  // 글리프 A와 B를 한글로 변환하는 폰트 매핑과 페이지 트리를 작성한다.
   const unicode = '1 begincodespacerange\n<00> <FF>\nendcodespacerange\n2 beginbfchar\n<41> <D55C>\n<42> <AE00>\nendbfchar';
-  const pages = Array.from({ length: pageCount }, (_, index) => index ? '<< /Type /Page /Parent 2 0 R >>'
+  const pages = Array.from({ length: pageCount }, (_, index) => index ? '<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 3 0 R >> >> /Contents 8 0 R >>'
     : '<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>');
   const kids = pages.map((_, index) => `${index + 6} 0 R`).join(' ');
+  // 문서, 페이지 트리, 공통 폰트와 첫 페이지 콘텐츠를 참조 순서대로 배치한다.
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     `<< /Type /Pages /Kids [${kids}] /Count ${pageCount} /MediaBox [0 0 600 800] >>`,
@@ -23,83 +32,101 @@ function fixture({ stream = '', pageCount = 2, encrypted = false } = {}) {
     `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
     ...pages,
   ];
-  if (encrypted) objects.push(`<< /Filter /Standard /V 1 /R 2 /Length 40 /O <${'00'.repeat(32)}> /U <${'00'.repeat(32)}> /P -4 >>`);
+  // 두 번째 페이지의 별도 본문을 페이지 객체 뒤에 배치한다.
+  if (secondStream !== undefined) objects.push(`<< /Length ${secondStream.length} >>\nstream\n${secondStream}\nendstream`);
+  // 교차 참조표에 넣을 ASCII 객체 바이트 위치를 기록한다.
   let pdf = '%PDF-1.4\n';
   const offsets = objects.map((object, index) => {
     const offset = pdf.length;
     pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
     return offset;
   });
+  // 교차 참조표와 트레일러를 붙여 파서가 읽는 바이트를 반환한다.
   const xref = pdf.length;
-  const encrypt = encrypted ? `/Encrypt ${objects.length} 0 R /ID [<${'01'.repeat(16)}><${'01'.repeat(16)}>]` : '';
   pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((offset) => `${String(offset).padStart(10, '0')} 00000 n \n`).join('')}`;
-  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R ${encrypt} >>\nstartxref\n${xref}\n%%EOF`;
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
   return Buffer.from(pdf);
 }
 
-test('PDF 자식 프로세스는 한글·표 순서·빈 페이지를 추출하며 다운로드 바이트를 그대로 사용한다', async () => {
+// 실제 등록 경로로 두 페이지를 추출하여 본문 순서와 원본 바이트를 확인한다.
+test('Kordoc PDF는 페이지 순서와 한글을 보존한다', async () => {
+  // OCR 없이 처리할 수 있도록 각 페이지에 서로 다른 충분한 텍스트를 넣는다.
+  const bytes = fixture({
+    stream: 'BT /F1 10 Tf 20 700 Td <' + '4142'.repeat(24) + '> Tj ET',
+    secondStream: 'BT /F1 18 Tf 180 400 Td <' + '4241'.repeat(36) + '> Tj ET',
+  });
+  // 등록된 Kordoc 추출기에 다운로드 원본을 그대로 전달한다.
+  const extractor = findAttachmentExtractor('test.pdf');
   const path = temporaryAttachmentPath();
   const signal = new AbortController().signal;
-  const bytes = fixture({ stream: [
-    'BT /F1 10 Tf 20 700 Td (1. Estimate) Tj ET',
-    'BT /F1 10 Tf 20 550 Td (2. Schedule) Tj ET',
-    '20 630 60 30 re S 80 630 180 30 re S',
-    'BT /F1 10 Tf 25 642 Td <4142> Tj ET',
-    'BT /F1 10 Tf 85 642 Td (Road service) Tj ET',
-  ].join('\n') });
   try {
-    const hash = await hashAttachmentBody(new Response(bytes).body, signal, bytes.length, { path, extractor: pdfExtractor });
+    // 다운로드한 바이트의 해시와 파일 내용을 확인한다.
+    const hash = await hashAttachmentBody(new Response(bytes).body, signal, bytes.length, { path, extractor });
     assert.deepEqual(await readFile(path), bytes);
     assert.match(hash, /^[a-f0-9]{64}$/);
-    const result = await runExtractionProcess(pdfExtractor, path, signal);
-    assert.equal(result.units.length, 2);
-    assert.match(result.units[0], /1\. Estimate[\s\S]*한글[\s\S]*Road service[\s\S]*2\. Schedule/);
-    assert.equal(result.units[1], '');
+    // 등록된 추출기 자식 프로세스에서 구조화 문서를 얻는다.
+    const { document } = await runExtractionProcess(extractor, path, signal);
+    // 구조화 결과에 페이지 번호와 해당 본문이 같은 순서로 있어야 한다.
+    assert.deepEqual(document.units.map((unit) => unit.location.number), [1, 2]);
+    assert.match(document.units[0].blocks[0]?.text ?? '', /한글/, JSON.stringify(document));
+    assert.match(document.units[1].blocks[0]?.text ?? '', /^글한/, JSON.stringify(document));
   } finally {
+    // 단언이 실패해도 다운로드 원본을 정리한다.
     await removeTemporaryAttachment(path);
   }
   await assert.rejects(readFile(path), { code: 'ENOENT' });
 });
 
-test('빈 PDF를 완료하고 암호화·손상·페이지·용량 제한을 구분한다', async () => {
+// 실행기의 크기 제한과 취소가 현재 PDF 등록 설정으로도 동작하는지 확인한다.
+test('첨부 실행기는 50 MiB 초과 파일과 취소를 처리한다', async () => {
+  // 등록된 추출기로 임시 원본의 제한 초과와 실행 취소를 확인한다.
+  const extractor = findAttachmentExtractor('test.pdf');
   const path = temporaryAttachmentPath();
-  const signal = new AbortController().signal;
-  const rejectPdf = async (bytes, message) => {
-    await writeFile(path, bytes);
-    await assert.rejects(runExtractionProcess(pdfExtractor, path, signal), (error) =>
-      error instanceof PermanentExtractionError && message.test(error.message));
-  };
+  const abort = new AbortController();
   try {
-    await writeFile(path, fixture({ stream: 'q 10 0 0 10 10 10 cm BI /W 1 /H 1 /BPC 8 /CS /G ID x EI Q' }));
-    assert.equal((await runExtractionProcess(pdfExtractor, path, signal)).units.join(''), '');
-    await rejectPdf(fixture({ encrypted: true }), /암호화/);
-    await rejectPdf('%PDF-broken', /손상/);
-    await rejectPdf(fixture({ pageCount: 501 }), /500페이지/);
-    await truncate(path, 50 * 1024 * 1024 + 1);
-    await assert.rejects(runExtractionProcess(pdfExtractor, path, signal), /50 MiB/);
-    const abort = new AbortController();
-    const extraction = runExtractionProcess(pdfExtractor, path, abort.signal);
+    await assert.rejects(hashAttachmentBody(new Response(new Uint8Array(extractor.maxBytes + 1)).body,
+      abort.signal, undefined, { path, extractor }), /50 MiB/);
+    // 제한 이내의 원본으로 바꾼 뒤 추출 완료 전에 취소한다.
+    await writeFile(path, '%PDF-1.4');
+    const extraction = runExtractionProcess(extractor, path, abort.signal);
     abort.abort();
     await assert.rejects(extraction, /abort/i);
   } finally {
+    // 두 경로 모두 임시 원본을 제거한다.
     await removeTemporaryAttachment(path);
   }
 });
 
 test('일회 워커가 수동 호출 실패를 복구하고 선점 기한 이후 남은 PDF를 다음 실행에 넘긴다', async (t) => {
-  const { getG2bDatabase } = require('../src/server/g2b/repository');
+  const { getG2bDatabase, closeG2bDatabase } = require('../src/server/g2b/repository');
   const { migrateG2bDatabase } = require('../src/server/g2b/repository/migrations');
-  // 기존 회귀 사례는 격리 SQLite 연결로 실행한다.
-
-  require('./use-sqlite-repository.cjs').useSqliteRepository();
+  // 기본 회귀 테스트는 메모리 SQLite를 사용하고, 명시한 루프백 DB에서는 실제 PostgreSQL 경로를 실행한다.
+  const localUrl = process.env.G2B_ATTACHMENT_POSTGRES_TEST_URL;
+  if (localUrl) {
+    // 테스트 데이터를 넣기 전에 원격 주소 및 접속 옵션을 거부한다.
+    const url = new URL(localUrl);
+    assert.ok(['postgres:', 'postgresql:'].includes(url.protocol));
+    assert.ok(['127.0.0.1', '[::1]'].includes(url.hostname) && !url.search);
+    process.env.DATABASE_URL = localUrl;
+  } else {
+    // 기본 실행에서 앱의 기존 연결 설정을 읽지 않도록 테스트 연결을 주입한다.
+    require('./use-sqlite-repository.cjs').useSqliteRepository();
+  }
   // 통합 미리보기 요청에 전용 서명 키를 제공한다.
   process.env.ATTACHMENT_PREVIEW_SIGNING_SECRET = 'pdf-preview-test';
   const db = getG2bDatabase();
   const stop = new AbortController();
   const originalFetch = global.fetch;
-  const bytes = fixture({ pageCount: 1, stream: `BT /F1 10 Tf 20 700 Td <${'4142'.repeat(24)}> Tj ET` });
+  const bytes = fixture({ stream: `BT /F1 10 Tf 20 700 Td <${'4142'.repeat(24)}> Tj ET` });
   try {
-    await migrateG2bDatabase(db.client);
+    // PostgreSQL은 마이그레이션을 적용한 전용 빈 DB를 제공해야 한다.
+    if (localUrl) {
+      const existing = await db.prepare('SELECT COUNT(*) AS count FROM notices').get();
+      assert.equal(Number(existing.count), 0);
+    } else {
+      // 메모리 SQLite의 테이블은 각 실행에서 초기화한다.
+      await migrateG2bDatabase(db.client);
+    }
     const { requestAttachment } = require('../src/_pages/admin/g2b/ui/attachment-request');
     const { listAttachmentJobs } = require('../src/features/download-g2b-attachment/server/attachment-catalog');
     const { openAttachmentQueue } = require('../src/server/g2b/repository/attachment-queue');
@@ -145,7 +172,7 @@ test('일회 워커가 수동 호출 실패를 복구하고 선점 기한 이후
     global.fetch = async (url, request) => {
       assert.match(String(url), /\/attachment-processing\.yml\/dispatches$/);
       assert.equal(request.method, 'POST');
-      assert.equal((await queue.status(manualFile.id)).priority, 1);
+      assert.equal(Number((await queue.status(manualFile.id)).priority), 1);
       dispatches++;
       return new Response(null, { status: 503 });
     };
@@ -162,7 +189,7 @@ test('일회 워커가 수동 호출 실패를 복구하고 선점 기한 이후
     await runAttachmentWorker(stop.signal, { once: true });
     clock.mock.restore();
     assert.equal((await queue.status(manualFile.id)).status, 'succeeded');
-    assert.equal((await db.prepare("SELECT COUNT(*) AS count FROM g2b_attachment_jobs WHERE status = 'pending'").get()).count, 1);
+    assert.equal(Number((await db.prepare("SELECT COUNT(*) AS count FROM g2b_attachment_jobs WHERE status = 'pending'").get()).count), 1);
     // 기존 대기 작업은 계속 실행하되, 다음 자동 이벤트는 비활성 설정으로 빈 목록을 등록한다.
     await writeAttachmentExtractionSettings(db, { enabled: false, documentKinds: ['첨020297'], fileFormats: ['pdf', 'hwp'] });
     await db.prepare("INSERT INTO g2b_attachment_events(section,number,revision,completion_id) VALUES ('notices',?,'000',1)")
@@ -173,8 +200,8 @@ test('일회 워커가 수동 호출 실패를 복구하고 선점 기한 이후
     };
     await runAttachmentWorker(stop.signal, { once: true });
     // 제외 파일을 받거나 해시만 남긴 작업이 없고 이벤트는 정상 소비됐다.
-    assert.equal((await db.prepare("SELECT COUNT(*) AS count FROM g2b_attachment_jobs").get()).count, 2);
-    assert.equal((await db.prepare("SELECT COUNT(*) AS count FROM g2b_attachment_events").get()).count, 0);
+    assert.equal(Number((await db.prepare("SELECT COUNT(*) AS count FROM g2b_attachment_jobs").get()).count), 2);
+    assert.equal(Number((await db.prepare("SELECT COUNT(*) AS count FROM g2b_attachment_events").get()).count), 0);
     assert.equal(await requestAttachment(owner, manualFile.id, '', form), '추출 완료');
     assert.equal(dispatches, 1);
     const jobs = await db.prepare("SELECT status, hash, result_id FROM g2b_attachment_jobs WHERE status = 'succeeded'").all();
@@ -182,22 +209,26 @@ test('일회 워커가 수동 호출 실패를 복구하고 선점 기한 이후
     assert.ok(jobs[0].result_id);
     assert.equal(jobs[0].result_id, jobs[1].result_id);
     assert.equal(jobs[0].hash, jobs[1].hash);
-    assert.equal((await db.prepare('SELECT COUNT(*) AS count FROM g2b_attachment_results').get()).count, 1);
-    assert.equal((await db.prepare('SELECT count(*) AS count FROM g2b_attachment_result_units').get()).count, 0);
+    assert.equal(Number((await db.prepare('SELECT COUNT(*) AS count FROM g2b_attachment_results').get()).count), 1);
+    assert.equal(Number((await db.prepare('SELECT count(*) AS count FROM g2b_attachment_result_units').get()).count), 0);
     const { readAttachmentResultUnit } = require('../src/server/g2b/repository/attachment-results');
     const stored = await readAttachmentResultUnit(db, jobs[0].result_id, 1);
     assert.equal(stored.document.schemaVersion, 1);
     assert.match(stored.document.blocks[0].text, /한글/);
     const { signAttachmentResult } = require('../src/features/download-g2b-attachment/server/attachment-preview-access');
     const { GET } = require('../app/api/g2b/attachment-results/[resultId]/pages/[page]/route');
-    const resultId = jobs[0].result_id;
+    // PostgreSQL bigint과 SQLite 정수에서 같은 숫자 ID로 미리보기를 요청한다.
+    const resultId = Number(jobs[0].result_id);
     const response = await GET(new Request('http://localhost', {
       headers: { 'X-Attachment-Pdf-Signature': signAttachmentResult(resultId) },
     }), { params: Promise.resolve({ resultId: String(resultId), page: '1' }) });
     assert.deepEqual(await response.json(), { pageNumber: 1, document: stored.document });
-    const lookup = await db.client.execute(`EXPLAIN QUERY PLAN SELECT payload
-      FROM g2b_attachment_document_units WHERE result_id = 1 AND unit_number = 1`);
-    assert.match(lookup.rows[0].detail, /SEARCH .* USING INDEX/);
+    // 기존 SQLite 회귀 경로에서 미리보기 단위 조회에 인덱스가 사용되는지 확인한다.
+    if (!localUrl) {
+      const lookup = await db.client.execute(`EXPLAIN QUERY PLAN SELECT payload
+        FROM g2b_attachment_document_units WHERE result_id = 1 AND unit_number = 1`);
+      assert.match(lookup.rows[0].detail, /SEARCH .* USING INDEX/);
+    }
 
     await t.test('일반 문서 추출기는 자동·수동 큐와 미리보기를 공유한다', async () => {
       const directory = await mkdtemp(join(tmpdir(), 'attachment-extractor-test-'));
@@ -206,7 +237,7 @@ test('일회 워커가 수동 호출 실패를 복구하고 선점 기한 이후
         await writeFile(entrypoint, "const text = require('node:fs').readFileSync(process.argv[2], 'utf8');\n" +
           "process.send({ result: { units: [text, ''] } }, () => process.disconnect());\n");
         // 등록된 DOCX에 테스트 추출기를 연결해 파일 형식 필터와 공통 처리 흐름을 확인한다.
-        const extractor = { ...pdfExtractor, format: 'docx', version: 'v1', entrypoint };
+        const extractor = { ...findAttachmentExtractor('test.docx'), version: 'v1', entrypoint };
         const resolveExtractor = (filename) => /\.docx$/i.test(filename) ? extractor : undefined;
         const testQueue = openAttachmentQueue(db, undefined, resolveExtractor);
         const text = 'test document';
@@ -262,7 +293,12 @@ test('일회 워커가 수동 호출 실패를 복구하고 선점 기한 이후
   } finally {
     stop.abort();
     global.fetch = originalFetch;
-    db.client.close();
+    // 선택한 DB 연결을 종료하고 테스트 프로세스가 종료될 수 있게 한다.
+    if (localUrl) {
+      await closeG2bDatabase();
+    } else {
+      db.client.close();
+    }
   }
   assert.ok(!(await readdir(tmpdir())).some((name) => name.startsWith(`g2b-attachment-source-${process.pid}-`)));
 });

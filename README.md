@@ -87,13 +87,6 @@ GitHub Actions의 `dictionary-collection` 환경에 운영과 동일한 `DATABAS
 
 로컬에서 같은 일회 모드를 실행하려면 `npm run worker:attachments -- --once`를 사용합니다. 큐가 비면 즉시 종료하고, 실행 시작 2분 뒤에는 신규 작업을 가져오지 않습니다. 이미 선점한 다운로드와 추출은 각 작업 제한 내에서 완료합니다.
 
-대형 PDF 회귀 테스트는 Docker에서 별도로 실행합니다. 50 MiB에 가까운 합성 PDF의 500개 페이지에 벡터 표를 배치하고 그중 240개에 압축 이미지를 넣습니다. 모든 페이지의 텍스트 순서, 추출 시간, 컨테이너 최대 메모리와 OOM 발생 여부를 확인합니다. Docker의 Linux cgroup v2에서 실행하며 운영 DB나 나라장터에 연결하지 않습니다.
-
-```powershell
-docker compose -f compose.attachments.yaml build attachments
-docker run --rm --network none --memory 512m --cpus 0.5 --mount "type=bind,source=$((Get-Location).Path)\tests,target=/app/tests,readonly" g2b-internal-api-collector-attachments:latest node --test tests/attachment-pdf.stress.cjs
-```
-
 첨부 자동 등록에 실패하면 30초, 60초, 120초 후 재시도합니다. 모두 실패하면 이벤트와 마지막 오류가 DB에 남습니다. 원인을 해결한 뒤 PostgreSQL SQL 콘솔에서 실패 이벤트 ID를 확인하고, 아래 예시의 `123`을 복구할 ID로 바꿔 실행합니다. 워커는 대상 이벤트를 다시 읽습니다.
 
 ```sql
