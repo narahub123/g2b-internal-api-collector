@@ -933,10 +933,10 @@ export async function migrateG2bDatabase(client: Client): Promise<void> {
 /**
  * 설정 테이블을 교체하지 않고 주기 제약을 변경한 뒤 첨부 설정을 초기화한다.
  * @param transaction 기존 마이그레이션의 쓰기 트랜잭션.
- * @throws 예상 스키마나 데이터와 다르거나 무결성 검증에 실패하면 전체 변경을 취소한다.
+ * @throws 기존 설정 또는 공고 설정 뷰를 확인할 수 없거나 스키마 적용에 실패한 경우.
  */
 async function addAttachmentExtractionSettings(transaction: Transaction) {
-  // 알려진 버전 44 정의와 일치할 때만 스키마를 직접 편집한다.
+  // 알려진 버전 44 정의와 일치할 때만 주기 제약을 교체한다.
   const expected = `CREATE TABLE collection_schedule_settings (
           key TEXT PRIMARY KEY, enabled INTEGER NOT NULL CHECK (enabled IN (0,1)),
           interval_seconds INTEGER NOT NULL CHECK (interval_seconds > 0), start_minute TEXT
@@ -951,30 +951,10 @@ async function addAttachmentExtractionSettings(transaction: Transaction) {
     || invalid.rows.length) {
     throw new Error("공용 설정 테이블의 기존 정의 또는 실행 주기를 확인해 주세요.");
   }
-  // 기존 뷰와 참조를 유지하도록 주기 열의 제약 부분만 교체한다.
-  const updated = schema.sql.replace("INTEGER NOT NULL CHECK (interval_seconds > 0)",
-    "INTEGER CHECK (interval_seconds IS NULL OR (typeof(interval_seconds) = 'integer' AND interval_seconds > 0))");
-  const { rows: [version] } = await transaction.execute("PRAGMA schema_version");
-  const schemaVersion = Number(version?.schema_version);
-  // 스키마 재로딩에 필요한 버전과 교체 가능한 제약을 확보했는지 확인한다.
-  if (!Number.isSafeInteger(schemaVersion) || updated === schema.sql) {
-    throw new Error("공용 설정 테이블의 실행 주기 제약을 변경할 수 없습니다.");
-  }
-  // SQLite에 스키마 행 편집을 허용하고 연결 캐시가 새 정의를 읽도록 버전을 갱신한다.
-  await transaction.execute("PRAGMA writable_schema = ON");
-  try {
-    // 다른 스키마 객체는 수정하지 않고 확인한 정의 한 건만 교체한다.
-    const change = await transaction.execute({
-      sql: "UPDATE sqlite_schema SET sql = ? WHERE type = 'table' AND name = 'collection_schedule_settings' AND sql = ?",
-      args: [updated, schema.sql],
-    });
-    // 권한 문제나 예상치 못한 정의 변경은 커밋하지 않는다.
-    if (change.rowsAffected !== 1) throw new Error("공용 설정 테이블 정의를 갱신하지 못했습니다.");
-    await transaction.execute(`PRAGMA schema_version = ${schemaVersion + 1}`);
-  } finally {
-    // 편집을 해제하고 같은 연결에서도 갱신한 스키마를 다시 읽게 한다.
-    await transaction.execute("PRAGMA writable_schema = RESET");
-  }
+  // Turso가 허용하는 libSQL 열 변경 문법으로 기존 뷰와 외래 키를 유지하면서 주기 제약만 교체한다.
+  await transaction.execute(`ALTER TABLE collection_schedule_settings
+    ALTER COLUMN interval_seconds TO interval_seconds INTEGER
+    CHECK (interval_seconds IS NULL OR (typeof(interval_seconds) = 'integer' AND interval_seconds > 0))`);
   // 앞으로 추가할 설정값을 JSON으로 확장할 수 있도록 기본 객체 열을 추가한다.
   await transaction.execute("ALTER TABLE collection_schedule_settings ADD COLUMN options_json TEXT NOT NULL DEFAULT '{}'");
   // 승인된 초기 정책으로 모든 기존 문서 종류와 지원 형식을 선택한다.
@@ -984,13 +964,11 @@ async function addAttachmentExtractionSettings(transaction: Transaction) {
       VALUES (?, 1, NULL, NULL, ?)`,
     args: [attachmentExtractionKey, options],
   });
-  // 기존 뷰가 같은 설정 행을 읽고 DB와 외래 키가 유효한 경우만 완료로 기록한다.
+  // 기존 공고 설정 뷰가 연결된 설정 한 행을 읽을 수 있는지 확인한다.
   const notice = await transaction.execute("SELECT interval FROM g2b_notice_automatic_state WHERE id = 1");
-  const integrity = await transaction.execute("PRAGMA integrity_check");
-  const foreignKeys = await transaction.execute("PRAGMA foreign_key_check");
-  if (notice.rows.length !== 1 || integrity.rows.length !== 1 || integrity.rows[0].integrity_check !== "ok"
-    || foreignKeys.rows.length) {
-    throw new Error("첨부 설정 마이그레이션의 DB 무결성 검증에 실패했습니다.");
+  // 연결된 공고 설정이 없으면 마이그레이션 이력을 기록하지 않는다.
+  if (notice.rows.length !== 1) {
+    throw new Error("첨부 설정 마이그레이션 후 기존 공고 실행 주기를 확인할 수 없습니다.");
   }
   // 이력은 외부 트랜잭션이 다른 변경과 함께 확정한다.
   await transaction.execute("INSERT INTO g2b_schema_migrations (version) VALUES (45)");
