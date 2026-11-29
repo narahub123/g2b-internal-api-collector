@@ -31,7 +31,9 @@ export async function requestAttachment(owner: AttachmentOwner, id: string, _pre
     if (!file) return "현재 다운로드 가능한 첨부를 찾을 수 없습니다.";
     const pdfs = preferredPdfFiles(file, files);
     if (pdfs.length) return `대응 PDF를 선택하세요. ${pdfs.map((pdf) => decodeHTMLStrict(pdf.filename)).join(", ")}`;
-    const result = await openAttachmentQueue(getG2bDatabase()).enqueue(file, true);
+    // 수동 요청은 자동 등록용 문서 코드와 주소 조회 함수를 저장하지 않는다.
+    const { documentKind, resolve, ...jobInput } = file;
+    const result = await openAttachmentQueue(getG2bDatabase()).enqueue(jobInput, true);
     const job = result?.job;
     if (job?.resultId != null) return job.characterCount === 0 ? "텍스트 없음" : "추출 완료";
     if (job?.status === "succeeded") return `다운로드·해시 확인 완료 ${job.hash}`;

@@ -6,6 +6,8 @@ import { attachmentGroup, publicAttachmentFiles } from "@/shared/model/g2b/g2b-a
 import { getNoticeOrderPlanNumber } from "@/entities/order-plan/model/order-plan";
 import { getNoticePriorSpecNumber } from "@/entities/prior-spec/model/prior-spec";
 import { getNoticeAttachmentKindName } from "@/shared/model/g2b/attachment-kind-codes";
+// 제안요청 문서의 기존 표시 순서를 첨부 설정과 공유한다.
+import { proposalKinds } from "@/shared/model/g2b/proposal-attachment-kinds";
 import { formatAttachmentFileSize } from "@/shared/model/g2b/attachment-file-size";
 import { g2bNumber } from "@/shared/model/g2b/g2b-number";
 import {
@@ -81,15 +83,6 @@ const contactColumns = [
   ["picNm", "담당자"],
   ["faxNo", "팩스번호"],
   ["tlphNo", "전화번호"],
-] as const;
-
-// 제안요청 문서 종류의 표시 순서를 정의한다.
-const proposalKinds = [
-  ["첨020196", "예산산출내역서"],
-  ["첨020066", "제안요청서"],
-  ["첨020109", "기타문서"],
-  ["첨020195", "긴급발주사유서"],
-  ["첨020197", "대기업참여제한예외사유서"],
 ] as const;
 
 // 공개 첨부파일만 추리고, 화면 표시용 문서구분 명칭을 추가한다.

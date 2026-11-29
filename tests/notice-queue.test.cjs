@@ -742,7 +742,7 @@ test('자동 수집 설정 API에서 시작과 중단을 접수하고 워커가 
   `], { encoding: 'utf8', timeout: 15000 });
   assert.equal(result.status, 0, result.stderr || String(result.error));
 });
-// 파일 libSQL의 Windows 커밋 잠금과 분리해, 같은 마이그레이션과 저장소 SQL의 쓰기 경합을 검증한다.
+// 파일 libSQL의 Windows 커밋 잠금과 분리해, 마이그레이션을 적용한 DB에서 저장소 SQL의 쓰기 경합을 검증한다.
 function openConcurrentSqlite(path) {
   const { DatabaseSync } = require('node:sqlite');
   const connection = new DatabaseSync(path);
@@ -773,9 +773,24 @@ test('자동 집계는 중복 접수, 동시 요청, 롤백과 회차 이동 후
   const { mkdtemp, rm } = require('node:fs/promises');
   const { join } = require('node:path');
   const { tmpdir } = require('node:os');
+  const { execFileSync } = require('node:child_process');
   const folder = await mkdtemp(join(tmpdir(), 'g2b-automatic-'));
-  const client = openConcurrentSqlite(join(folder, 'queue.db'));
-  const second = openConcurrentSqlite(join(folder, 'queue.db'));
+  // libSQL은 연결을 닫은 뒤에도 Windows에서 파일 핸들을 유지할 수 있으므로 별도 프로세스에서 초기화한다.
+  const path = join(folder, 'queue.db');
+  execFileSync(process.execPath, ['-e', `
+    require('./scripts/register-project-typescript.cjs');
+    const { createClient } = require('@libsql/client');
+    const { pathToFileURL } = require('node:url');
+    const { migrateG2bDatabase } = require('./src/server/g2b/repository/migrations');
+    const client = createClient({ url: pathToFileURL(process.argv[1]).href });
+    migrateG2bDatabase(client).catch((error) => {
+      console.error(error);
+      process.exitCode = 1;
+    }).finally(() => client.close());
+  `, path], { timeout: 15000 });
+  // 초기화 프로세스가 종료된 파일을 두 SQLite 연결에서 열어 쓰기 경합을 재현한다.
+  const client = openConcurrentSqlite(path);
+  const second = openConcurrentSqlite(path);
   const db = new G2bDatabase(client);
   const queue = openNoticeQueue(db);
   const other = openNoticeQueue(new G2bDatabase(second));
@@ -807,7 +822,6 @@ test('자동 집계는 중복 접수, 동시 요청, 롤백과 회차 이동 후
     return [firstResult, await second()];
   }
   try {
-    await migrateG2bDatabase(client);
     const run = await queue.enqueueRun(period, undefined, 'automatic');
     await queue.claimRun();
     const targets = { kind: 'targets', targets: [target(1), target(1), target(2)] };

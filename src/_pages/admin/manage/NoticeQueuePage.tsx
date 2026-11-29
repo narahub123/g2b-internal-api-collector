@@ -15,7 +15,7 @@ import type {
   NoticeQueueListKind,
   NoticeQueueSummary,
 } from "@/server/g2b/repository/notice-queue-types";
-import { NoticeCollectionCounts } from "./NoticeCollectionCounts";
+import { NoticeCollectionCounts } from "../g2b/ui/NoticeCollectionCounts";
 import { cn } from "@/shared/lib/utils";
 
 const endpoint = "/api/g2b/notice-queue";

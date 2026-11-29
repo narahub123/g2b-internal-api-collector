@@ -1,7 +1,10 @@
 import { businessKeySchema, businessSectionSchema } from "./business-filter";
 import { businessInformationSchema } from "./business-information-schema";
 import { interestSchema } from "./interest-schema";
-import type { Client } from "@libsql/client";
+import type { Client, Transaction } from "@libsql/client";
+import {
+  attachmentDocumentKinds, attachmentExtractionKey, attachmentFileFormats,
+} from "@/shared/model/g2b/attachment-extraction-settings";
 import { orderPlanListSchema } from "./order-plan-list-schema";
 import { nameSearchSections, numberSearchSections, type NumberSearchSection } from "./number-search-config";
 import { nameSearchSectionSql, numberSearchSchema, numberSearchSectionSql } from "./number-search-schema";
@@ -917,9 +920,56 @@ export async function migrateG2bDatabase(client: Client): Promise<void> {
         INSERT INTO g2b_schema_migrations(version) VALUES (44);
       `);
     }
+    // 첨부 자동 등록 설정은 기존 공유 설정 테이블에만 추가한다.
+    const attachmentSettings = await transaction.execute("SELECT 1 FROM g2b_schema_migrations WHERE version = 45");
+    if (!attachmentSettings.rows.length) await addAttachmentExtractionSettings(transaction);
     // 모든 마이그레이션이 성공한 경우 스키마를 확정한다.
     await transaction.commit();
   } finally {
     transaction.close();
   }
+}
+
+/**
+ * 설정 테이블을 교체하지 않고 주기 제약을 변경한 뒤 첨부 설정을 초기화한다.
+ * @param transaction 기존 마이그레이션의 쓰기 트랜잭션.
+ * @throws 기존 설정 또는 공고 설정 뷰를 확인할 수 없거나 스키마 적용에 실패한 경우.
+ */
+async function addAttachmentExtractionSettings(transaction: Transaction) {
+  // 알려진 버전 44 정의와 일치할 때만 주기 제약을 교체한다.
+  const expected = `CREATE TABLE collection_schedule_settings (
+          key TEXT PRIMARY KEY, enabled INTEGER NOT NULL CHECK (enabled IN (0,1)),
+          interval_seconds INTEGER NOT NULL CHECK (interval_seconds > 0), start_minute TEXT
+        )`;
+  // 기존 주기가 새 제약을 만족하는지 스키마 변경 전에 확인한다.
+  const { rows: [schema] } = await transaction.execute(`SELECT sql FROM sqlite_schema
+    WHERE type = 'table' AND name = 'collection_schedule_settings'`);
+  const invalid = await transaction.execute(`SELECT key FROM collection_schedule_settings
+    WHERE interval_seconds IS NULL OR typeof(interval_seconds) <> 'integer' OR interval_seconds <= 0 LIMIT 1`);
+  // 알 수 없는 스키마나 기존 데이터를 덮어쓰지 않고 마이그레이션을 중단한다.
+  if (typeof schema?.sql !== "string" || schema.sql.replace(/\s+/g, " ") !== expected.replace(/\s+/g, " ")
+    || invalid.rows.length) {
+    throw new Error("공용 설정 테이블의 기존 정의 또는 실행 주기를 확인해 주세요.");
+  }
+  // Turso가 허용하는 libSQL 열 변경 문법으로 기존 뷰와 외래 키를 유지하면서 주기 제약만 교체한다.
+  await transaction.execute(`ALTER TABLE collection_schedule_settings
+    ALTER COLUMN interval_seconds TO interval_seconds INTEGER
+    CHECK (interval_seconds IS NULL OR (typeof(interval_seconds) = 'integer' AND interval_seconds > 0))`);
+  // 앞으로 추가할 설정값을 JSON으로 확장할 수 있도록 기본 객체 열을 추가한다.
+  await transaction.execute("ALTER TABLE collection_schedule_settings ADD COLUMN options_json TEXT NOT NULL DEFAULT '{}'");
+  // 승인된 초기 정책으로 모든 기존 문서 종류와 지원 형식을 선택한다.
+  const options = JSON.stringify({ documentKinds: [...attachmentDocumentKinds.keys()], fileFormats: attachmentFileFormats });
+  await transaction.execute({
+    sql: `INSERT INTO collection_schedule_settings (key, enabled, interval_seconds, start_minute, options_json)
+      VALUES (?, 1, NULL, NULL, ?)`,
+    args: [attachmentExtractionKey, options],
+  });
+  // 기존 공고 설정 뷰가 연결된 설정 한 행을 읽을 수 있는지 확인한다.
+  const notice = await transaction.execute("SELECT interval FROM g2b_notice_automatic_state WHERE id = 1");
+  // 연결된 공고 설정이 없으면 마이그레이션 이력을 기록하지 않는다.
+  if (notice.rows.length !== 1) {
+    throw new Error("첨부 설정 마이그레이션 후 기존 공고 실행 주기를 확인할 수 없습니다.");
+  }
+  // 이력은 외부 트랜잭션이 다른 변경과 함께 확정한다.
+  await transaction.execute("INSERT INTO g2b_schema_migrations (version) VALUES (45)");
 }
