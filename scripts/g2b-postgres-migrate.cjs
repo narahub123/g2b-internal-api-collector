@@ -24,22 +24,86 @@ const migrations = [
   { version: 7, files: ["007-work-relations.sql"] },
 ];
 
+/** 비밀값 없이 운영자가 확인할 수 있는 접속 대상 검증 오류다. */
+class MigrationTargetError extends Error {}
+
 /**
- * 명시적으로 지정된 로컬 PostgreSQL에 미적용 스키마 버전을 순서대로 적용한다.
- * @throws 연결 설정이 없거나 로컬 주소가 아니거나 스키마 적용에 실패한 경우.
+ * 명시된 로컬 또는 Neon 직접 연결을 검증한 뒤 PostgreSQL 풀 설정을 만든다.
+ * @param connectionString 실행 셸에서 받은 직접 연결 URL.
+ * @param env 대상 확인에 사용할 실행 환경 변수.
+ * @returns 마이그레이션 연결에 사용할 풀 설정.
+ * @throws 옵션 형식이나 승인된 연결 대상이 일치하지 않는 경우.
+ */
+function migrationTarget(connectionString, env) {
+  // 잘못된 URL의 원문을 오류로 출력하지 않고 PostgreSQL 프로토콜만 허용한다.
+  const url = connectionString ? URL.parse(connectionString) : null;
+  if (!url || !["postgres:", "postgresql:"].includes(url.protocol)) {
+    throw new MigrationTargetError("DATABASE_URL_UNPOOLED에 PostgreSQL 직접 연결 주소를 설정하세요.");
+  }
+
+  // 옵션 없는 로컬 실행은 기존 루프백 주소와 쿼리 제한을 그대로 적용한다.
+  if (["127.0.0.1", "[::1]"].includes(url.hostname)) {
+    if (url.search) throw new MigrationTargetError("쿼리 매개변수가 없는 로컬 루프백 주소를 설정하세요.");
+    return { connectionString };
+  }
+
+  // 외부 연결은 명시적인 허용 값과 별도로 지정한 호스트·DB 확인값이 모두 필요하다.
+  const expectedHost = env.G2B_MIGRATION_EXPECTED_HOST?.trim();
+  const expectedDatabase = env.G2B_MIGRATION_EXPECTED_DATABASE?.trim();
+  if (env.G2B_MIGRATION_ALLOW_NEON !== "true" || !expectedHost || !expectedDatabase) {
+    throw new MigrationTargetError("Neon 연결은 명시적 대상 확인이 필요합니다.");
+  }
+
+  // Neon 컴퓨트의 직접 엔드포인트와 표준 PostgreSQL 포트만 받아 풀러나 임의 호스트를 차단한다.
+  const host = url.hostname;
+  if (!/^ep-[a-z0-9-]+(?:\.[a-z0-9-]+)*\.neon\.tech$/.test(host) ||
+      host.split(".")[0].endsWith("-pooler") || (url.port && url.port !== "5432")) {
+    throw new MigrationTargetError("Neon 직접 연결 주소가 필요합니다.");
+  }
+
+  // pg가 읽는 것과 같은 방식으로 DB 경로를 해석한 뒤 확인값과 정확히 대조한다.
+  let database;
+  try {
+    database = decodeURI(url.pathname.slice(1));
+  } catch {
+    throw new MigrationTargetError("Neon DB 이름을 URL 경로에서 확인할 수 없습니다.");
+  }
+  if (!database || host !== expectedHost || database !== expectedDatabase) {
+    throw new MigrationTargetError("Neon 호스트 또는 DB 이름이 일치하지 않습니다.");
+  }
+
+  // 접속 대상이나 TLS를 우회할 수 있는 옵션과 중복 설정을 거부한다.
+  const params = url.searchParams;
+  const channelBinding = params.get("channel_binding");
+  if (url.hash || [...params.keys()].some((key) =>
+    !["sslmode", "channel_binding"].includes(key) || params.getAll(key).length !== 1) ||
+    !["require", "verify-full"].includes(params.get("sslmode")) ||
+    (channelBinding !== null && !["require", "prefer"].includes(channelBinding))) {
+    throw new MigrationTargetError("허용된 Neon TLS 연결 옵션을 확인하세요.");
+  }
+
+  // 드라이버가 서버 인증서와 호스트를 검증하도록 설정하고 환경의 기본 포트에 의존하지 않는다.
+  url.searchParams.set("sslmode", "verify-full");
+  url.port = "5432";
+  // pg는 채널 바인딩을 URL이 아닌 풀 옵션으로 활성화한다.
+  return { connectionString: url.href, enableChannelBinding: channelBinding !== null };
+}
+
+/**
+ * 확인된 PostgreSQL 대상에 미적용 스키마 버전을 순서대로 적용한다.
+ * @throws 대상 확인 또는 연결·스키마 적용에 실패한 경우.
  */
 async function main() {
-  // 현재 단계에서는 셸에서 명시적으로 전달한 로컬 연결만 사용한다.
-  const connectionString = process.env.DATABASE_URL_UNPOOLED?.trim();
-  const url = connectionString ? new URL(connectionString) : null;
-  if (!url || !["postgres:", "postgresql:"].includes(url.protocol)
-    || !["127.0.0.1", "[::1]"].includes(url.hostname) || url.search) {
-    throw new Error("DATABASE_URL_UNPOOLED에 쿼리 매개변수가 없는 로컬 루프백 주소를 설정하세요.");
+  // 이전 명령줄 설정을 조용히 무시하지 않도록 인자를 받으면 종료한다.
+  if (process.argv.length > 2) {
+    throw new MigrationTargetError("Neon 대상 확인값은 환경 변수로 설정하세요.");
   }
+  // 정상 연결에만 풀을 생성하고 실패 시 대상 검사 단계에서 종료한다.
+  const target = migrationTarget(process.env.DATABASE_URL_UNPOOLED?.trim(), process.env);
 
   // SQL 파일은 프로젝트의 고정된 스키마 경로에서 읽는다.
   const directory = join(__dirname, "../src/server/g2b/repository/postgres");
-  const pool = new Pool({ connectionString });
+  const pool = new Pool(target);
   const db = new PostgresDatabase(pool);
   try {
     // 각 버전을 독립적으로 완료해 실패 시 해당 버전부터 다시 적용할 수 있게 한다.
@@ -60,7 +124,7 @@ async function main() {
         await db.execute("INSERT INTO g2b_schema_migrations (version) VALUES ($1)", [version]);
       });
     }
-    console.log("로컬 PostgreSQL 스키마 적용 완료");
+    console.log("PostgreSQL 스키마 적용 완료");
   } finally {
     // 스키마 적용 성공 여부와 관계없이 연결을 종료한다.
     await pool.end();
@@ -69,6 +133,7 @@ async function main() {
 
 /** 연결 문자열이나 서버 상세 오류를 출력하지 않고 실패를 알린다. */
 main().catch((error) => {
-  console.error("로컬 PostgreSQL 스키마 적용 실패", error.code ?? error.name);
+  // 직접 작성한 대상 확인 메시지와 DB 오류 코드만 출력한다.
+  console.error("PostgreSQL 스키마 적용 실패", error instanceof MigrationTargetError ? error.message : error.code ?? error.name);
   process.exitCode = 1;
 });

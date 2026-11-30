@@ -821,3 +821,81 @@ test("발주계획 별칭은 현재 매핑을 기준으로 기존 관계를 합�
     await pool.end();
   }
 });
+
+/** 외부 연결은 명시한 Neon 직접 대상과 안전한 URL 옵션이 일치할 때만 허용한다. */
+test("마이그레이션이 잘못된 Neon 대상에 연결하지 않는다", () => {
+  // 실서버에 연결되지 않는 예시 호스트와 예상 DB를 준비한다.
+  const { spawnSync } = require("node:child_process");
+  const host = "ep-example.ap-southeast-1.aws.neon.tech";
+  const target = {
+    G2B_MIGRATION_ALLOW_NEON: "true",
+    G2B_MIGRATION_EXPECTED_HOST: host,
+    G2B_MIGRATION_EXPECTED_DATABASE: "neondb",
+  };
+  // 부모 셸에 운영 확인값이 설정되어 있어도 각 사례의 조건만 사용한다.
+  const env = { ...process.env };
+  for (const name of Object.keys(target)) delete env[name];
+  const direct = `postgresql://user:unit-test-password@${host}/neondb`;
+  const cases = [
+    [`${direct}?sslmode=require`, {}, "Neon 연결은 명시적 대상 확인이 필요합니다."],
+    [`${direct}?sslmode=require`, { ...target, G2B_MIGRATION_ALLOW_NEON: "false" }, "Neon 연결은 명시적 대상 확인이 필요합니다."],
+    [`${direct}?sslmode=require`, { ...target, G2B_MIGRATION_EXPECTED_DATABASE: "" }, "Neon 연결은 명시적 대상 확인이 필요합니다."],
+    [`${direct}?sslmode=require`, { ...target, G2B_MIGRATION_EXPECTED_DATABASE: "other" }, "Neon 호스트 또는 DB 이름이 일치하지 않습니다."],
+    [`${direct.replace(host, "ep-other.ap-southeast-1.aws.neon.tech")}?sslmode=require`, target, "Neon 호스트 또는 DB 이름이 일치하지 않습니다."],
+    [`${direct.replace("ep-example.", "ep-example-pooler.")}?sslmode=require`, target, "Neon 직접 연결 주소가 필요합니다."],
+    [`${direct.replace(host, "ep-example.neon.tech.example.net")}?sslmode=require`, target, "Neon 직접 연결 주소가 필요합니다."],
+    [`${direct}?sslmode=disable`, target, "허용된 Neon TLS 연결 옵션을 확인하세요."],
+    [`${direct}?sslmode=require&sslmode=disable`, target, "허용된 Neon TLS 연결 옵션을 확인하세요."],
+    [`${direct}?sslmode=require&host=other.neon.tech`, target, "허용된 Neon TLS 연결 옵션을 확인하세요."],
+    [`${direct}?sslmode=require&dbname=other`, target, "허용된 Neon TLS 연결 옵션을 확인하세요."],
+    ["postgresql://127.0.0.1/neondb?sslmode=disable", target, "로컬 루프백 주소"],
+  ];
+  // 모든 사례가 네트워크 연결 전에 실패하고 연결 비밀번호를 출력하지 않는지 확인한다.
+  for (const [url, settings, expected] of cases) {
+    const result = spawnSync(process.execPath, ["scripts/g2b-postgres-migrate.cjs"], {
+      env: { ...env, ...settings, DATABASE_URL_UNPOOLED: url }, encoding: "utf8", timeout: 5000,
+    });
+    assert.equal(result.status, 1);
+    assert.ok(result.stderr.includes(expected), result.stderr);
+    assert.ok(!result.stderr.includes("unit-test-password"));
+  }
+});
+
+/** 환경 변수만으로 확인한 접속 대상이 풀에 전달되는지 네트워크 없이 검증한다. */
+test("마이그레이션이 명령줄 인자 없이 환경 변수의 접속 대상을 사용한다", () => {
+  // 풀 생성 직후 중단하여 실제 연결이나 스키마 실행을 방지한다.
+  const { spawnSync } = require("node:child_process");
+  const probe = `
+    const assert = require("node:assert/strict");
+    require("pg").Pool = class {
+      constructor(options) {
+        const url = new URL(options.connectionString);
+        assert.equal(url.hostname, process.env.G2B_PROBE_HOST);
+        assert.equal(url.searchParams.get("sslmode"), process.env.G2B_PROBE_TLS ?? null);
+        throw Object.assign(new Error("풀 설정 확인"), { code: "POOL_CONFIG_VERIFIED" });
+      }
+    };
+    process.argv[1] = "scripts/g2b-postgres-migrate.cjs";
+    require("./scripts/g2b-postgres-migrate.cjs");
+  `;
+  // 명시적으로 허용한 Neon과 확인값이 남아 있는 셸의 로컬 연결을 확인한다.
+  const host = "ep-example.ap-southeast-1.aws.neon.tech";
+  const settings = {
+    ...process.env,
+    G2B_MIGRATION_ALLOW_NEON: "true",
+    G2B_MIGRATION_EXPECTED_HOST: host,
+    G2B_MIGRATION_EXPECTED_DATABASE: "neondb",
+  };
+  const cases = [
+    { DATABASE_URL_UNPOOLED: `postgresql://user@${host}/neondb?sslmode=require`, G2B_PROBE_HOST: host, G2B_PROBE_TLS: "verify-full" },
+    { DATABASE_URL_UNPOOLED: "postgresql://127.0.0.1/neondb", G2B_PROBE_HOST: "127.0.0.1" },
+  ];
+  for (const connection of cases) {
+    // 풀 설정 검증에 성공한 경우만 테스트용 종료 코드를 보고한다.
+    const result = spawnSync(process.execPath, ["-e", probe], {
+      env: { ...settings, G2B_PROBE_TLS: undefined, ...connection }, encoding: "utf8", timeout: 5000,
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /POOL_CONFIG_VERIFIED/);
+  }
+});
