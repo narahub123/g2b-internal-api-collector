@@ -7,12 +7,16 @@ import { noticeAttachmentGroup, privateNoticeResult } from "@/entities/notice/mo
 import { getG2bRepository } from "@/server/g2b/repository";
 import { maintenanceResponse } from "@/shared/api/g2b/g2b-maintenance";
 import { resolvePublicAttachmentDownload } from "./public-attachment-download";
+import { constructionSpecificationFiles } from "@/entities/notice/model/construction-specifications";
 
 /**
- * 저장된 민간공고의 공개 첨부를 확인하고 나라장터 다운로드 주소로 이동한다.
+ * 저장된 민간공고 첨부 또는 공사 규격서의 공개 여부를 확인하고 나라장터 다운로드 주소로 이동한다.
+ * @param request 첨부 출처와 기존 민간공고 미리보기 조건을 담은 요청.
+ * @param context 공고번호, 차수와 첨부 순번을 포함하는 경로 정보.
  * @returns 공개 파일은 302, 순번 오류는 400, 파일 미확인은 404, 조회 실패는 502 또는 503.
+ * @throws 공고 저장소 조회 실패는 라우트로 전달한다.
  */
-export async function downloadPrivateNoticeAttachment(
+export async function downloadNoticeAttachment(
   request: Request,
   { params }: { params: Promise<NoticeKey & { seq: string }> },
 ) {
@@ -20,9 +24,27 @@ export async function downloadPrivateNoticeAttachment(
   if (!/^[1-9]\d*$/.test(seq)) return new Response(null, { status: 400 });
 
   const notice = await getG2bRepository().find({ number, revision });
-  if (!notice || !privateNoticeResult(notice.payload)) return new Response(null, { status: 404 });
+  // 저장된 공고에서만 종류별 첨부를 찾을 수 있다.
+  if (!notice) return new Response(null, { status: 404 });
   try {
+    // 공사 규격서는 기존 민간공고 첨부 요청과 출처를 구분한다.
     const query = new URL(request.url).searchParams;
+    if (query.get("source") === "construction-specification") {
+      // 공사 자료에 저장된 순번이 유일하고 원본 팝업 전용 물량내역서가 아닌 경우만 조회한다.
+      const matches = constructionSpecificationFiles(notice.payload, notice.documents).filter((file) => file.seq === seq);
+      const [file] = matches;
+      if (matches.length !== 1 || !file || file.kind === "첨020213") return new Response(null, { status: 404 });
+      // 목록에서 확인한 파일을 공용 조회 형식으로 넘긴다. 실제 공개 상태와 종류는 원본 메타데이터로 재검증한다.
+      const url = await resolvePublicAttachmentDownload(file.group, { dlUntyAtchFileL: [{
+        ...file.row, untyAtchFileNo: file.group, scrnIndtYn: "Y",
+      }] }, seq, "construction-specification", undefined, undefined, file.kind);
+      // 현재 나라장터에서 다운로드를 허용한 파일만 리디렉션한다.
+      return url
+        ? new Response(null, { status: 302, headers: { Location: url.href, "Cache-Control": "no-store" } })
+        : new Response(null, { status: 404 });
+    }
+    // 기존 첨부 흐름은 민간공고 데이터만 사용한다.
+    if (!privateNoticeResult(notice.payload)) return new Response(null, { status: 404 });
     const post = query.get("post");
     if (post !== null && !/^\d+$/.test(post)) return new Response(null, { status: 400 });
     const entry = post === null ? undefined : notice.privatePosts?.details[Number(post)];

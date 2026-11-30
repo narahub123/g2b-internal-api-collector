@@ -1,6 +1,7 @@
 import { openingResultQuery } from "@/entities/opening-result/model/opening-result";
 import { noticeBaseAmountRows } from "./base-amount";
 import type { Notice } from "./types";
+import { constructionSectionOrder, getConstructionNoticeSections } from "./construction-notice-display";
 import { etcNoticeDetail, noticeAttachmentGroup, privateNoticeResult } from "./notice-detail";
 import { attachmentGroup, publicAttachmentFiles } from "@/shared/model/g2b/g2b-attachments";
 import { getNoticeOrderPlanNumber } from "@/entities/order-plan/model/order-plan";
@@ -177,6 +178,31 @@ const fieldFormats: Readonly<Record<string, G2bDisplayFormat>> = {
   pbancPicTlphNo: "phone",
   faxNo: "phone",
   tlphNo: "phone",
+  // 공사 화면의 공개 시각, 공종별 금액 및 평가 비율에 동일한 표시 형식을 적용한다.
+  bpfaaRlsDt: "dateTime",
+  vatAmt: "integer",
+  gvspAmt: "integer",
+  etcAmt: "integer",
+  mindCstrnPrnmntAmt: "integer",
+  mindPrspPrce: "integer",
+  mindVatAmt: "integer",
+  cnscAbltEvlAmt: "integer",
+  evlTrgtAmt: "integer",
+  subIntpPrspPrce: "integer",
+  subIntpEvlRt: "decimal",
+  intpEvlRt: "decimal",
+  rgnDutyJintSyddRt: "decimal",
+  evlRt: "decimal",
+  mrfnAnntPrem: "integer",
+  mrfnHlthPrem: "integer",
+  rtrfundCt: "integer",
+  odpsLotmRcprPrem: "integer",
+  sftyMgcs: "integer",
+  sftyChckMgcs: "integer",
+  qltyMgcs: "integer",
+  smkpSumAmt: "integer",
+  aamtinfosumamt: "integer",
+  aamtinfosumamt2: "integer",
 };
 
 /** 기존 빈값 판정 뒤에 공고 필드의 표시 포맷을 적용한다. */
@@ -185,15 +211,20 @@ function displayFieldValue(key: string, value: unknown): string | undefined {
   return text === undefined ? undefined : formatG2bDisplayText(text, fieldFormats[key]);
 }
 
-// 객체 형태의 값만 필드 접근에 사용하고 나머지는 빈 객체로 처리한다.
-function record(value: unknown): RecordValue {
+/** @param value 원본 값. @returns 필드 접근이 가능한 객체 또는 빈 객체. */
+export function record(value: unknown): RecordValue {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as RecordValue)
     : {};
 }
 
-// 필드 정의 순서를 유지하되 표시 조건이 거짓이거나 값이 없으면 해당 필드를 제외한다.
-function fields(source: RecordValue, definitions: readonly Field[]) {
+/**
+ * 공고 필드를 정의 순서대로 검사하고 포맷을 적용한다.
+ * @param source 표시값의 원본 객체.
+ * @param definitions 표시 순서, 제목과 조건.
+ * @returns 표시 조건을 충족하고 값이 있는 필드 목록.
+ */
+export function fields(source: RecordValue, definitions: readonly Field[]) {
   return definitions.flatMap(([key, label, visible = true]) => {
     const value = visible ? displayValue(source[key]) : undefined;
     return value === undefined
@@ -202,8 +233,16 @@ function fields(source: RecordValue, definitions: readonly Field[]) {
   });
 }
 
-// 표 열은 정의 순서를 유지하지만 모든 행에서 값이 없는 열은 제외한다.
-function table(
+/**
+ * 원본 행을 공고 상세의 표로 변환한다.
+ * @param title 표 제목.
+ * @param source 원본 행 배열.
+ * @param columns 표시할 필드와 열 제목.
+ * @param linkForRow 지정된 열에 표시할 링크를 구성하는 함수.
+ * @param linkColumn 링크를 붙일 필드.
+ * @returns 정의 순서로 구성한 표. 값이 없는 열과 행은 제외한다.
+ */
+export function table(
   title: string,
   source: unknown,
   columns: readonly Column[],
@@ -450,6 +489,8 @@ export function getNoticeDisplay(
   const detail = record(payload.dmItemMap);
   const guide = record(payload.dmItemGuidMap);
   const evaluation = record(payload.dmEvlStepMap);
+  // 전용 수집 여부를 확인해 과거에 저장된 공사의 일반 상세 표시를 보존한다.
+  const construction = documents?.construction !== undefined && detail.prcmBsneSeCd === "07";
   const relatedNotices = getRelatedNoticeKeys(payload);
   // 이하 조건들은 원본 화면의 필드 및 표 표시 여부를 판단하는 데 사용한다.
   const standard = detail.stdPbancDocAplcnYn === "Y";
@@ -745,7 +786,8 @@ export function getNoticeDisplay(
   const baseAmountPublishedAt = displayFieldValue("inptDt", baseAmounts[0]?.inptDt);
   // 표 섹션을 구성한다. 행이 없는 표는 아래 필터에서 제외한다.
   const tables = [
-    table("입찰진행정보", payload.dmItemList1, schedule),
+    // 공사 상세는 입찰 일정의 순번을 첫 열에 함께 표시한다.
+    table("입찰진행정보", payload.dmItemList1, construction ? [["ord", "No"], ...schedule] : schedule),
     table(
       "구매대상물품",
       (() => {
@@ -790,7 +832,7 @@ export function getNoticeDisplay(
             })),
         [
           ["no", "No"],
-          ["bidClsfNo", "입찰분류"],
+          ...(!construction ? [["bidClsfNo", "입찰분류"]] as const : []),
           ["baseAmt", "기초금액(원)"],
           ["rmrkCn", "비고"],
           ["baseAmountDetail", "상세보기"],
@@ -816,8 +858,10 @@ export function getNoticeDisplay(
     ),
     table(
       "입찰진행현황",
-      payload.dlBidBasePgstL,
+      construction && Array.isArray(payload.dlBidBasePgstL)
+        ? payload.dlBidBasePgstL.map((row, index) => ({ ...record(row), no: index + 1 })) : payload.dlBidBasePgstL,
       [
+        ...(construction ? [["no", "순번"]] as const : []),
         ["bidPbancNoOrd", "입찰공고번호"],
         ["bidPrgrsOrd", "재입찰번호"],
         ["bidPbancNm", "공고명"],
@@ -866,12 +910,27 @@ export function getNoticeDisplay(
   ].filter((entry) => entry.rows.length > 0);
 
   // 필드 섹션과 표 섹션을 제목으로 합쳐 최종 표시 순서를 적용한다.
-  const byTitle = new Map(
-    [...groups, ...tables].map((section) => [section.title, section]),
-  );
+  // 공사 화면도 일정·기초금액·지명업체·연관정보·개찰·기본 첨부는 공용 빌더를 재사용한다.
+  const constructionSections = construction ? getConstructionNoticeSections(payload, documents, { fields, table, record, displayValue }) : [];
+  // 공사에서 공용 빌더의 헤더나 표 표시 조건이 달라지는 경우 표시 단계에서 조정한다.
+  const sharedSections = [...groups, ...tables].flatMap((section) => {
+    // 공사 원본에서 비예가일 때 기초금액을 숨긴다.
+    if (construction && section.title === "기초금액공개" && detail.pnprDcsnMthoCd === "예050001") return [];
+    // 공사 원본은 발주계획을 사전규격보다 먼저 표시한다.
+    if (construction && section.title === relatedNoticeSectionTitle && "fields" in section)
+      return [{ ...section, fields: [...section.fields].sort((a, b) =>
+        Number(b.label === "발주계획번호") - Number(a.label === "발주계획번호")) }];
+    // 공용 표시값과 기존 링크를 유지한다.
+    return [section];
+  });
+  // 전용 섹션이 제목을 덮어쓰면 그 섹션의 표시 조건을 사용한다.
+  const byTitle = new Map([...sharedSections, ...constructionSections].map((section) => [section.title, section]));
   // sectionOrder에 있는 섹션 중 실제로 구성된 섹션만 순서대로 반환한다.
-  return sectionOrder.flatMap((title) => {
+  return (construction ? constructionSectionOrder : sectionOrder).flatMap((title) => {
     const section = byTitle.get(title);
-    return section ? [section] : [];
+    // 공사 원본의 조건을 충족한 필드와 표만 상세에 추가한다.
+    return section && (!construction || ("fields" in section
+      ? section.fields.length || (section.title === relatedNoticeSectionTitle && (relatedNotices.length || hasContractLinks))
+      : section.rows.length)) ? [section] : [];
   });
 }

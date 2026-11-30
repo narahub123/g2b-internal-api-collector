@@ -2267,3 +2267,162 @@ test('관계 조회 오류는 관리자 상세 여섯 곳의 원본과 기존 �
     }
   }
 });
+
+/**
+ * 재현 공고의 공사 상세 요청과 원본 저장을 확인한다.
+ * @param t 나라장터 조회를 대체하는 테스트 컨텍스트.
+ */
+test('공사 업무진행 행으로 공사 전용 상세를 수집한다', async (t) => {
+  // HAR에서 확인한 공고 식별자, 업무구분, 낙찰방법과 응답 배열을 재현한다.
+  const key = { number: 'R26BK01863588', revision: '000' };
+  // 화면에서 공사 응답으로 구별할 수 있도록 전용 A 정보와 진행 목록을 제공한다.
+  const payload = {
+    dmItemMap: { bidPbancNo: key.number, bidPbancOrd: key.revision, prcmBsneSeCd: '07', bidPbancNm: '공사 공고',
+      lcrtTyCd: '계040002', aamtInfoYn: 'N', stdCtrtMthdCd: '계030004', pnprDcsnMthoCd: '예050002', lisBidYn: 'N' },
+    dmAamtMap: { bidPbancNo: key.number, bidPbancOrd: key.revision, prcmBsneSeCd: '07', aamtinfosumamt: 0 },
+    dmItemList1: [{ ord: 1, subject: '입찰서 제출' }],
+    dmItemList3: [{ dmstUntyGrpNm: '수요기관' }],
+    dmEtpsGrpList: [{ etpsUntyGrpNm: '표시 조건 확인용 업체' }],
+  };
+  // 다른 차수의 업무구분을 건너뛰고 일치하는 행에서 요청 값을 가져오는지 검사한다.
+  mockFetch(t, (path, options) => {
+    // 기존 세션과 부가 조회는 정상 빈 응답을 반환한다.
+    if (path === '/') return session();
+    if (path.endsWith('/srchWorkPrgs.do')) return success({ dlWorkPrgsL: [
+      { bidPbancNo: key.number, bidPbancOrd: '001', prcmBsneSeCd: '09' },
+      { ...payload.dmItemMap, scsbdMthdCd: '낙030009' },
+    ] });
+    if (path.endsWith('/selectNtcPstList.do')) return success({ dlPstL: [] });
+    // 공사 원본 요청 경로와 전달 값을 확인한 뒤 상세 원본을 돌려준다.
+    assert.equal(path, '/pn/pnp/pnpe/facilBidPbac/selectFacilAnncMngV.do');
+    assert.deepEqual(JSON.parse(options.body).dmItemMap, {
+      bidPbancNo: key.number, bidPbancOrd: key.revision, prcmBsneSeCd: '07', scsbdMthdCd: '낙030009', currentPage: 1,
+    });
+    return success(payload);
+  });
+  // 수집 결과가 공사 원본을 보존하고 상세에 공사 진행 정보를 노출하는지 확인한다.
+  const { notice } = await collectNotice(key, '');
+  assert.deepEqual(notice.payload.dmAamtMap, payload.dmAamtMap);
+  // HAR의 지명업체 행과 A 정보는 원본 공개 조건에 따라 숨기고 공사 수요기관 배열은 표시한다.
+  const titles = getNoticeDisplay(notice.payload, notice.documents, () => undefined).map(({ title }) => title);
+  assert.ok(titles.includes('입찰진행정보'));
+  assert.ok(titles.includes('수요기관 담당자정보 목록'));
+  assert.ok(!titles.includes('지명업체'));
+  assert.ok(!titles.includes('A 정보'));
+});
+
+/**
+ * 공사 상세가 원본 배열과 공개 조건을 사용하고 규격서 다운로드를 다시 검증하는지 확인한다.
+ * @param t 나라장터 응답을 대체하는 테스트 컨텍스트.
+ */
+test('공사 상세와 전용 첨부는 원본 표시 및 다운로드 조건을 적용한다', async (t) => {
+  // 재현 공고와 별개로 공개·비공개 규격서를 모두 가진 공사 픽스처를 구성한다.
+  const key = { number: 'R26BK01863589', revision: '000' };
+  const group = '8a2b6693-88ea-43a0-9c96-890dd66105cb';
+  const detail = {
+    bidPbancNo: key.number, bidPbancOrd: key.revision, bidPbancNm: '공사 전용 상세',
+    prcmBsneSeCd: '07', prcmMthoSeCd: '조020001', pbancSpecUntyAtchFileNo: group, lisBidYn: 'Y',
+    isPpsYn: 'Y', smitRlsPrnmntDt: '20261201100000', mindCd: 'MAIN', lcrtTyCd: '계040002',
+    mindNm: '주공종', intpEvlRt: 65, aamtInfoYn: 'Y', stdCtrtMthdCd: '계030002',
+  };
+  // 규격서 목록은 파일 종류·순번을 제공하고 공개 상태는 다운로드 메타데이터에서도 검증한다.
+  const specification = { atchFileSqno: 1, atchFileKndCd: '첨020214', orgnlAtchFileNm: '심사.pdf', untyAtchFileNo: group };
+  const quantity = { ...specification, atchFileSqno: 2, atchFileKndCd: '첨020213', orgnlAtchFileNm: '내역.BID' };
+  const payload = {
+    dmItemMap: detail,
+    dmItemList2: [{ subIntpNm: '전체 공종', subIntpEvlRt: 100 }],
+    dmItemList3: [{ dmstUntyGrpNm: '수요기관', tlphNo: '0212345678' }],
+    dmItemList4: [{ subIntpCd: 'MAIN', subIntpNm: '중복 주공종' }, { subIntpCd: 'SUB', subIntpNm: '부공종 항목' }],
+    dmAamtMap: { bpfaaRlsYn: 'Y', bpfaaRlsDt: '20261130100000', aamtinfosumamt: 12345 },
+    dmEtpsGrpList: [{ etpsUntyGrpNm: '지명 공급자' }],
+    dmBidGuideReleaseM: { cstrnNm: '원본 화면 숨김' },
+  };
+  // 조회 직전 정책 변경과 다른 그룹의 응답을 각각 재현한다.
+  let downloadFlags = { scrnIndtYn: 'Y', dwnldPrmsYn: '', untyAtchFileNo: group };
+  let requestedRevision = key.revision;
+  let metadataCalls = 0;
+  // 지방계약법 픽스처를 국가계약법의 특례 대상 또는 제외 대상으로도 요청한다.
+  let tradeCriteria;
+  let tradeCriteriaCalls = 0;
+  mockFetch(t, (path, options) => {
+    // 목록 업무구분은 다른 차수의 업무진행 결과보다 우선한다.
+    if (path === '/') return session();
+    if (path.endsWith('/srchWorkPrgs.do')) return success({ dlWorkPrgsL: [
+      { bidPbancNo: key.number, bidPbancOrd: '001', prcmBsneSeCd: '03' },
+    ] });
+    if (path.endsWith('/selectFacilAnncMngV.do')) return success({
+      ...payload, dmItemMap: { ...detail, ...tradeCriteria, bidPbancOrd: requestedRevision },
+    });
+    if (path.endsWith('/getPbancAplcnPotm.do')) {
+      // 국가계약법 전문 유지보수공사는 공고별 기준으로 평가비율 적용 여부를 확인한다.
+      tradeCriteriaCalls++;
+      assert.deepEqual(JSON.parse(options.body).dmParam, {
+        bidPbancNo: key.number, bidPbancOrd: key.revision, ctrtCd: 'PNPE221', pritmVal: '0001',
+      });
+      return success({ result: true });
+    }
+    if (path.endsWith('/selectNtcPstList.do')) return success({ dlPstL: [] });
+    if (path.endsWith('/selectPbancSpecUntyAtchFileList.do')) {
+      assert.deepEqual(JSON.parse(options.body).dlSpecUntyAtchFileDwnldM, {
+        untyAtchFileNo: group, atchFileKndCds: ['첨020214', '첨020341', '첨020213'],
+      });
+      return success({ dlSpecUntyAtchFileL: [specification, quantity] });
+    }
+    // 검증된 순번만 기존 공개 메타데이터 엔드포인트에 도달한다.
+    assert.ok(path.endsWith('/selectUntyAtchFileList.do'), path);
+    metadataCalls++;
+    assert.equal(JSON.parse(options.body).dlUntyAtchFileM.colNm, 'PBANC_SPEC_UNTY_ATCH_FILE_NO');
+    return success({ dlUntyAtchFileL: [{ ...specification, ...downloadFlags, atchFilePathNm: '/data/Attachfiles/public/test.pdf' }] });
+  });
+  // 차수 검증에 실패하면 규격서 요청이나 저장을 시작하지 않는다.
+  const lookup = { businessCode: '07', rawRevision: '000', registrationType: '통050002' };
+  requestedRevision = '001';
+  await assert.rejects(collectNotice(key, '', undefined, lookup), /상세 응답/);
+  requestedRevision = '000';
+  // 실제 수집 진입점과 관리자 상세를 사용해 문서의 저장 형태와 표시를 함께 검증한다.
+  await collectSingleNotice({ ...key, methodCode: '낙030009', lookup });
+  const saved = await repository.find(key);
+  assert.deepEqual(saved.documents.construction.specifications.dlSpecUntyAtchFileL, [specification, quantity]);
+  const { NoticeDetailPage } = require('../src/_pages/admin/g2b/notices/ui/NoticeDetailPage');
+  // 페이지의 상세 본문만 사용해 브라우저 라우터가 필요한 이동·수집 컨트롤을 제외한다.
+  const { createElement } = require('react');
+  const page = await NoticeDetailPage({ params: Promise.resolve(key) });
+  const body = page.props.children.find(({ props } = {}) => props?.notice);
+  const markup = await renderMarkup(createElement(body.type, { ...body.props, actions: undefined, renderActions: undefined }));
+  assert.match(markup, /수요기관 담당자정보 목록/);
+  assert.match(markup, /지명 공급자/);
+  assert.match(markup, /합산금액\(A\)/);
+  assert.match(markup, /12,345/);
+  assert.match(markup, /입찰내역작성프로그램/);
+  assert.match(markup, /source=construction-specification/);
+  assert.doesNotMatch(markup, /중복 주공종|원본 화면 숨김/);
+  // 비공개 A 값과 미첨부 물량내역서의 예정 상태를 확인한다.
+  const hidden = getNoticeDisplay({ ...payload, dmAamtMap: { ...payload.dmAamtMap, bpfaaRlsYn: 'N' } },
+    { construction: {} }, () => undefined);
+  assert.ok(!hidden.some(({ fields }) => fields?.some(({ value }) => value === '12,345')));
+  assert.match(hidden.find(({ title }) => title === '공고일반').fields.find(({ label }) => label === '물량내역서').value, /공개 예정/);
+  // 다운로드 핸들러는 저장된 규격서 종류·그룹·순번과 현재 공개 정책을 확인한다.
+  const { downloadNoticeAttachment } = require('../src/features/download-g2b-attachment/server/private-notice-handler');
+  const download = (seq) => downloadNoticeAttachment(
+    new Request('http://localhost/attachment?source=construction-specification'), { params: Promise.resolve({ ...key, seq }) },
+  );
+  assert.equal((await download('1')).status, 302);
+  assert.equal((await download('2')).status, 404);
+  assert.equal((await download('99')).status, 404);
+  assert.equal(metadataCalls, 1);
+  downloadFlags = { ...downloadFlags, dwnldPrmsYn: 'N' };
+  assert.equal((await download('1')).status, 404);
+  downloadFlags = { ...downloadFlags, dwnldPrmsYn: 'Y', untyAtchFileNo: 'different-group' };
+  assert.equal((await download('1')).status, 404);
+  // 국가계약법 예외 적용 공고와 세부기준 제외 공고의 전용 조회 및 표시를 구분한다.
+  tradeCriteria = { lcrtTyCd: '계040001', scsbdMthdCd: '낙030001',
+    cbsarSeCd: '건060002', csrtCstrnTyCd: '건130002', mindVatAmt: 1000 };
+  const eligible = (await collectNotice(key, '', undefined, lookup)).notice;
+  assert.ok(getNoticeDisplay(eligible.payload, eligible.documents, () => undefined)
+    .find(({ title }) => title === '적격심사').fields.some(({ label }) => label === '주공종 업종평가비율(%)'));
+  tradeCriteria.scsbdMthdDtlsCrtrNo = '00805';
+  const excluded = (await collectNotice(key, '', undefined, lookup)).notice;
+  assert.ok(getNoticeDisplay(excluded.payload, excluded.documents, () => undefined)
+    .find(({ title }) => title === '적격심사').fields.some(({ label }) => label === '주공종 부가가치세(원)'));
+  assert.equal(tradeCriteriaCalls, 1);
+});

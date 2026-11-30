@@ -6,6 +6,12 @@ export const attachmentSources = {
     tblNm: "PBANC_BID_PBANC",
     colNm: "ITEM_PBANC_UNTY_ATCH_FILE_NO",
   },
+  // 공사 규격서의 단건 다운로드는 일반 공고와 다른 그룹 컬럼을 사용한다.
+  "construction-specification": {
+    bsnePath: "PNPE",
+    tblNm: "PBANC_BID_PBANC",
+    colNm: "PBANC_SPEC_UNTY_ATCH_FILE_NO",
+  },
   "etc-notice": {
     bsnePath: "PNPE",
     tblNm: "PBANC_UNTY_BID_PBANC",

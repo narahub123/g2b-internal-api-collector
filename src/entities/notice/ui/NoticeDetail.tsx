@@ -24,7 +24,7 @@ import {
 } from "../model/notice-display";
 import { getPrivateNoticeAttachmentFiles, getPrivateNoticeDisplay } from "../model/private-notice-display";
 import type { Notice } from "../model/types";
-import { etcNoticeDetail, isMockNotice, noticeAttachmentGroup, noticeDetail, privateNoticeResult } from "../model/notice-detail";
+import { etcNoticeDetail, isMockNotice, noticeAttachmentGroup, noticeDetail, originalNoticeHref, privateNoticeResult } from "../model/notice-detail";
 import type { NumberWithRevision } from "@/shared/lib/g2b/revision-route";
 
 /**
@@ -92,14 +92,6 @@ function NoticeTable({
   );
 }
 
-/** 공고번호와 차수로 나라장터의 공개 상세 링크를 만든다. */
-function originalNoticeHref({ number, revision }: NumberWithRevision) {
-  return `https://www.g2b.go.kr/link/PNPE027_01/single/?${new URLSearchParams({
-    bidPbancNo: number,
-    bidPbancOrd: revision,
-  })}`;
-}
-
 /**
  * 수집한 입찰공고의 상세 정보, 관련 자료 및 원본 페이지 이동 기능을 표시한다.
  * 관련 자료의 주소가 없으면 원래 값을 표시하고, 제목 동작은 호출 화면이 제공할 때만 표시한다.
@@ -151,6 +143,8 @@ export async function NoticeDetail({
     },
   ].filter(({ links }) => links.length > 0);
   const privateResult = privateNoticeResult(notice.payload);
+  // 관계 영역과 첨부 표시에서 공통으로 사용하는 기타 공고 여부를 먼저 확인한다.
+  const isEtc = Boolean(etcNoticeDetail(notice.payload));
   // 표의 원본 표시 조건에서 실제 개찰 링크에 사용되는 키만 조회한다.
   const openingPaths = new Map<string, string | undefined>();
   if (!privateResult) {
@@ -191,7 +185,6 @@ export async function NoticeDetail({
     proposalFiles.map((file) => [file.seq, file.href] as const),
   );
   const { number, revision } = notice;
-  const isEtc = Boolean(etcNoticeDetail(notice.payload));
   const attachmentSource = isEtc ? "etc-notice" : "notice";
   const mainAttachmentGroup = noticeAttachmentGroup(notice.payload);
   const attachmentPdfBySeq = new Map(attachmentFiles.map((file) => [

@@ -22,6 +22,7 @@ import { collectPriorSpec } from "./prior-specs";
 import { fetchEtcNotice } from "./etc-notice";
 import { collectionValidationError } from "@/shared/api/g2b/collection-diagnostic";
 import { findNoticeLookup } from "./notice-period";
+import { constructionBusinessCode, constructionSpecificationKinds } from "@/entities/notice/model/construction-specifications";
 import type { NoticeLookup } from "../model/input";
 
 // 공고 상세 화면의 submission 식별자 접두사.
@@ -218,24 +219,38 @@ export async function collectNotice(
     recordFailure?.(error);
     return undefined;
   });
-  const isEtc = Boolean(unified) || (metadata ? metadata.businessCode === etcNoticeBusinessCode :
+  // 같은 번호와 차수의 업무진행 행만 공사 업무구분과 낙찰방법을 보완하는 데 사용한다.
+  const matchingProgress = workProgress?.find((row) => row?.bidPbancNo === key.number &&
+    /^\d{1,3}$/.test(String(row.bidPbancOrd)) && String(row.bidPbancOrd).padStart(3, "0") === key.revision);
+  // 목록 또는 정확한 업무진행 행의 코드가 있으면 다른 차수의 값으로 덮어쓰지 않는다.
+  const knownCode = metadata?.businessCode || matchingProgress?.prcmBsneSeCd;
+  // BK 번호가 없는 기타 공고는 기존 업무진행 응답에서 유형을 보완한다.
+  const isEtc = Boolean(unified) || (knownCode ? knownCode === etcNoticeBusinessCode :
     workProgress?.some((row) => row?.prcmBsneSeCd === etcNoticeBusinessCode));
-  const businessCode = metadata?.businessCode ?? workProgress?.find(
+  // 이전 민간 응답의 유형 보완 규칙은 정확한 식별자가 없을 때 적용한다.
+  const businessCode = knownCode || workProgress?.find(
     (row) => privateNoticeBusinessCodes.has(row?.prcmBsneSeCd),
   )?.prcmBsneSeCd;
+  // 통합·기타 공고 분류가 우선이며 민간 공고는 별도 세션으로 상세를 수집한다.
   const privateSource = !isEtc && privateNoticeBusinessCodes.has(businessCode)
     ? await fetchPrivateNotice({ ...key, revision: metadata?.rawRevision ?? key.revision })
     : undefined;
+  // 전용 경로를 사용하는 기존 공고 유형이 확정되면 공사 상세 분기를 적용하지 않는다.
+  const construction = !isEtc && !privateSource && knownCode === constructionBusinessCode;
+  // 공사 상세의 개발 화면과 일반 상세는 같은 제출 ID를 사용한다.
   const raw = unified ? await fetchEtcNotice(requestKey, unified.businessCode) :
     isEtc ? await fetchEtcNotice(key) : privateSource ? privateSource.raw : await postG2b(
-    "/pn/pnp/pnpe/ItemBidPbac/selectItemAnncMngV.do",
+    construction ? "/pn/pnp/pnpe/facilBidPbac/selectFacilAnncMngV.do" :
+      "/pn/pnp/pnpe/ItemBidPbac/selectItemAnncMngV.do",
     submissionPrefix + "selectItemAnncMngV",
     {
       dmItemMap: {
         bidPbancNo: key.number,
         bidPbancOrd: key.revision,
-        scsbdMthdCd: methodCode,
+        scsbdMthdCd: construction ? methodCode || matchingProgress?.scsbdMthdCd || "" : methodCode,
         currentPage: 1,
+        // 공사 화면은 요청 본문에도 업무구분을 명시한다.
+        ...(construction ? { prcmBsneSeCd: constructionBusinessCode } : {}),
       },
     },
   );
@@ -259,6 +274,7 @@ export async function collectNotice(
     String(revision).padStart(3, "0") !== key.revision ||
     (unified && String(revision) !== unified.rawRevision) ||
     (isEtc && detail?.prcmBsneSeCd !== (unified?.businessCode ?? etcNoticeBusinessCode)) ||
+    (construction && detail?.prcmBsneSeCd !== constructionBusinessCode) ||
     typeof detail?.bidPbancNm !== "string" ||
     !detail.bidPbancNm.trim()
   ) {
@@ -272,6 +288,12 @@ export async function collectNotice(
   const priorSpecNumber = isEtc ? undefined : getNoticePriorSpecNumber(payload);
   const group = privateSource ? attachmentGroup(detail.untyAtchFileNo) :
     isEtc ? noticeAttachmentGroup(payload) : detail.itemPbancUntyAtchFileNo?.trim();
+  // 규격서 첨부는 일반 공고 첨부와 별도 그룹으로 조회한다.
+  const specificationGroup = construction ? attachmentGroup(detail.pbancSpecUntyAtchFileNo) : undefined;
+  // 나라장터는 국가계약법 적격심사 대상 중 전문 유지보수공사에만 별도의 적용 기준을 조회한다.
+  const checkMainTradeRate = construction && detail.lcrtTyCd === "계040001" &&
+    detail.scsbdMthdCd === "낙030001" && detail.cbsarSeCd === "건060002" &&
+    detail.csrtCstrnTyCd === "건130002" && detail.scsbdMthdDtlsCrtrNo !== "00805";
   const linkedRows = isEtc ? workProgress?.map((row) => {
     // 기타 업무진행 행은 BK 번호 없이 상세의 BM 번호만 반환할 수 있다.
     if (row && !row.bidPbancNo && typeof detail.untyBidPbancNo === "string" &&
@@ -301,8 +323,23 @@ export async function collectNotice(
     privateSource ? fetchPrivateNoticeCodeNames(privateSource.request) : undefined,
     !isEtc && !privateSource && noticeBaseAmountRows(payload).length
       ? collectNoticeBaseAmount(key, recordFailure) : undefined,
+    // 원본 공사 화면이 조회하는 문서 종류만 요청하고 규격서 목록을 원본 키로 보존한다.
+    specificationGroup ? collectDocumentList(
+      "/pn/pnp/pnpg/bidInfoChg/selectPbancSpecUntyAtchFileList.do",
+      submissionPrefix + "sbmSrch",
+      { dlSpecUntyAtchFileDwnldM: { untyAtchFileNo: specificationGroup, atchFileKndCds: constructionSpecificationKinds } },
+      undefined,
+      "dlSpecUntyAtchFileL",
+    ) : undefined,
+    // 별도 심사 기준 조회는 공고 식별자와 나라장터 항목 코드를 사용한다.
+    checkMainTradeRate ? postG2b(
+      "/pn/pnp/pnpe/commBidPbac/getPbancAplcnPotm.do",
+      submissionPrefix + "sbmPbancAplcnPotm",
+      { dmParam: { bidPbancNo: key.number, bidPbancOrd: key.revision, ctrtCd: "PNPE221", pritmVal: "0001" } },
+    ) : undefined,
   ]);
-  const [attachments, proposal, contractLinks, openingResults, posts, orderPlan, priorSpec, privatePosts, privateCodeNames, baseAmount] = outcomes;
+  // 부가 조회별 결과를 분리해 기존 저장 항목과 규격서 목록에 반영한다.
+  const [attachments, proposal, contractLinks, openingResults, posts, orderPlan, priorSpec, privatePosts, privateCodeNames, baseAmount, specifications, mainTradeRate] = outcomes;
   const collectedOrderPlan = orderPlan.status === "fulfilled" ? orderPlan.value : undefined;
   if (recordFailure) {
     if (collectedOrderPlan?.attachmentFailure) recordFailure(collectedOrderPlan.attachmentFailure.reason);
@@ -329,7 +366,16 @@ export async function collectNotice(
       attachments.status === "fulfilled" ? attachments.value : undefined,
     proposal: proposal.status === "fulfilled" ? proposal.value : undefined,
     unavailable: [],
+    // 이전에 일반 상세로 수집한 공사 공고의 화면을 구별할 수 있도록 수집 출처를 저장한다.
+    construction: construction ? {
+      specifications: specifications.status === "fulfilled" ? specifications.value : undefined,
+      // 적용 기준 응답만 별도 보관해 상세 원본을 변경하지 않는다.
+      mainTradeRateApplies: checkMainTradeRate && mainTradeRate.status === "fulfilled"
+        ? [true, "Y", "true", 1, "1"].includes(mainTradeRate.value?.result) : undefined,
+    } : undefined,
   };
+  // 규격서 조회 실패도 다른 문서 실패와 같이 본문과 별도로 기록한다.
+  if (specifications.status === "rejected") documents.unavailable?.push("construction-specifications");
   if (attachments.status === "rejected")
     documents.unavailable?.push("attachments");
   if (proposal.status === "rejected") {

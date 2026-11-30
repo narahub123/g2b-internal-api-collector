@@ -1,9 +1,22 @@
 import { attachmentGroup } from "@/shared/model/g2b/g2b-attachments";
 import { decodeHTMLStrict } from "entities";
-import type { Notice } from "./types";
+import type { Notice, NoticeKey } from "./types";
 
 // 통합검색에서 기타 입찰공고를 식별하는 조달업무구분 코드.
 export const etcNoticeBusinessCode = "09";
+
+/**
+ * 나라장터 공개 입찰공고 상세로 연결할 주소를 구성한다.
+ * @param key 수집 자료 또는 연관 공고의 번호와 차수.
+ * @returns 공고 식별자를 포함한 나라장터 원본 상세 주소.
+ */
+export function originalNoticeHref({ number, revision }: NoticeKey) {
+  // 번호와 차수를 독립된 쿼리 값으로 인코딩해 원본 화면에 전달한다.
+  return `https://www.g2b.go.kr/link/PNPE027_01/single/?${new URLSearchParams({
+    bidPbancNo: number,
+    bidPbancOrd: revision,
+  })}`;
+}
 
 /**
  * 저장된 상세 응답에서 기타 공고의 데이터 맵을 읽는다.

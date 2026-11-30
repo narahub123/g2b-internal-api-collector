@@ -1,7 +1,7 @@
 import { getG2bRepository } from "@/server/g2b/repository";
 import { mergeNoticeBaseAmount } from "@/entities/notice/model/base-amount";
 import { mergeNoticePosts, noticePostRecord } from "@/entities/notice/model/notice-posts";
-import { etcNoticeDetail, noticeAttachmentGroup, privateNoticeResult } from "@/entities/notice/model/notice-detail";
+import { etcNoticeDetail, noticeAttachmentGroup, noticeDetail, privateNoticeResult } from "@/entities/notice/model/notice-detail";
 import { getRelatedNoticeKeys } from "@/entities/notice/model/notice-display";
 import type { Notice } from "@/entities/notice/model/types";
 import { getNoticeOrderPlanNumber, orderPlanNoticeReferences } from "@/entities/order-plan/model/order-plan";
@@ -36,6 +36,17 @@ function saveCollectedNotice(input: NoticeQueueInput, jobId: number, onPartialFa
         repository.findUsableNotice(input));
       if (documents) {
         for (const kind of documents.unavailable ?? []) {
+          // 같은 규격서 그룹의 원본 목록만 부분 실패 시 유지한다.
+          if (kind === "construction-specifications") {
+            // 공고 정정 등으로 첨부 그룹이 변경되면 이전 문서를 새 공고에 연결하지 않는다.
+            const group = attachmentGroup(noticeDetail(notice.payload).pbancSpecUntyAtchFileNo);
+            if (documents.construction && previous && group &&
+                group === attachmentGroup(noticeDetail(previous.payload).pbancSpecUntyAtchFileNo)) {
+              documents.construction.specifications = previous.documents?.construction?.specifications;
+            }
+            // 공사 규격서는 문서 목록 속성 아래에 따로 저장한다.
+            continue;
+          }
           if ((isEtc || isPrivate) && kind === "attachments") {
             const group = noticeAttachmentGroup(notice.payload);
             if (!previous || !group || group !== noticeAttachmentGroup(previous.payload)) continue;

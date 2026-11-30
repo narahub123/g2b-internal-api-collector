@@ -30,9 +30,16 @@ export type Notice = NoticeSummary & {
   contractRequests?: ContractRequestKey[];
   contracts?: ContractKey[];
   documents?: {
+    // 공사 전용 상세 수집 여부와 규격서 목록 원본을 저장한다. 목록이 없어도 전용 상세임을 구분한다.
+    construction?: {
+      // 세부심사요령·조사내역서·물량내역서 조회의 원본 목록이다.
+      specifications?: Record<string, unknown>;
+      // 국가계약법 전문 유지보수공사에서 원본 기준에 따른 주공종 평가비율 적용 여부다.
+      mainTradeRateApplies?: boolean;
+    };
     attachments?: Record<string, unknown>;
     proposal?: Record<string, unknown>;
-    unavailable?: ('attachments' | 'proposal')[];
+    unavailable?: ('attachments' | 'proposal' | 'construction-specifications')[];
     proposalAccessDenied?: boolean;
   };
 };

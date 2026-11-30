@@ -16,6 +16,7 @@ const origin = "https://www.g2b.go.kr";
  * @param scope 첨부를 소유한 상세 자료 유형.
  * @param expectedPath 큐에 등록할 때 확인한 경로. 이후 경로가 바뀐 파일은 처리하지 않는다.
  * @param signal 첨부 작업 실행권이 상실되면 메타데이터 요청도 중단한다.
+ * @param expectedKind 공사 규격서에서 저장된 행과 일치해야 하는 문서 종류.
  * @returns 다운로드 주소. 공개 파일이 아니거나 응답에서 파일을 확인할 수 없으면 null.
  * @throws 메타데이터 응답이 점검 화면이거나 요청 또는 응답 검증에 실패한 경우.
  */
@@ -23,9 +24,10 @@ export async function resolvePublicAttachmentDownload(
   group: string | undefined,
   attachments: Record<string, unknown> | undefined,
   seq: string,
-  scope: "order-plan" | "prior-spec" | "notice-post" | "private-notice" | "base-amount-adjustment",
+  scope: "order-plan" | "prior-spec" | "notice-post" | "private-notice" | "base-amount-adjustment" | "construction-specification",
   expectedPath?: string,
   signal?: AbortSignal,
+  expectedKind?: string,
 ): Promise<URL | null> {
   const savedFile = publicAttachmentFiles(group, attachments, scope).find(
     (file) => file.seq === seq && file.downloadable,
@@ -74,6 +76,9 @@ export async function resolvePublicAttachmentDownload(
   if (
     file.scrnIndtYn === "N" ||
     file.dwnldPrmsYn === "N" ||
+    // 공사 규격서의 공개 메타데이터는 다운로드 허용 값을 비워 둘 수 있다.
+    // 종류 일치와 공개 표시 Y는 필수이며 위에서 명시적인 다운로드 금지를 차단한다.
+    (scope === "construction-specification" && (file.atchFileKndCd !== expectedKind || file.scrnIndtYn !== "Y")) ||
     ((scope === "notice-post" || scope === "base-amount-adjustment") && (file.scrnIndtYn !== "Y" || file.dwnldPrmsYn !== "Y")) ||
     file.orgnlAtchFileNm !== savedFile.filename ||
     typeof path !== "string" ||
