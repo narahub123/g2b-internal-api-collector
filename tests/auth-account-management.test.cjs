@@ -155,3 +155,40 @@ test("마이페이지 추가 액션은 등록을 마쳐도 기존 서비스 세�
   assert.equal(issued, 0);
   assert.equal((await repository.listLinkedAccounts(user.id)).length, 2);
 });
+
+/** 원인이 포함된 인증 오류를 기록하되 접근 자격과 원본 응답은 제외한다. */
+test("인증 오류 로그에는 단계와 스택 및 코드만 정제해서 남긴다", (t) => {
+  // 실제 연결 대신 가짜 URL과 자격 증명을 예외에 넣어 정제 과정을 검증한다.
+  const { logAuthFailure } = require("../src/server/auth/diagnostic");
+  const previous = process.env.DATABASE_URL;
+  process.env.DATABASE_URL = "postgresql://role:fake%40db-password@db.example.test/app";
+  const log = t.mock.method(console, "error", () => {});
+  try {
+    // 상위 네트워크 오류와 하위 PostgreSQL 코드, OAuth 관련 자격 증명을 한 번에 구성한다.
+    const cause = Object.assign(new Error("password authentication failed for user; fake@db-password"), {
+      code: "28P01", detail: "private-response-body",
+    });
+    const error = new Error(
+      "connection failed " + process.env.DATABASE_URL +
+      " access_token=opaque-access refresh_token=opaque-refresh code=opaque-code encoded=transient%2Fvalue",
+      { cause },
+    );
+    logAuthFailure("[OAuth 인증 완료]", "OAuth 회원 조회·가입 DB 처리", error, ["transient/value"]);
+
+    // 검색할 진단 정보와 실제 호출 위치가 JSON 로그에 들어 있는지 확인한다.
+    const [label, line] = log.mock.calls[0].arguments;
+    const diagnostic = JSON.parse(line);
+    assert.equal(label, "[OAuth 인증 완료]");
+    assert.equal(diagnostic.step, "OAuth 회원 조회·가입 DB 처리");
+    assert.match(diagnostic.message, /connection failed/);
+    assert.equal(diagnostic.cause.code, "28P01");
+    assert.match(diagnostic.cause.message, /password authentication failed/);
+    assert.match(diagnostic.stack, /at .*auth-account-management\.test\.cjs:\d+:\d+/);
+    // 메시지와 스택을 포함한 직렬화 결과 전체에서 비밀이 제거되었는지 확인한다.
+    assert.doesNotMatch(line, /postgresql:\/\/|fake(?:%40|@)db-password|opaque-(?:access|refresh|code)|transient%2Fvalue|private-response-body/);
+  } finally {
+    // 다른 인증 테스트에서 기존 환경 설정을 그대로 사용하게 한다.
+    if (previous === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = previous;
+  }
+});

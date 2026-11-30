@@ -10,6 +10,7 @@ import { evaluateConsentRenewal } from "@/server/auth/consent-renewal";
 import { listLinkChoices, readLinkChoice } from "@/server/auth/link-choice";
 import { oauthAdapters } from "@/server/auth/oauth-providers";
 import { OAUTH_FLOW_MAX_AGE, oauthLinkLocation, toOAuthDraft, type OAuthFlow } from "@/server/auth/oauth-state";
+import { logAuthFailure } from "@/server/auth/diagnostic";
 import { openAuthRepository } from "@/server/auth/repository";
 import { addLinkedAccount } from "@/server/auth/linked-accounts";
 import { isOAuthProvider } from "@/shared/config/oauth-providers";
@@ -335,15 +336,18 @@ export async function finishOAuth(form: FormData): Promise<void> {
   // 공급자 검증 뒤 저장소에서 결정할 업무 결과를 보관한다.
   let result: Awaited<ReturnType<typeof resolveEnrollment>>;
   let identity: OAuthIdentity;
+  // 코드 교환과 가입·로그인 저장소 오류의 발생 위치를 구분한다.
+  let step = "OAuth 코드 교환 및 공급자 검증";
   // 코드 교환 또는 저장 실패를 사용자에게 노출할 안전한 메시지로 변환한다.
   try {
     // 폼 입력 대신 쿠키에 묶인 공급자가 코드를 교환한다.
     identity = await exchangeOAuth(flow);
     // 공급자 고유 키로 기존 회원을 확인하거나 가입 트랜잭션을 완료한다.
+    step = "OAuth 회원 조회·가입 DB 처리";
     result = await resolveEnrollment(getG2bDatabase(), flow.purpose, identity, flow.consent);
   } catch (error) {
-    // 비밀이나 원본 응답 없이 실패 유형만 기록한다.
-    console.error("[OAuth 인증 완료]", error instanceof Error ? error.name : "UnknownError");
+    // 일회성 인증 값을 제거한 오류 원인과 호출 위치만 기록한다.
+    logAuthFailure("[OAuth 인증 완료]", step, error, [flow.code, flow.state, flow.nonce, flow.verifier]);
     // 현재 인증 목적의 화면으로 복귀해서 새 인증을 시작할 수 있게 한다.
     redirectWithNotice(path, "failed", flow.state);
   }

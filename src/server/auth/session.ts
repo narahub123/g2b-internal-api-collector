@@ -1,4 +1,5 @@
 import NextAuth, { type NextAuthConfig } from "next-auth";
+import { logAuthFailure } from "./diagnostic";
 import Credentials from "next-auth/providers/credentials";
 import { headers } from "next/headers";
 import { AUTH_SUCCESS_PATH, SESSION_MAX_AGE } from "@/shared/config/auth";
@@ -51,12 +52,15 @@ export function createAuthVerification(
   let verification: Promise<AuthVerification> | undefined;
 
   async function verify(): Promise<AuthVerification> {
+    // 쿠키 판독과 사용자 저장소 조회 중 실패한 단계를 기록한다.
+    let step = "세션 쿠키 판독";
     try {
       const user = await readSession(requestHeaders);
       // OAuth 연결을 식별할 수 없는 구형 쿠키는 재로그인을 요구한다.
       const oauthAccount = user?.oauthAccount;
       if (!user || !oauthAccount) return { status: "unauthenticated" };
       // 같은 공급자 계정이 다시 연결됐어도 세대가 다르면 이전 세션은 거절한다.
+      step = "세션 사용자 DB 조회";
       const state = await findUserState(user.id, oauthAccount);
       // 쿠키의 인증 계정은 보존하고 표시 프로필에는 DB의 최신 값을 사용한다.
       return state ? {
@@ -65,7 +69,8 @@ export function createAuthVerification(
         state,
       } : { status: "unauthenticated" };
     } catch (error) {
-      console.error("[인증 상태 검증]", error instanceof Error ? error.name : "UnknownError");
+      // 원본 예외에서 민감한 데이터를 정제한 뒤 같은 실패 결과를 반환한다.
+      logAuthFailure("[인증 상태 검증]", step, error);
       return { status: "error" };
     }
   }
