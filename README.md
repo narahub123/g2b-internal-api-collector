@@ -28,9 +28,9 @@
 
 ## 실행
 
-Node.js 24 이상과 npm으로 실행합니다. 로컬 PostgreSQL 17에 빈 DB를 만들고 `.env.local`에 앱과 워커의 `DATABASE_URL`을 설정합니다. 셸에 직접 연결용 `DATABASE_URL_UNPOOLED`를 지정해 `npm run db:migrate`를 실행합니다. 로컬 실행에는 쿼리 매개변수가 없는 루프백 주소를 사용합니다. 첨부 미리보기 발급·검증 서버에는 같은 `ATTACHMENT_PREVIEW_SIGNING_SECRET`을 설정합니다. Next.js 서버에서 `selectItemAnncMngV.do`를 HTTP POST로 호출해 물품 공고 상세를 수집합니다.
+Node.js 24 이상과 npm으로 실행합니다. 로컬 PostgreSQL 17에 빈 DB를 만들고 `.env.local`에 앱과 워커의 `DATABASE_URL`을 설정합니다. `.env.local` 또는 셸에 직접 연결용 `DATABASE_URL_UNPOOLED`를 지정해 `npm run db:migrate`를 실행합니다. 로컬 실행에는 쿼리 매개변수가 없는 루프백 주소를 사용합니다. 첨부 미리보기 발급·검증 서버에는 같은 `ATTACHMENT_PREVIEW_SIGNING_SECRET`을 설정합니다. Next.js 서버에서 `selectItemAnncMngV.do`를 HTTP POST로 호출해 물품 공고 상세를 수집합니다.
 
-Neon에 스키마를 적용할 때는 대상 브랜치에서 발급한 **직접 연결** URL을 실행 셸의 `DATABASE_URL_UNPOOLED`에 지정합니다. 아래 환경 변수는 마이그레이션을 실행하는 셸이나 작업 환경에 설정합니다. 호스트와 DB 이름은 Neon 콘솔에서 대상 브랜치를 확인한 뒤 지정합니다. 풀링 URL은 앱과 워커의 `DATABASE_URL`에 사용합니다.
+Neon에 스키마를 적용할 때는 대상 브랜치에서 발급한 **직접 연결** URL을 `.env.local`의 `DATABASE_URL_UNPOOLED`에 지정합니다. npm 명령은 이 파일이 있으면 읽고, 이미 실행 환경에 설정된 값이 있으면 그 값을 우선합니다. 다음 예시는 셸에서 대상 확인값을 지정하는 방법입니다. 호스트와 DB 이름은 Neon 콘솔에서 대상 브랜치를 확인한 뒤 지정합니다. 풀링 URL은 앱과 워커의 `DATABASE_URL`에 사용합니다.
 
 ```powershell
 $env:G2B_MIGRATION_ALLOW_NEON = 'true'

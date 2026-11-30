@@ -10,8 +10,7 @@
     "worker:attachments": "node scripts/attachment-worker.cjs",
     "attachments:ocr:prepare": "node scripts/attachment-ocr-models.cjs",
     "typecheck": "tsc --noEmit",
-    "db:migrate": "node scripts/g2b-postgres-migrate.cjs",
-    "db:migrate:postgres": "node scripts/g2b-postgres-migrate.cjs",
+    "db:migrate": "node --env-file-if-exists=.env.local scripts/g2b-postgres-migrate.cjs",
     "profile:cleanup": "node scripts/profile-images-cleanup.cjs"
   },
   "keywords": [],
