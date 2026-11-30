@@ -1,3 +1,5 @@
+import { DatabaseError } from "pg";
+import { describeCollectionError } from "@/shared/api/g2b/collection-diagnostic";
 import { getRelatedNoticeKeys } from "@/entities/notice/model/notice-display";
 import type { Notice } from "@/entities/notice/model/types";
 import { getNoticeOrderPlanNumber, orderPlanNoticeReferences, orderPlanPriorSpecNumbers, type OrderPlan } from "@/entities/order-plan/model/order-plan";
@@ -77,6 +79,43 @@ export function priorSpecRelations(spec: PriorSpec): WorkKey[] {
 }
 
 /**
+ * 관계 처리 오류를 업무 키와 안전한 원인 요약으로 변환한다.
+ * @param key 실패한 원본 또는 조회 기준 업무 키.
+ * @param error 관계 처리에서 받은 예외.
+ * @returns SQL과 바인딩 값 및 연결 정보를 제외한 로그 필드.
+ */
+export function workRelationFailure(key: WorkKey, error: unknown) {
+  // 기존 수집 진단의 예외 추출과 문자열 정제를 사용하고 연결 URI를 먼저 제거한다.
+  const { name, message, code } = describeCollectionError(error, (value) =>
+    value.replace(/\bpostgres(?:ql)?:\/\/[^\s]+/gi, "[연결 정보 생략]"));
+  // PostgreSQL 기본 메시지에 원본 값이 섞일 수 있으므로 SQLSTATE와 안전한 제약 이름으로 원인을 남긴다.
+  const sqlState = error instanceof DatabaseError && typeof code === "string" && /^[0-9A-Z]{5}$/.test(code) ? code : undefined;
+  const constraint = error instanceof DatabaseError && typeof error.constraint === "string" &&
+    /^[A-Za-z0-9_]{1,63}$/.test(error.constraint) ? error.constraint : undefined;
+  // 자주 발생하는 DB 오류는 원본 값 없는 메시지로 기록한다.
+  const postgresMessages: Readonly<Record<string, string>> = {
+    "23502": "필수 데이터베이스 열에 값이 없습니다.",
+    "23503": "데이터베이스 외래 키 제약을 위반했습니다.",
+    "23505": "데이터베이스 고유 제약을 위반했습니다.",
+    "23514": "행이 데이터베이스 검사 제약을 위반했습니다.",
+    "42P01": "관계 조회에 필요한 데이터베이스 테이블이 없습니다.",
+    "42501": "데이터베이스 작업 권한이 없습니다.",
+    "40P01": "데이터베이스 교착 상태가 감지되었습니다.",
+  };
+  // 필요한 업무 키와 추적 정보만 선택하고 예외 객체와 스택은 출력하지 않는다.
+  return {
+    section: key.section,
+    number: key.number,
+    revision: key.revision ?? null,
+    openingRevision: key.openingRevision ?? null,
+    name,
+    sqlState,
+    constraint,
+    message: sqlState ? postgresMessages[sqlState] ?? "PostgreSQL 관계 작업이 실패했습니다." : message,
+  };
+}
+
+/**
  * PostgreSQL에서 확인된 관계를 저장하고 업무 키별로 조회한다.
  * @param db 업무 원본과 같은 PostgreSQL 연결.
  * @returns 원본 저장을 감싸는 쓰기 명령과 업무별 조회 명령.
@@ -113,9 +152,22 @@ export function openWorkRelations(db: G2bDatabase) {
   `);
   // 두 방향의 인덱스를 사용해 직접 관계와 공고 한 건을 경유한 허용 경로만 가져온다.
   const select = db.prepare(`
-    WITH source AS (
-      SELECT id, section FROM g2b_work_ids WHERE section = ? AND number = ? AND revision = ?
-        AND opening_revision = coalesce(?::text, opening_revision)
+    WITH requested AS (
+      SELECT ?::text AS section, ?::text AS number, ?::text AS revision, ?::text AS opening_revision
+    ), resolved AS (
+      SELECT k.section, coalesce(a.plan_number, k.number) AS number, k.revision, k.opening_revision
+      FROM requested k
+      LEFT JOIN g2b_order_plan_aliases a ON k.section = 'order-plans' AND a.lookup_number = k.number
+    ), source_keys AS (
+      -- 실제 번호의 공통 ID가 없어도 역방향 별칭 인덱스로 원래 참조 키를 찾는다.
+      SELECT * FROM resolved
+      UNION ALL
+      SELECT k.section, a.lookup_number, k.revision, k.opening_revision
+      FROM resolved k JOIN g2b_order_plan_aliases a ON k.section = 'order-plans' AND a.plan_number = k.number
+    ), source AS (
+      SELECT w.id, w.section
+      FROM source_keys k JOIN g2b_work_ids w USING (section, number, revision)
+      WHERE w.opening_revision = coalesce(k.opening_revision, w.opening_revision)
     ), direct AS (
       SELECT r.upper_id AS id FROM source JOIN g2b_work_relations r ON r.lower_id = source.id
       UNION ALL
@@ -133,12 +185,21 @@ export function openWorkRelations(db: G2bDatabase) {
       JOIN g2b_work_ids target ON target.id = adjacent.id
       WHERE (source.section IN ('opening-results', 'contract-requests') AND target.section = 'contracts')
          OR (source.section = 'contracts' AND target.section = 'contract-requests')
+    ), resolved_targets AS (
+      -- 대상도 현재 실제 번호로 해석하되 저장된 ID와 확인 근거는 그대로 둔다.
+      SELECT w.section, coalesce(a.plan_number, w.number) AS number, w.revision, w.opening_revision,
+        c.priority, c.via_number, c.via_revision
+      FROM candidates c JOIN g2b_work_ids w ON w.id = c.id
+      LEFT JOIN g2b_order_plan_aliases a ON w.section = 'order-plans' AND a.lookup_number = w.number
     ), selected AS (
-      SELECT DISTINCT ON (id) * FROM candidates ORDER BY id, priority, via_number, via_revision
+      -- 별칭과 실제 번호가 같은 대상이면 직접 관계가 먼저 선택된다.
+      SELECT DISTINCT ON (section, number, revision, opening_revision) *
+      FROM resolved_targets
+      ORDER BY section, number, revision, opening_revision, priority, via_number, via_revision
     )
     SELECT w.section, w.number, w.revision, w.opening_revision AS "openingRevision",
-      CASE WHEN s.priority = 0 THEN 'direct' ELSE 'indirect' END AS kind,
-      s.via_number AS "viaNumber", s.via_revision AS "viaRevision",
+      CASE WHEN w.priority = 0 THEN 'direct' ELSE 'indirect' END AS kind,
+      w.via_number AS "viaNumber", w.via_revision AS "viaRevision",
       CASE w.section
         WHEN 'order-plans' THEN EXISTS (SELECT 1 FROM order_plans WHERE number = w.number)
         WHEN 'prior-specs' THEN EXISTS (SELECT 1 FROM prior_specs WHERE number = w.number)
@@ -149,7 +210,7 @@ export function openWorkRelations(db: G2bDatabase) {
         WHEN 'opening-results' THEN EXISTS (SELECT 1 FROM opening_results WHERE number = w.number AND revision = w.revision
           AND opening_revision = w.opening_revision)
       END AS available
-    FROM selected s JOIN g2b_work_ids w ON w.id = s.id
+    FROM selected w
     ORDER BY w.section, w.number, w.revision, w.opening_revision
   `);
 
@@ -186,7 +247,7 @@ export function openWorkRelations(db: G2bDatabase) {
           // PostgreSQL의 실패 상태를 해제하고 해당 관계 배치만 제거한다.
           await db.execute("ROLLBACK TO SAVEPOINT g2b_work_relation_save");
           // 원본 수집 결과에 영향을 주지 않고 오류 종류를 서버에 남긴다.
-          console.error("[나라장터 관계 저장]", source.section, error instanceof Error ? error.name : "UnknownError");
+          console.error("[나라장터 관계 저장]", workRelationFailure(source, error));
         }
         // 다음 원본 쓰기도 같은 트랜잭션에서 실행할 수 있게 저장점을 해제한다.
         await db.execute("RELEASE SAVEPOINT g2b_work_relation_save");

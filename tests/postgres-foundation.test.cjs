@@ -672,7 +672,7 @@ test("PostgreSQL 업무 원본과 사업자 수집 저장소를 실행한다", {
 });
 
 /** 실제 PostgreSQL에서 관계 정책과 원본 저장의 독립적인 성공을 확인한다. */
-test("업무 관계는 양방향으로 조회하고 부분 수집과 관계 오류에서 원본을 보존한다", { skip: !localUrl }, async () => {
+test("업무 관계는 양방향으로 조회하고 부분 수집과 관계 오류에서 원본을 보존한다", { skip: !localUrl }, async (t) => {
   // 폐기 가능한 루프백 DB의 공통 저장소를 사용한다.
   const url = new URL(localUrl);
   assert.ok(["postgres:", "postgresql:"].includes(url.protocol) && ["127.0.0.1", "[::1]"].includes(url.hostname) && !url.search);
@@ -731,7 +731,15 @@ test("업무 관계는 양방향으로 조회하고 부분 수집과 관계 오�
     await pool.query("ALTER TABLE g2b_work_relations ADD CONSTRAINT g2b_test_relation_failure CHECK (false) NOT VALID");
     const failed = { ...notice, collectedAt: "2026-01-04T00:00:00Z", title: "관계 오류 뒤 저장",
       contracts: [{ number: "WORK-NEW", revision: "00" }] };
+    // 로그에서 실패한 원본 키와 실제 제약 오류를 추적할 수 있어야 한다.
+    const log = t.mock.method(console, "error", () => {});
     await store.save(failed, ["009"]);
+    assert.deepEqual(log.mock.calls[0].arguments[1], {
+      section: "notices", number: notice.number, revision: notice.revision, openingRevision: null,
+      name: "error", sqlState: "23514", constraint: "g2b_test_relation_failure",
+      message: "행이 데이터베이스 검사 제약을 위반했습니다.",
+    });
+    log.mock.restore();
     const saved = await observer.query("SELECT data FROM notices WHERE number = $1 AND revision = $2", [notice.number, notice.revision]);
     assert.deepEqual(JSON.parse(saved.rows[0].data), failed);
     assert.equal((await relations.list(noticeKey)).length, 6);
@@ -755,6 +763,61 @@ test("업무 관계는 양방향으로 조회하고 부분 수집과 관계 오�
     await pool.query("DELETE FROM prior_specs WHERE number = $1", [spec.number]);
     await pool.query("DELETE FROM g2b_work_ids WHERE number LIKE 'WORK-%'");
     await observer.end();
+    await pool.end();
+  }
+});
+
+/** 별칭 확정 시 원본 관계를 유지한 채 실제 번호로 양방향 조회하는지 검증한다. */
+test("발주계획 별칭은 현재 매핑을 기준으로 기존 관계를 합친다", { skip: !localUrl }, async () => {
+  // 전용 PostgreSQL을 사용하며 픽스처는 트랜잭션에서 정리한다.
+  const url = new URL(localUrl);
+  assert.ok(["127.0.0.1", "[::1]"].includes(url.hostname));
+  const { Pool } = require("pg");
+  const { PostgresDatabase } = require("../src/server/g2b/repository/postgres-database");
+  const { G2bDatabase } = require("../src/server/g2b/repository/database");
+  const { openG2bRepository } = require("../src/server/g2b/repository/collection-repository");
+  const { openWorkRelations } = require("../src/server/g2b/repository/work-relations");
+  const pool = new Pool({ connectionString: localUrl });
+  const db = new G2bDatabase(new PostgresDatabase(pool));
+  const store = openG2bRepository(db);
+  const graph = openWorkRelations(db);
+  const lookup = "ALIAS-LOOKUP", actual = "ALIAS-PLAN", alternate = "ALIAS-ALTERNATE";
+  const collectedAt = "2026-01-02T00:00:00Z";
+  const first = { number: "ALIAS-A", revision: "000", title: "첫 공고", collectedAt,
+    payload: { dmItemMap: { bidPbancNo: "ALIAS-A", bidPbancOrd: "000", oderPlanNo: lookup } } };
+  const rollback = new Error("별칭 테스트 데이터 정리");
+  try {
+    await assert.rejects(db.transaction(async () => {
+      // 실제 번호가 아직 없는 동안에는 조회 번호로 관계를 저장한다.
+      await store.save(first);
+      await store.saveOrderPlan({ number: actual, collectedAt, payload: { dlOderPlanM: {} } });
+      // 기존 별칭 저장 인터페이스로 공통 ID 없이 매핑만 확정된 경우를 만든다.
+      await db.prepare("INSERT INTO g2b_order_plan_alias_apply VALUES (?, ?)").run(lookup, actual);
+      const work = { section: "order-plans", number: actual };
+      assert.deepEqual((await graph.list(work)).map(({ number }) => number), [first.number]);
+      assert.deepEqual((await graph.list({ section: "notices", ...first })).map(({ number, available }) => [number, available]), [[actual, true]]);
+
+      // 공고 수집이 실제 번호를 확인하면 두 물리 ID를 경유한 같은 대상을 한 번만 반환한다.
+      await store.save({ ...first, number: "ALIAS-B", orderPlanNumber: actual,
+        payload: { dmItemMap: { ...first.payload.dmItemMap, bidPbancNo: "ALIAS-B" } } });
+      await store.save({ ...first, orderPlanNumber: actual });
+      const before = await db.execute("SELECT * FROM g2b_work_relations ORDER BY lower_id, upper_id");
+      for (const number of [lookup, actual]) {
+        assert.deepEqual((await graph.list({ ...work, number })).map((row) => row.number), ["ALIAS-A", "ALIAS-B"]);
+      }
+      assert.deepEqual((await graph.list({ section: "notices", ...first })).map(({ number }) => number), [actual]);
+
+      // 별칭을 바꾸거나 해제하면 현재 매핑만 반영하고 저장 근거를 보존한다.
+      await db.prepare("INSERT INTO g2b_order_plan_alias_apply VALUES (?, ?)").run(lookup, alternate);
+      assert.deepEqual((await graph.list({ ...work, number: alternate })).map(({ number }) => number), ["ALIAS-A"]);
+      assert.deepEqual((await graph.list({ section: "notices", ...first })).map(({ number, available }) => [number, available]),
+        [[alternate, false], [actual, true]]);
+      await db.prepare("INSERT INTO g2b_order_plan_alias_apply VALUES (?, NULL)").run(lookup);
+      assert.deepEqual((await graph.list({ ...work, number: lookup })).map(({ number }) => number), ["ALIAS-A"]);
+      assert.deepEqual(await db.execute("SELECT * FROM g2b_work_relations ORDER BY lower_id, upper_id"), before);
+      throw rollback;
+    }), (error) => error === rollback);
+  } finally {
     await pool.end();
   }
 });

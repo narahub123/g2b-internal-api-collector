@@ -2191,3 +2191,79 @@ test('기초금액과 전용 공지를 공고 수집 시 저장하고 재수집 
   assert.equal((await repository.find(input)).baseAmount, undefined);
   assert.equal(baseCalls, 2);
 });
+
+/** 관계 SQL만 실패하면 여섯 관리자 상세의 기존 마크업이 유지되는지 검증한다. */
+test('관계 조회 오류는 관리자 상세 여섯 곳의 원본과 기존 링크를 가리지 않는다', async (t) => {
+  // 원본 공고, 발주계획, 사전규격, 계약요청, 계약 및 개찰결과를 준비한다.
+  const plan = { number: 'FALLBACK-PLAN', collectedAt, payload: { dlOderPlanM: { bizNm: '확인용 발주계획' } } };
+  const spec = { number: 'FALLBACK-SPEC', collectedAt, payload: { dlBfSpecM: { bfSpecNm: '확인용 사전규격', oderPlanNo: plan.number } } };
+  const key = { number: 'FALLBACK-NOTICE', revision: '000' };
+  const related = { number: 'FALLBACK-RELATED', revision: '000' };
+  const contract = { number: 'FALLBACK-CONTRACT', revision: '00', collectedAt, detail: { ctrtNm: '확인용 계약' }, companies: [], services: [], items: [] };
+  const request = { number: 'FALLBACK-REQUEST', revision: '000', collectedAt, detail: { bizNm: '확인용 계약요청' }, items: [] };
+  await repository.saveOrderPlan(plan);
+  await repository.savePriorSpec(spec);
+  await repository.saveContract(contract);
+  await repository.saveContractRequest(request);
+  await repository.save({ ...key, collectedAt, title: '확인용 입찰공고', payload: { dmItemMap: {
+    bidPbancNo: key.number, bidPbancOrd: key.revision, bidPbancNm: '확인용 입찰공고',
+    oderPlanNo: plan.number, relaPbancNo: related.number + '-000',
+  } } });
+  await repository.save({ ...related, collectedAt, title: '확인용 관련 공고', payload: { dmItemMap: {
+    bidPbancNo: related.number, bidPbancOrd: related.revision, bidPbancNm: '확인용 관련 공고',
+  } } });
+  await repository.saveOpeningResult({ ...key, openingRevision: '001', collectedAt, results: [] });
+
+  // 기존 표시를 기준으로 비교하며 오류는 PostgreSQL 관계 조회문에만 주입한다.
+  const cases = [
+    ['order-plans', 'OrderPlanDetailPage', { number: plan.number }],
+    ['prior-specs', 'PriorSpecDetailPage', { number: spec.number }],
+    ['notices', 'NoticeDetailPage', key],
+    ['contract-requests', 'ContractRequestDetailPage', request],
+    ['contracts', 'ContractDetailPage', contract],
+    ['opening-results', 'OpeningResultDetailPage', key],
+  ];
+  const { DatabaseError } = require('pg');
+  const failure = Object.assign(new DatabaseError('relation missing', 0, 'error'), { code: '42P01' });
+  const prepare = db.prepare.bind(db);
+  const log = t.mock.method(console, 'error', () => {});
+  const { createElement } = require('react');
+  /**
+   * 페이지 본문을 브라우저 라우터가 필요한 이동·수집 컨트롤과 분리해 렌더링한다.
+   * @param element 관리자 페이지가 반환한 요소.
+   * @returns 원본과 관련 링크를 포함한 상세 본문 HTML.
+   */
+  function renderBody(element) {
+    // 업무별 원본 속성으로 실제 상세 본문 컴포넌트를 찾는다.
+    const body = element.props.children.find(({ props } = {}) =>
+      props && ['plan', 'spec', 'notice', 'contract', 'contractRequest', 'results'].some((key) => key in props));
+    return renderMarkup(createElement(body.type, { ...body.props, actions: undefined, renderActions: undefined }));
+  }
+  for (const [section, component, params] of cases) {
+    // 정상 렌더링으로 원본과 기존 링크가 들어 있는 비교 기준을 확보한다.
+    const page = require('../src/_pages/admin/g2b/' + section + '/ui/' + component)[component];
+    const expected = await renderBody(await page({ params: Promise.resolve(params) }));
+    assert.ok(expected.includes(params.number));
+    // 발주계획의 기존 원본 공고 조회와 공고의 관련 상세 확인이 실제 링크를 제공하는지 검증한다.
+    if (section === 'order-plans') assert.ok(expected.includes('/admin/g2b/notices/FALLBACK-NOTICE/000'));
+    if (section === 'notices') assert.ok(expected.includes('/admin/g2b/notices/FALLBACK-RELATED/000'));
+    // 방언과 관계 SQL 결과만 흉내 내고 페이지의 다른 SQL은 그대로 실행한다.
+    const dialect = t.mock.getter(db, 'dialect', () => 'postgres');
+    const query = t.mock.method(db, 'prepare', (sql) => sql.includes('g2b_work_relations')
+      ? { all: async () => { throw failure; } }
+      : prepare(sql));
+    try {
+      const actual = await renderBody(await page({ params: Promise.resolve(params) }));
+      assert.equal(actual, expected, section);
+      const [label, diagnostic] = log.mock.calls.at(-1).arguments;
+      assert.equal(label, '[나라장터 관계 조회]');
+      assert.equal(diagnostic.section, section);
+      assert.equal(diagnostic.number, params.number);
+      assert.equal(diagnostic.sqlState, '42P01');
+    } finally {
+      // 후속 상세의 기준 렌더링은 다시 원래 SQLite 경로를 사용한다.
+      query.mock.restore();
+      dialect.mock.restore();
+    }
+  }
+});

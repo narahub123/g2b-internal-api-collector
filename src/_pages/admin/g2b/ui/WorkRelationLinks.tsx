@@ -1,20 +1,28 @@
 import Link from "next/link";
 import { collectionDetailPaths } from "@/_pages/admin/config/routes";
 import { getG2bDatabase } from "@/server/g2b/repository";
-import { openWorkRelations, type WorkKey, type WorkRelation } from "@/server/g2b/repository/work-relations";
+import { openWorkRelations, workRelationFailure, type WorkKey, type WorkRelation } from "@/server/g2b/repository/work-relations";
 import { G2B_SECTIONS } from "@/shared/config/g2b-sections";
 
 /**
  * 현재 관리자 상세에서 쓸 관계를 기존 업무 연결에서 일괄 조회한다.
  * @param work 상세 원본의 업무 키.
- * @returns 저장된 관계 목록.
- * @throws 관계 조회 SQL이 실패한 경우.
+ * @returns 저장된 관계 목록. 조회에 실패하면 빈 목록을 반환한다.
+ * @throws 공용 DB 연결을 구성할 수 없는 경우.
  */
 export async function loadWorkRelations(work: WorkKey) {
   // 앱과 워커가 사용하는 PostgreSQL 풀에서 관계를 조회한다.
   const db = getG2bDatabase();
   // 레거시 SQLite 화면 테스트는 기존 원본 링크만 표시한다.
-  return db.dialect === "postgres" ? await openWorkRelations(db).list(work) : [];
+  if (db.dialect !== "postgres") return [];
+  try {
+    // 관계 링크에 필요한 데이터만 읽고 원본 상세 조회는 기존 페이지에 맡긴다.
+    return await openWorkRelations(db).list(work);
+  } catch (error) {
+    // 관계 조회 오류가 기존 원본의 상세 렌더링으로 전파되지 않도록 한다.
+    console.error("[나라장터 관계 조회]", workRelationFailure(work, error));
+    return [];
+  }
 }
 
 /**
