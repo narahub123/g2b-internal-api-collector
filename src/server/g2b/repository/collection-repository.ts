@@ -10,6 +10,7 @@ import { etcNoticeDetail } from '@/entities/notice/model/notice-detail';
 import type { G2bCollectionCounts, G2bRepository } from './types';
 import { openNoticeQueue } from './notice-queue';
 import { openCollectionAttempts } from './collection-attempts';
+import { noticeRelations, openWorkRelations, orderPlanRelations, priorSpecRelations, type WorkKey } from "./work-relations";
 import { openCollectionDeletion } from './collection-deletion';
 
 // 저장 키와 업무별 상세 응답의 번호·차수가 일치해야 재사용할 수 있다.
@@ -137,6 +138,25 @@ export function openG2bRepository(db: G2bDatabase): G2bRepository {
     ORDER BY number, revision
   `);
 
+  // SQLite 회귀 경로에는 PostgreSQL 관계 모듈을 연결하지 않는다.
+  const relations = postgres ? openWorkRelations(db) : undefined;
+  /**
+   * 공통 저장 명령에 PostgreSQL 관계 처리를 연결한다.
+   * @param key 저장한 원본의 업무 키.
+   * @param write 원본의 조건부 저장 명령.
+   * @param targets 원본을 저장한 뒤에 계산할 관계 대상.
+   * @throws 원본 저장 또는 트랜잭션 복구에 실패한 경우.
+   */
+  async function saveWithRelations(key: WorkKey, write: () => Promise<{ rowsAffected: number }>, targets: () => WorkKey[]) {
+    // 관계 저장을 지원하는 연결에서는 원본과 관계를 저장점으로 묶는다.
+    if (relations) {
+      await relations.save(key, write, targets);
+      return;
+    }
+    // 기존 SQLite 테스트는 원본 명령만 실행한다.
+    await write();
+  }
+
   const collectionAttempts = openCollectionAttempts(db);
   const noticeQueue = openNoticeQueue(db);
   return {
@@ -164,8 +184,17 @@ export function openG2bRepository(db: G2bDatabase): G2bRepository {
       const row = await find.get(number, revision);
       return row ? parseUsableNotice(String(row.data), { number, revision }) : null;
     },
-    async save(notice) {
-      await save.run(notice.number, notice.revision, notice.collectedAt, JSON.stringify(notice), noticeQueryData(notice, Boolean(usableNotice(notice, notice))));
+    /**
+     * 업무 원본과 해당 응답에서 확인한 직접 관계를 기록한다.
+     * @param notice 저장할 업무 원본.
+     * @param openingRevisions 개찰 수집에서 확인한 대상 차수.
+     * @throws 원본 저장이나 트랜잭션 처리에 실패한 경우.
+     */
+    async save(notice, openingRevisions = []) {
+      // 기존 저장 조건을 통과한 경우에만 확인된 관계를 추가한다.
+      await saveWithRelations({ section: "notices", number: notice.number, revision: notice.revision },
+        () => save.run(notice.number, notice.revision, notice.collectedAt, JSON.stringify(notice), noticeQueryData(notice, Boolean(usableNotice(notice, notice)))),
+        () => noticeRelations(notice, openingRevisions));
     },
     async findOpeningResult({ number, revision, openingRevision }) {
       const row = await findOpeningResult.get(number, revision, openingRevision);
@@ -174,8 +203,16 @@ export function openG2bRepository(db: G2bDatabase): G2bRepository {
     async listOpeningResults({ number, revision }) {
       return (await listOpeningResults.all(number, revision)).map((row) => JSON.parse(String(row.data)) as OpeningResult);
     },
+    /**
+     * 업무 원본과 해당 응답에서 확인한 직접 관계를 기록한다.
+     * @param result 저장할 업무 원본.
+     * @throws 원본 저장이나 트랜잭션 처리에 실패한 경우.
+     */
     async saveOpeningResult(result) {
-      await saveOpeningResult.run(result.number, result.revision, result.openingRevision, result.collectedAt, JSON.stringify(result), openingQueryData(result));
+      // 기존 저장 조건을 통과한 경우에만 확인된 관계를 추가한다.
+      await saveWithRelations({ section: "opening-results", number: result.number, revision: result.revision, openingRevision: result.openingRevision },
+        () => saveOpeningResult.run(result.number, result.revision, result.openingRevision, result.collectedAt, JSON.stringify(result), openingQueryData(result)),
+        () => [{ section: "notices", number: result.number, revision: result.revision }]);
     },
     async findContract({ number, revision }) {
       const row = await findContract.get(number, revision);
@@ -195,8 +232,16 @@ export function openG2bRepository(db: G2bDatabase): G2bRepository {
       const row = await findOrderPlan.get(number);
       return row ? JSON.parse(String(row.data)) as OrderPlan : null;
     },
+    /**
+     * 업무 원본과 해당 응답에서 확인한 직접 관계를 기록한다.
+     * @param plan 저장할 업무 원본.
+     * @throws 원본 저장이나 트랜잭션 처리에 실패한 경우.
+     */
     async saveOrderPlan(plan) {
-      await saveOrderPlan.run(plan.number, plan.collectedAt, JSON.stringify(plan), collectionQueryData("order-plans", plan));
+      // 기존 저장 조건을 통과한 경우에만 확인된 관계를 추가한다.
+      await saveWithRelations({ section: "order-plans", number: plan.number },
+        () => saveOrderPlan.run(plan.number, plan.collectedAt, JSON.stringify(plan), collectionQueryData("order-plans", plan)),
+        () => orderPlanRelations(plan));
     },
     async saveOrderPlanAttachments(number, collectedAt, attachments) {
       // PostgreSQL에서는 원본 JSON을 조회용 표현으로 변환하지 않고 원래 값을 그대로 유지한다.
@@ -219,15 +264,31 @@ export function openG2bRepository(db: G2bDatabase): G2bRepository {
     async findNoticesForOrderPlan(number) {
       return await findNoticesForOrderPlan.all(number) as NoticeKey[];
     },
+    /**
+     * 업무 원본과 해당 응답에서 확인한 직접 관계를 기록한다.
+     * @param plan 저장할 업무 원본.
+     * @throws 원본 저장이나 트랜잭션 처리에 실패한 경우.
+     */
     async replaceOrderPlan(plan) {
-      await replaceOrderPlan.run(plan.number, plan.collectedAt, JSON.stringify(plan), collectionQueryData("order-plans", plan));
+      // 기존 저장 조건을 통과한 경우에만 확인된 관계를 추가한다.
+      await saveWithRelations({ section: "order-plans", number: plan.number },
+        () => replaceOrderPlan.run(plan.number, plan.collectedAt, JSON.stringify(plan), collectionQueryData("order-plans", plan)),
+        () => orderPlanRelations(plan));
     },
     async findPriorSpec(number) {
       const row = await findPriorSpec.get(number);
       return row ? JSON.parse(String(row.data)) as PriorSpec : null;
     },
+    /**
+     * 업무 원본과 해당 응답에서 확인한 직접 관계를 기록한다.
+     * @param spec 저장할 업무 원본.
+     * @throws 원본 저장이나 트랜잭션 처리에 실패한 경우.
+     */
     async savePriorSpec(spec) {
-      await savePriorSpec.run(spec.number, spec.collectedAt, JSON.stringify(spec), collectionQueryData("prior-specs", spec));
+      // 기존 저장 조건을 통과한 경우에만 확인된 관계를 추가한다.
+      await saveWithRelations({ section: "prior-specs", number: spec.number },
+        () => savePriorSpec.run(spec.number, spec.collectedAt, JSON.stringify(spec), collectionQueryData("prior-specs", spec)),
+        () => priorSpecRelations(spec));
     },
   };
 }

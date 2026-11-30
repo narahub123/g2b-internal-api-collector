@@ -83,7 +83,8 @@ function saveCollectedNotice(input: NoticeQueueInput, jobId: number, onPartialFa
         notice.baseAmount = mergeNoticeBaseAmount(notice.baseAmount, previous.baseAmount);
       }
     }
-    await repository.save(notice).catch((error: unknown) => {
+    // 상세 실패가 있더라도 공고 응답에서 확인한 개찰차수를 원본 저장에 전달한다.
+    await repository.save(notice, openingReport.targetRevisions).catch((error: unknown) => {
       throw collectionError(error, { step: "저장소 공고 저장" });
     });
     if (input.opening && !openingReport.targetRevisions.length) {

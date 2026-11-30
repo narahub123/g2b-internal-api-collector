@@ -1,3 +1,4 @@
+import { loadWorkRelations, WorkRelationLinks } from "@/_pages/admin/g2b/ui/WorkRelationLinks";
 import { DetailNavigation } from "@/shared/ui/g2b/DetailNavigation";
 import { ADMIN_G2B_PATH } from "@/_pages/admin/config/routes";
 import { CollectionDetailActions } from "@/_pages/admin/g2b/ui/CollectionDetailActions";
@@ -30,6 +31,9 @@ export async function ContractDetailPage({
     notFound();
   const contract = await getG2bRepository().findContract(key);
 
+  // 상세가 있는 업무의 관계만 기존 본문 옆에 제공한다.
+  const relations = contract ? await loadWorkRelations({ section: "contracts", ...key }) : [];
+
   return (
     <div className="grid min-w-0 grid-cols-1 gap-6">
       {/* 관리자 상세에서도 공통 이동 버튼으로 해당 관리자 업무 목록에 연결한다. */}
@@ -53,6 +57,8 @@ export async function ContractDetailPage({
           <RecollectButton endpoint={contractApiPath(key)} initial />
         </div>
       )}
+      {/* 기존 상세에 없는 연관 업무의 이동 링크를 표시한다. */}
+      <WorkRelationLinks relations={relations} />
     </div>
   );
 }

@@ -1,3 +1,5 @@
+import { loadWorkRelations, WorkRelationLinks } from "@/_pages/admin/g2b/ui/WorkRelationLinks";
+import { getPriorSpecOrderPlanNumber } from "@/entities/prior-spec/model/prior-spec";
 import { DetailNavigation } from "@/shared/ui/g2b/DetailNavigation";
 import { loadAttachmentPreviewLookup } from "@/_pages/admin/g2b/ui/attachment-preview-data";
 import { AttachmentJobsSection } from "@/_pages/admin/g2b/ui/AttachmentJobsSection";
@@ -24,6 +26,10 @@ export async function PriorSpecDetailPage({
   const repository = getG2bRepository();
   const spec = await repository.findPriorSpec(number);
   const previewLookup = spec && await loadAttachmentPreviewLookup({ section: "prior-specs", number, revision: "" });
+
+  // 발주계획 원본 필드에서 이미 표시하는 링크를 보존하고 추가 관계를 조회한다.
+  const planNumber = spec && getPriorSpecOrderPlanNumber(spec);
+  const relations = spec ? await loadWorkRelations({ section: "prior-specs", number }) : [];
 
   return (
     <div className="grid min-w-0 grid-cols-1 gap-6">
@@ -52,6 +58,8 @@ export async function PriorSpecDetailPage({
           />
         </div>
       )}
+      {/* 원본의 발주계획 필드와 겹치지 않는 링크를 표시한다. */}
+      <WorkRelationLinks relations={relations} existingPaths={planNumber ? [orderPlanPath(planNumber)] : []} />
       {spec && <AttachmentJobsSection owner={{ section: "prior-specs", number, revision: "" }} />}
     </div>
   );

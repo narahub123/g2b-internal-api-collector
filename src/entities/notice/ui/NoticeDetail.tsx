@@ -115,6 +115,7 @@ export async function NoticeDetail({
   orderPlanNumber,
   links,
   renderActions,
+  supplementalRelations,
 }: {
   notice: Notice;
   previewLookup?: AttachmentPreviewLookup;
@@ -127,6 +128,8 @@ export async function NoticeDetail({
     orderPlanPath: (number: string) => string | undefined | Promise<string | undefined>;
     priorSpecPath: (number: string) => string | undefined | Promise<string | undefined>;
   };
+  // 기존 공고 연관정보에서 제공하지 않은 관리자 관계 링크다.
+  supplementalRelations?: ReactNode;
   renderActions?: (input: { number: string; revision: string; methodCode: string }) => ReactNode;
 }) {
   const contractLinks = [
@@ -169,6 +172,9 @@ export async function NoticeDetail({
     (key) => openingPaths.get(JSON.stringify([key.number, key.revision])),
     contractLinks.length > 0,
   );
+  // 원본 연관정보가 없는 공고에서만 추가 영역을 기본으로 펼친다.
+  const showSupplementalSection = Boolean(supplementalRelations) && !sections.some(({ title }) =>
+    title === relatedNoticeSectionTitle || (isEtc && title === "공고일반"));
   const attachmentFiles = privateResult ? getPrivateNoticeAttachmentFiles(notice) : getNoticeAttachmentFiles(
     notice.payload,
     notice.documents,
@@ -231,6 +237,7 @@ export async function NoticeDetail({
         defaultValue={[
           ...(posts?.entries.length ? ["공지사항"] : []),
           ...sections.map(({ title }) => title),
+          ...(showSupplementalSection ? [relatedNoticeSectionTitle] : []),
         ]}
         className="min-w-0 border-t"
       >
@@ -241,6 +248,10 @@ export async function NoticeDetail({
             number={number}
             revision={revision}
           />
+        )}
+        {/* 원본에 연관정보 영역이 없으면 제목과 함께 추가 관계를 표시한다. */}
+        {showSupplementalSection && (
+          <DetailAccordionSection title={relatedNoticeSectionTitle}>{supplementalRelations}</DetailAccordionSection>
         )}
         {sections.map(async (section) => {
           const { title } = section;
@@ -345,6 +356,8 @@ export async function NoticeDetail({
                     </div>
                   ))}
               </dl>
+              {/* 기존 관계 필드 뒤에 중복 없는 추가 링크를 표시한다. */}
+              {(title === relatedNoticeSectionTitle || (isEtc && title === "공고일반")) && supplementalRelations}
               {"nestedTable" in section && section.nestedTable && (
                 <div className="mt-4 grid gap-2">
                   {"note" in section.nestedTable && typeof section.nestedTable.note === "string" ? (

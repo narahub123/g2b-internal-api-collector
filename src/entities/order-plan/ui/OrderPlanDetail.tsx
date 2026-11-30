@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
-import { g2bNumber } from "@/shared/model/g2b/g2b-number";
 import { Accordion } from "@/shared/ui/accordion";
 import { DetailAccordionSection } from "@/shared/ui/g2b/DetailAccordionSection";
 import { DetailTitle } from "@/shared/ui/g2b/DetailTitle";
@@ -11,6 +10,7 @@ import {
   orderPlanAttachmentGroup,
   orderPlanFiles,
   orderPlanNoticeReferences,
+  orderPlanPriorSpecNumbers,
   type OrderPlan,
 } from "../model/order-plan";
 import type { AttachmentPreviewLookup } from "@/shared/model/g2b/attachment-extraction";
@@ -31,6 +31,7 @@ export function OrderPlanDetail({
   noticePath,
   priorSpecPath,
   actions,
+  supplementalRelations,
 }: {
   plan: OrderPlan;
   previewLookup?: AttachmentPreviewLookup;
@@ -38,17 +39,16 @@ export function OrderPlanDetail({
   noticePath: (key: { number: string; revision: string }) => string | undefined;
   priorSpecPath: (number: string) => string | undefined | Promise<string | undefined>;
   actions?: ReactNode;
+  // 기존 원본 목록에 없는 관리자 관계 링크를 받는다.
+  supplementalRelations?: ReactNode;
 }) {
   const detail = plan.payload.dlOderPlanM;
   const title = [detail.bizNm, detail.itemNm].find(
     (value): value is string =>
       typeof value === "string" && Boolean(value.trim()),
   );
-  const specifications = Array.isArray(detail.bfSpecRegList)
-    ? detail.bfSpecRegList
-        .map((row) => g2bNumber(row?.bfSpecRegNo))
-        .filter((number): number is string => number !== undefined)
-    : [];
+  // 원본 관계의 번호와 표시 순서를 공통 추출 규칙에 맞춘다.
+  const specifications = orderPlanPriorSpecNumbers(plan);
   const files = orderPlanFiles(plan);
   const attachmentsPending = Boolean(
     orderPlanAttachmentGroup(plan) && !plan.attachments,
@@ -136,6 +136,8 @@ export function OrderPlanDetail({
               </dd>
             </div>
           </dl>
+          {/* 원본 필드 뒤에 추가 관계 링크를 표시한다. */}
+          {supplementalRelations}
         </DetailAccordionSection>
         {showAttachments && (
           <DetailAccordionSection title="파일첨부" heading="h3">

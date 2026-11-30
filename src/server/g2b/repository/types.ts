@@ -34,7 +34,13 @@ export interface G2bRepository {
    * @throws SQLite 조회에 실패한 경우.
    */
   findUsableNotice(key: NoticeKey): Promise<Notice | null>;
-  save(notice: Notice): Promise<void>;
+  /**
+   * 승인된 공고 원본과 수집 중 확인한 직접 관계를 기록한다.
+   * @param notice 검증한 공고 상세와 수집 결과.
+   * @param openingRevisions 개별 상세 저장 여부와 무관하게 확인한 개찰차수.
+   * @throws 공고 원본 쓰기 또는 트랜잭션 처리에 실패한 경우.
+   */
+  save(notice: Notice, openingRevisions?: readonly string[]): Promise<void>;
   /**
    * 발주계획을 번호로 조회한다.
    * @param number 조회할 발주계획번호.

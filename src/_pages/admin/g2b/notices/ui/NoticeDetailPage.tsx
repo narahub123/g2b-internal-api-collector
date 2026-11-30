@@ -1,3 +1,6 @@
+import { loadWorkRelations, WorkRelationLinks } from "@/_pages/admin/g2b/ui/WorkRelationLinks";
+import { getRelatedNoticeKeys } from "@/entities/notice/model/notice-display";
+import { getNoticePriorSpecNumber } from "@/entities/prior-spec/model/prior-spec";
 import { DetailNavigation } from "@/shared/ui/g2b/DetailNavigation";
 import { loadAttachmentPreviewLookup } from "@/_pages/admin/g2b/ui/attachment-preview-data";
 import { AttachmentJobsSection } from "@/_pages/admin/g2b/ui/AttachmentJobsSection";
@@ -60,6 +63,23 @@ export async function NoticeDetailPage({ params }: { params: Promise<NoticeKey> 
   const number = notice.orderPlanNumber ?? getNoticeOrderPlanNumber(notice.payload);
   const orderPlanNumber =
     number && (await repository.findOrderPlan(number)) ? number : undefined;
+  // 공고 상세에 이미 표시하는 번호와 차수는 기존 필드와 링크 위치를 유지한다.
+  const relations = await loadWorkRelations({ section: "notices", ...key });
+  const spec = getNoticePriorSpecNumber(notice.payload);
+  const existingPaths = [
+    ...getRelatedNoticeKeys(notice.payload).map(noticePath),
+    ...(notice.contracts ?? []).map(contractPath),
+    ...(notice.contractRequests ?? []).map(contractRequestPath),
+    ...(orderPlanNumber ? [orderPlanPath(orderPlanNumber)] : []),
+    ...(spec ? [priorSpecPath(spec)] : []),
+    openingResultPath(key),
+  ];
+  // 이미 묶음 조회한 관련 공고는 원본을 다시 읽지 않고 링크 여부를 정한다.
+  const relatedNotices = new Map(relations.filter(({ section }) => section === "notices")
+    .map((relation) => [noticePath({ number: relation.number, revision: relation.revision ?? "" }), relation.available]));
+  // 추가 항목이 없으면 공고 상세에 새 관계 영역을 만들지 않는다.
+  const supplementalRelations = WorkRelationLinks({ inline: true, relations, existingPaths });
+
   return (
     <div className="grid min-w-0 grid-cols-1 gap-6">
       {/* 수집된 상세도 같은 관리자 업무 목록으로 연결한다. */}
@@ -74,10 +94,17 @@ export async function NoticeDetailPage({ params }: { params: Promise<NoticeKey> 
         previewLookup={previewLookup}
         notice={notice}
         orderPlanNumber={orderPlanNumber}
+        supplementalRelations={supplementalRelations}
         links={{
           contractPath,
           contractRequestPath,
-          noticePath: async (key) => (await repository.findUsableNotice(key)) ? noticePath(key) : undefined,
+          /** 기존 원본 링크의 대상이 수집되었으면 관리자 상세로 이동한다. */
+          noticePath: async (reference) => {
+            // 관계 저장 실패로 조회 결과에 없을 때 기존 저장소 확인을 사용한다.
+            const href = noticePath(reference);
+            const available = relatedNotices.get(href) ?? Boolean(await repository.findUsableNotice(reference));
+            return available ? href : undefined;
+          },
           openingResultPath,
           orderPlanPath,
           priorSpecPath,

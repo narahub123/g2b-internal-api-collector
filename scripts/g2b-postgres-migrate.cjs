@@ -20,6 +20,8 @@ const migrations = [
   { version: 4, files: ["004-cross-stage-links.sql"] },
   { version: 5, files: ["005-notice-visit-order.sql"] },
   { version: 6, files: ["006-search-json-nul.sql"] },
+  // 업무 원본과 별도로 공통 식별자 및 직접 관계를 설치한다.
+  { version: 7, files: ["007-work-relations.sql"] },
 ];
 
 /**

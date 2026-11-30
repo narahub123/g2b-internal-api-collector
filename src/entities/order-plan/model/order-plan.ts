@@ -84,3 +84,16 @@ export function orderPlanNoticeReferences(plan: OrderPlan, linkedNotices: Notice
   }
   return references;
 }
+
+/**
+ * 발주계획의 원본 사전규격번호를 표시 순서대로 확인한다.
+ * @param plan 사전규격 목록을 포함할 수 있는 발주계획.
+ * @returns 유효한 사전규격 등록번호 목록.
+ */
+export function orderPlanPriorSpecNumbers(plan: OrderPlan) {
+  // 원본 배열이 제공된 경우에만 각 행의 등록번호를 검증한다.
+  const specifications = plan.payload.dlOderPlanM.bfSpecRegList;
+  return Array.isArray(specifications)
+    ? specifications.map((row) => g2bNumber(row?.bfSpecRegNo)).filter((number): number is string => number !== undefined)
+    : [];
+}

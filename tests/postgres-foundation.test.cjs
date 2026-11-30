@@ -96,7 +96,7 @@ test("002 마이그레이션 실패는 해당 버전 전체를 롤백하고 재�
     assert.ifError(retried.error);
     assert.equal(retried.status, 0, retried.stderr);
     const after = await readSchema();
-    assert.deepEqual(after.versions, [1, 2, 3, 4, 5, 6].map((version) => ({ version })));
+    assert.deepEqual(after.versions, [1, 2, 3, 4, 5, 6, 7].map((version) => ({ version })));
     // 앞서 롤백한 객체와 후속 버전의 대표 트리거가 다시 설치되었는지 확인한다.
     assert.ok(after.functions.some(({ signature }) => signature === "g2b_projection_array(jsonb)"));
     for (const name of ["g2b_notice_list_refresh_key", "g2b_notice_list_number_grams_insert", "g2b_prior_spec_unavailable_notice"]) {
@@ -126,7 +126,7 @@ test("로컬 PostgreSQL 초기 설치와 큐 집계가 일관된다", { skip: !l
   const db = new PostgresDatabase(pool);
   try {
     const { rows: versions } = await db.execute("SELECT version FROM g2b_schema_migrations ORDER BY version");
-    assert.deepEqual(versions, [1, 2, 3, 4, 5, 6].map((version) => ({ version })));
+    assert.deepEqual(versions, [1, 2, 3, 4, 5, 6, 7].map((version) => ({ version })));
     /** 목록의 기준 조회와 후속 페이지가 하나의 읽기 스냅샷을 유지하는지 확인한다. */
     await db.transaction(async () => {
       // 읽기 트랜잭션의 첫 조회 이후 독립 연결에서 같은 집계 행을 갱신한다.
@@ -668,5 +668,93 @@ test("PostgreSQL 업무 원본과 사업자 수집 저장소를 실행한다", {
     await closeG2bDatabase();
     if (previousUrl === undefined) delete process.env.DATABASE_URL;
     else process.env.DATABASE_URL = previousUrl;
+  }
+});
+
+/** 실제 PostgreSQL에서 관계 정책과 원본 저장의 독립적인 성공을 확인한다. */
+test("업무 관계는 양방향으로 조회하고 부분 수집과 관계 오류에서 원본을 보존한다", { skip: !localUrl }, async () => {
+  // 폐기 가능한 루프백 DB의 공통 저장소를 사용한다.
+  const url = new URL(localUrl);
+  assert.ok(["postgres:", "postgresql:"].includes(url.protocol) && ["127.0.0.1", "[::1]"].includes(url.hostname) && !url.search);
+  const { Pool } = require("pg");
+  const { PostgresDatabase } = require("../src/server/g2b/repository/postgres-database");
+  const { G2bDatabase } = require("../src/server/g2b/repository/database");
+  const { openG2bRepository } = require("../src/server/g2b/repository/collection-repository");
+  const { openWorkRelations } = require("../src/server/g2b/repository/work-relations");
+  const pool = new Pool({ connectionString: localUrl });
+  const db = new G2bDatabase(new PostgresDatabase(pool));
+  const store = openG2bRepository(db);
+  const relations = openWorkRelations(db);
+  // 원본 커밋이 다른 연결에도 보이는지 확인할 별도 풀을 확보한다.
+  const observer = new Pool({ connectionString: localUrl, max: 1 });
+  // 관계를 양쪽에서 확인할 원본과 상세 수집 없이 확인할 대상 키를 준비한다.
+  const collectedAt = "2026-01-02T00:00:00Z";
+  const plan = { number: "WORK-PLAN", collectedAt, payload: { dlOderPlanM: { bfSpecRegList: [{ bfSpecRegNo: "WORK-SPEC" }] } } };
+  const spec = { number: "WORK-SPEC", collectedAt, payload: { dlBfSpecM: { oderPlanNo: plan.number } } };
+  const notice = { number: "WORK-NOTICE", revision: "000", collectedAt, title: "관계 검증",
+    payload: { dmItemMap: { bidPbancNo: "WORK-NOTICE", bidPbancOrd: "000", bfSpecRegNo: spec.number,
+      oderPlanNo: plan.number, relaPbancNo: "WORK-NOTICE-002" } },
+    contracts: [{ number: "WORK-CONTRACT", revision: "00" }],
+    contractRequests: [{ number: "WORK-REQUEST", revision: "000" }] };
+  const planKey = { section: "order-plans", number: plan.number };
+  const specKey = { section: "prior-specs", number: spec.number };
+  const noticeKey = { section: "notices", number: notice.number, revision: notice.revision };
+
+  try {
+    // 원본 저장 진입점에서 같은 관계를 양쪽에서 동시 확인해도 한 행을 공유한다.
+    await Promise.all([store.saveOrderPlan(plan), store.savePriorSpec(spec)]);
+    assert.deepEqual((await relations.list(planKey)).map(({ section, number }) => [section, number]), [["prior-specs", spec.number]]);
+    assert.deepEqual((await relations.list(specKey)).map(({ number }) => number), [plan.number]);
+
+    // 공고에서 여섯 종류의 대상을 확인하고 수집되지 않은 개찰차수를 간접 조회 기준으로 사용한다.
+    await store.save(notice, ["001"]);
+    assert.deepEqual((await relations.list(noticeKey)).map(({ section }) => section), [
+      "contract-requests", "contracts", "notices", "opening-results", "order-plans", "prior-specs",
+    ]);
+    const openingKey = { ...noticeKey, section: "opening-results", openingRevision: "001" };
+    const openingLinks = await relations.list(openingKey);
+    assert.deepEqual(openingLinks.map(({ section, kind, available }) => [section, kind, available]), [
+      ["contracts", "indirect", false], ["notices", "direct", true],
+    ]);
+    assert.deepEqual(await relations.list({ ...openingKey, revision: "002" }), []);
+    // 계약요청과 계약은 동일 공고를 경유할 때만 서로를 제공한다.
+    assert.deepEqual((await relations.list({ section: "contracts", ...notice.contracts[0] }))
+      .map(({ section, kind }) => [section, kind]), [["contract-requests", "indirect"], ["notices", "direct"]]);
+
+    // 최신 응답의 참조 누락과 오래된 응답의 새 참조는 기존 관계를 바꾸지 않는다.
+    await store.save({ ...notice, collectedAt: "2026-01-03T00:00:00Z", contractRequests: [], contracts: [],
+      payload: { dmItemMap: { bidPbancNo: notice.number, bidPbancOrd: notice.revision } } });
+    await store.save({ ...notice, contracts: [{ number: "WORK-OLD", revision: "00" }] });
+    assert.equal((await relations.list(noticeKey)).length, 6);
+
+    // 공통 식별자 쓰기 뒤 관계 테이블에 도달했을 때 SQL 오류가 발생하도록 한다.
+    await pool.query("ALTER TABLE g2b_work_relations ADD CONSTRAINT g2b_test_relation_failure CHECK (false) NOT VALID");
+    const failed = { ...notice, collectedAt: "2026-01-04T00:00:00Z", title: "관계 오류 뒤 저장",
+      contracts: [{ number: "WORK-NEW", revision: "00" }] };
+    await store.save(failed, ["009"]);
+    const saved = await observer.query("SELECT data FROM notices WHERE number = $1 AND revision = $2", [notice.number, notice.revision]);
+    assert.deepEqual(JSON.parse(saved.rows[0].data), failed);
+    assert.equal((await relations.list(noticeKey)).length, 6);
+    const discarded = await pool.query("SELECT 1 FROM g2b_work_ids WHERE number = $1 AND opening_revision = '009'", [notice.number]);
+    assert.equal(discarded.rowCount, 0);
+    await pool.query("ALTER TABLE g2b_work_relations DROP CONSTRAINT g2b_test_relation_failure");
+
+    // 원본을 지울 때 다른 원본이 확인한 근거는 유지한다.
+    const planDeletion = await store.collectionDeletion.snapshot("order-plans", planKey);
+    assert.equal((await store.collectionDeletion.remove("order-plans", [planDeletion.target])).ok, true);
+    assert.equal((await relations.list(specKey)).some(({ section, available }) => section === "order-plans" && !available), true);
+    const specDeletion = await store.collectionDeletion.snapshot("prior-specs", specKey);
+    assert.equal((await store.collectionDeletion.remove("prior-specs", [specDeletion.target])).ok, true);
+    assert.equal((await relations.list(specKey)).some(({ section }) => section === "order-plans"), false);
+    assert.equal((await relations.list(specKey)).some(({ section }) => section === "notices"), true);
+  } finally {
+    // 재실행 가능한 전용 DB를 유지하도록 테스트 원본과 관계를 정리한다.
+    await pool.query("ALTER TABLE g2b_work_relations DROP CONSTRAINT IF EXISTS g2b_test_relation_failure");
+    await pool.query("DELETE FROM notices WHERE number = $1", [notice.number]);
+    await pool.query("DELETE FROM order_plans WHERE number = $1", [plan.number]);
+    await pool.query("DELETE FROM prior_specs WHERE number = $1", [spec.number]);
+    await pool.query("DELETE FROM g2b_work_ids WHERE number LIKE 'WORK-%'");
+    await observer.end();
+    await pool.end();
   }
 });
