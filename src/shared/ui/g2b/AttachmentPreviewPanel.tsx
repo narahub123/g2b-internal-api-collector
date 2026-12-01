@@ -10,7 +10,13 @@ import { Button } from "@/shared/ui/button";
 import { ListView } from "@/shared/ui/list-controls/ListView";
 
 type Preview = AttachmentPreview & { filename: string; rowKey: string };
-type UnitResponse = { pageNumber: number } & ({ text: string } | { document: DocumentUnit });
+/** 미리보기 API가 반환하는 단위 응답이다. */
+type UnitResponse = {
+  // 요청한 단위의 1부터 시작하는 번호다.
+  pageNumber: number;
+  // 단위의 위치, 경고, 본문 블록을 표시하는 데 사용한다.
+  document: DocumentUnit;
+};
 const locationLabels = { page: "페이지", section: "구역", sheet: "시트", slide: "슬라이드" };
 
 const PreviewContext = createContext<{
@@ -97,7 +103,8 @@ function TextUnitPreview({ id, file, page, onPageChange, onClose }: {
               <Button type="button" size="sm" variant="outline" disabled={query.isFetching}
                 onClick={() => void query.refetch()}>다시 시도</Button>
             </div>
-          ) : "document" in query.data ? (
+          ) : (
+            // 조회가 성공하면 단위의 구조화 본문과 위치·경고를 표시한다.
             <div className="grid min-w-0 gap-2">
               {query.data.document.location && <p className="text-sm text-muted-foreground">
                 {locationLabels[query.data.document.location.kind]} {query.data.document.location.number}
@@ -111,11 +118,7 @@ function TextUnitPreview({ id, file, page, onPageChange, onClose }: {
                 ? <AttachmentDocumentBlocks blocks={query.data.document.blocks} />
                 : <p>추출된 내용이 없습니다.</p>}
             </div>
-          ) : query.data.text.trim() ? (
-            <pre className="max-h-[32rem] overflow-auto wrap-anywhere whitespace-pre-wrap rounded-md bg-muted p-3 text-sm">
-              {query.data.text}
-            </pre>
-          ) : <p>추출된 텍스트가 없습니다.</p>}
+          )}
       </ListView>
     </section>
   );

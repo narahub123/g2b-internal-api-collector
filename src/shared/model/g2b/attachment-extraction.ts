@@ -12,8 +12,11 @@ export type AttachmentExtractor = {
   maxOldSpaceMiB: number;
 };
 
-/** 기존 텍스트 추출기와 구조화 추출기의 IPC 결과를 구분한다. */
-export type AttachmentExtraction = { units: string[] } | { document: AttachmentDocument };
+/** 추출 자식 프로세스가 워커에 전달하는 IPC 결과다. */
+export type AttachmentExtraction = {
+  // 페이지 또는 문서 단위와 스키마 버전을 함께 전달한다.
+  document: AttachmentDocument;
+};
 
 /** 상세 화면에서 저장 결과를 한 단위씩 조회하는 데 필요한 정보다. */
 export type AttachmentPreview = { resultId: number; unitCount: number; signature: string; format: string };

@@ -11,13 +11,16 @@ function positiveInteger(value: string) {
 }
 
 /**
- * 관리자 접근 제어 아래에서 구조화 단위 한 건 또는 기존 PDF 페이지 텍스트를 반환한다.
- * 잘못된 경로는 400, 서명 오류는 403, 미저장 페이지는 404, 저장소 오류는 500으로 응답한다.
+ * 관리자 요청의 경로와 결과 서명을 검증하고 저장된 구조화 단위 한 건을 읽는다.
+ * @param request 미리보기 결과의 서명을 헤더로 전달하는 요청.
+ * @param context 결과 ID와 1부터 시작하는 단위 번호가 담긴 경로 매개변수 제공 객체.
+ * @returns 구조화 단위 또는 경로 400, 서명 403, 미저장 단위 404, 저장소 오류 500 응답.
  */
-async function handleGET(request: Request, { params }: {
+async function handleGET(request: Request, context: {
   params: Promise<{ resultId: string; page: string }>;
 }) {
-  const input = await params;
+  // Next.js가 제공하는 경로 매개변수가 준비되면 숫자 ID와 단위 번호를 검사한다.
+  const input = await context.params;
   const resultId = positiveInteger(input.resultId);
   const page = positiveInteger(input.page);
   if (resultId === undefined || page === undefined) {
@@ -28,10 +31,8 @@ async function handleGET(request: Request, { params }: {
   }
   try {
     const result = await readAttachmentResultUnit(getG2bDatabase(), resultId, page);
-    // 기존 PDF 미리보기 클라이언트가 사용하는 응답 필드를 유지한다.
-    return result ? Response.json("document" in result
-      ? { pageNumber: result.unitNumber, document: result.document }
-      : { pageNumber: result.unitNumber, text: result.text }, { headers })
+    // 구조화 단위에 기존 페이지 번호를 붙이고 조회 결과가 없으면 404로 응답한다.
+    return result ? Response.json({ pageNumber: result.unitNumber, document: result.document }, { headers })
       : Response.json({ error: "저장된 페이지가 없습니다." }, { status: 404, headers });
   } catch (error) {
     console.error("[첨부 추출 페이지 조회]", error);

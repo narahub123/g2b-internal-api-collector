@@ -24,6 +24,8 @@ const migrations = [
   { version: 7, files: ["007-work-relations.sql"] },
   // 통합 결과로 전환한 뒤 남아 있는 빈 구형 PDF 스키마를 제거한다.
   { version: 8, files: ["008-drop-legacy-pdf.sql"] },
+  // 구형 추출 본문을 구조화 문서 저장소로 옮기고 구형 단위 테이블을 제거한다.
+  { version: 9, files: ["009-consolidate-attachment-result-units.sql"] },
 ];
 
 /** 비밀값 없이 운영자가 확인할 수 있는 접속 대상 검증 오류다. */

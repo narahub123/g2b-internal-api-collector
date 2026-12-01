@@ -176,7 +176,13 @@ export function openAttachmentQueue(db: G2bDatabase, workerToken?: string, resol
         WHERE id = ? AND token = ? AND status = 'running' AND expires_at > ${now}`)
         .run(claim.file.id, claim.token)).rowsAffected));
     },
-    /** 현재 실행권의 결과만 저장하고 추출 결과와 첨부 완료를 같은 트랜잭션에서 확정한다. */
+    /**
+     * 현재 실행권을 확인하고 구조화 추출 결과를 저장하거나 기존 결과를 재사용한 뒤 같은 트랜잭션에서 작업 상태를 확정한다.
+     * @param claim 워커가 선점한 작업과 실행권.
+     * @param outcome 다운로드 해시와 선택적 구조화 결과 또는 실패 및 재시도 정보.
+     * @returns 작업 상태를 확정하면 true, 실행권을 이미 잃었으면 false.
+     * @throws 필요한 결과가 없거나 저장 중 실행권을 잃거나 DB 쓰기에 실패한 경우.
+     */
     async finish(claim: Claim, outcome: Outcome) {
       return workerTransaction(async () => {
         const key = [claim.file.id, claim.token] as const;
@@ -193,29 +199,34 @@ export function openAttachmentQueue(db: G2bDatabase, workerToken?: string, resol
           const { format, version, result } = outcome.extraction;
           let saved = await findResult.get(outcome.hash, format, version);
           if (!saved && result) {
-            const document = "document" in result ? result.document : undefined;
-            const texts = "units" in result ? result.units : [];
-            const characterCount = document
-              ? document.units.reduce((count, unit) => count + countDocumentCharacters(unit.blocks), 0)
-              : texts.reduce((count, value) => count + value.length, 0);
+            // 검증된 문서 단위의 블록에서 결과 요약에 사용할 전체 글자 수를 계산한다.
+            const { document } = result;
+            const characterCount = document.units.reduce((count, unit) => count + countDocumentCharacters(unit.blocks), 0);
+            // 재사용 키와 단위 수를 저장하고 본문이 참조할 결과 ID를 받는다.
             saved = await db.prepare(`INSERT INTO g2b_attachment_results(hash,format,extractor_version,unit_count,character_count)
-              VALUES (?,?,?,?,?) RETURNING id`).get(outcome.hash, format, version, document?.units.length ?? texts.length, characterCount);
-            if (document) {
-              const insertDocument = db.prepare(`INSERT INTO g2b_attachment_document_units(result_id,unit_number,payload)
-                ${unitRows}`);
-              let bytes = 0;
-              const units = document.units.map((unit) => {
-                const payload = JSON.stringify({ schemaVersion: document.schemaVersion, ...unit });
-                bytes += Buffer.byteLength(payload, "utf8");
-                return payload;
-              });
-              for (const batch of unitBatches(units)) await insertDocument.run(saved!.id, batch);
-              console.info("[첨부 추출 JSON 크기]", { format, bytes });
-            } else {
-              const insertUnits = db.prepare(`INSERT INTO g2b_attachment_result_units(result_id,unit_number,text)
-                ${unitRows}`);
-              for (const batch of unitBatches(texts)) await insertUnits.run(saved!.id, batch);
-            }
+              VALUES (?,?,?,?,?) RETURNING id`).get(outcome.hash, format, version, document.units.length, characterCount);
+            // 새 결과의 단위는 기존 배치 규칙으로 순번을 유지해 저장한다.
+            const insertDocument = db.prepare(`INSERT INTO g2b_attachment_document_units(result_id,unit_number,payload)
+              ${unitRows}`);
+            // 저장한 JSON의 전체 크기를 기록하기 위한 바이트 누적값이다.
+            let bytes = 0;
+            /**
+             * 단위마다 스키마 버전을 붙여 개별 미리보기에서 읽을 JSON을 만든다.
+             * @param unit 추출 순서대로 전달되는 구조화 문서 단위.
+             * @returns 저장할 JSON 문자열과 함께 바이트 합계를 갱신한다.
+             */
+            const units = document.units.map((unit) => {
+              // 단위와 스키마를 한 행의 JSON으로 직렬화한다.
+              const payload = JSON.stringify({ schemaVersion: document.schemaVersion, ...unit });
+              // 직렬화된 본문의 실제 저장 크기를 합산한다.
+              bytes += Buffer.byteLength(payload, "utf8");
+              // 배치 저장에 사용할 문자열을 전달한다.
+              return payload;
+            });
+            // 모든 배치가 완료될 때까지 결과와 본문을 같은 트랜잭션에 둔다.
+            for (const batch of unitBatches(units)) await insertDocument.run(saved!.id, batch);
+            // 문서 형식과 저장량을 기존 운영 로그에 기록한다.
+            console.info("[첨부 추출 JSON 크기]", { format, bytes });
           }
           if (!saved) throw new Error("재사용할 첨부 추출 결과가 없습니다.");
           resultId = saved.id;

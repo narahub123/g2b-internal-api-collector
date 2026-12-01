@@ -80,9 +80,9 @@ test('v17 preserves v16 PDF result IDs, text, and job scheduling state', async (
       ['retry', 'extract', 'retry_wait', 1, 1234, 3, null],
     ]);
     const db = new G2bDatabase(client);
-    const { readAttachmentResultUnit } = require('../../src/server/g2b/repository/attachment-results');
-    assert.deepEqual(await readAttachmentResultUnit(db, 42, 1), { unitNumber: 1, text: 'abc' });
-    assert.deepEqual(await readAttachmentResultUnit(db, 42, 2), { unitNumber: 2, text: '' });
+    // 역사적 SQLite 이전 결과를 당시 테이블에서 직접 확인해 페이지 순서와 빈 본문을 검증한다.
+    const legacyUnits = await client.execute('SELECT unit_number, text FROM g2b_attachment_result_units WHERE result_id = 42 ORDER BY unit_number');
+    assert.deepEqual(legacyUnits.rows.map(Object.values), [[1, 'abc'], [2, '']]);
     const queue = openAttachmentQueue(db);
     assert.equal(await queue.hasExtraction('old', { format: 'pdf', version: 'v1' }), true);
     assert.equal(await queue.hasExtraction('old', { format: 'hwpx', version: 'v1' }), false);
@@ -111,11 +111,14 @@ test('기존 PDF는 자동 인계에서 처리 모드를 보존하고 실행 중
     assert.equal(manual.file.id, old.id);
     assert.equal(manual.mode, 'extract');
     const stale = { ...manual, token: legacy.token };
+    // 실행권을 잃었거나 정상 완료한 두 작업에 동일한 구조화 결과를 제공한다.
+    const result = { document: { schemaVersion: 1, units: [{ blocks: [{ id: '1', kind: 'paragraph', text: '본문' }] }] } };
     assert.equal(await queue.finish(stale, { hash: 'stale', extraction: { format: registeredPdf.format,
-      version: registeredPdf.version, result: { units: ['미반영'] },
+      version: registeredPdf.version, result,
     } }), false);
     assert.equal(await queue.hasExtraction('stale', registeredPdf), false);
-    await queue.finish(manual, { hash: 'same', extraction: { format: registeredPdf.format, version: registeredPdf.version, result: { units: ['본문'] } } });
+    // 유효한 실행권의 결과만 저장되고 뒤따르는 자동 작업에서 재사용되어야 한다.
+    await queue.finish(manual, { hash: 'same', extraction: { format: registeredPdf.format, version: registeredPdf.version, result } });
     const automatic = await queue.claim();
     assert.equal(automatic.mode, 'extract');
     assert.equal(await queue.hasExtraction('same', registeredPdf), true);
@@ -356,76 +359,4 @@ test('스트리밍 해시는 청크 구분과 무관하며 중단하거나 잘�
   live.abort();
   await assert.rejects(pending, /abort/i);
   assert.equal(canceled, true);
-});
-
-test('저장된 PDF 페이지 하나를 복합 기본 키로 조회한다', async () => {
-  const { readAttachmentResultUnit, ATTACHMENT_RESULT_UNIT_SQL } = require('../../src/server/g2b/repository/attachment-results');
-  const client = createClient({ url: ':memory:' });
-  try {
-    await migrateG2bDatabase(client);
-    await client.executeMultiple(`
-      INSERT INTO g2b_attachment_results(id,hash,format,extractor_version,unit_count,character_count)
-      VALUES (1,'a','pdf','v',2,3),(2,'b','pdf','v',1,5);
-      INSERT INTO g2b_attachment_result_units VALUES (1,1,'abc'),(1,2,''),(2,1,'other');
-    `);
-    const db = new G2bDatabase(client);
-    assert.deepEqual(await readAttachmentResultUnit(db, 1, 1), { unitNumber: 1, text: 'abc' });
-    assert.deepEqual(await readAttachmentResultUnit(db, 1, 2), { unitNumber: 2, text: '' });
-    assert.equal(await readAttachmentResultUnit(db, 1, 3), undefined);
-    const { rows } = await client.execute({ sql: 'EXPLAIN QUERY PLAN ' + ATTACHMENT_RESULT_UNIT_SQL, args: [1, 2] });
-    assert.match(rows[0].detail, /SEARCH .*result_id=\? AND unit_number=\?/);
-  } finally {
-    client.close();
-  }
-});
-
-test('PDF 페이지 API는 결과별 서명을 검증하고 유효한 요청만 조회한다', async (t) => {
-  // DB 연결 자격 증명을 미리보기 서명 키로 재사용하지 않는지 검증한다.
-  const env = { ATTACHMENT_PREVIEW_SIGNING_SECRET: 'pdf-route-test' };
-  // 서명 검증의 조회 대상은 로컬 인메모리 테이블에만 저장한다.
-  require('../helpers/use-sqlite-repository.cjs').useSqliteRepository();
-  for (const [key, value] of Object.entries(env)) {
-    const previous = process.env[key];
-    process.env[key] = value;
-    t.after(() => {
-      if (previous === undefined) delete process.env[key];
-      else process.env[key] = previous;
-    });
-  }
-  const { getG2bDatabase } = require('../../src/server/g2b/repository');
-  const { signAttachmentResult } = require('../../src/features/download-g2b-attachment/server/attachment-preview-access');
-  const { GET } = require('../../app/api/g2b/attachment-results/[resultId]/pages/[page]/route');
-  const db = getG2bDatabase();
-  try {
-    await migrateG2bDatabase(db.client);
-    await db.client.executeMultiple(`
-      INSERT INTO g2b_attachment_results VALUES (1,'test','pdf','v',1,3);
-      INSERT INTO g2b_attachment_result_units VALUES (1,1,'abc');
-    `);
-    const request = (resultId, page, signature) => GET(
-      new Request('http://localhost', {
-        headers: signature ? { 'X-Attachment-Pdf-Signature': signature } : undefined,
-      }),
-      { params: Promise.resolve({ resultId, page }) },
-    );
-    assert.equal((await request('1', '0')).status, 400);
-    assert.equal((await request('1', '1')).status, 403);
-    // 서명 키가 없으면 DB 토큰이 있어도 발급과 조회를 모두 차단한다.
-    delete process.env.ATTACHMENT_PREVIEW_SIGNING_SECRET;
-    assert.equal(signAttachmentResult(1), undefined);
-    assert.equal((await request('1', '1', 'a'.repeat(64))).status, 403);
-    // 발급 키가 다른 서명과 결과 ID에 맞지 않는 서명을 거절한다.
-    process.env.ATTACHMENT_PREVIEW_SIGNING_SECRET = 'old-preview-key';
-    const oldSignature = signAttachmentResult(1);
-    process.env.ATTACHMENT_PREVIEW_SIGNING_SECRET = env.ATTACHMENT_PREVIEW_SIGNING_SECRET;
-    assert.equal((await request('1', '1', oldSignature)).status, 403);
-    assert.equal((await request('2', '1', signAttachmentResult(1))).status, 403);
-    assert.equal((await request('1', '2', signAttachmentResult(1))).status, 404);
-    const response = await request('1', '1', signAttachmentResult(1));
-    assert.equal(response.status, 200);
-    assert.equal(response.headers.get('cache-control'), 'private, no-store');
-    assert.deepEqual(await response.json(), { pageNumber: 1, text: 'abc' });
-  } finally {
-    db.client.close();
-  }
 });

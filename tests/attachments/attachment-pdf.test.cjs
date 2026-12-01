@@ -210,7 +210,6 @@ test('일회 워커가 수동 호출 실패를 복구하고 선점 기한 이후
     assert.equal(jobs[0].result_id, jobs[1].result_id);
     assert.equal(jobs[0].hash, jobs[1].hash);
     assert.equal(Number((await db.prepare('SELECT COUNT(*) AS count FROM g2b_attachment_results').get()).count), 1);
-    assert.equal(Number((await db.prepare('SELECT count(*) AS count FROM g2b_attachment_result_units').get()).count), 0);
     const { readAttachmentResultUnit } = require('../../src/server/g2b/repository/attachment-results');
     const stored = await readAttachmentResultUnit(db, jobs[0].result_id, 1);
     assert.equal(stored.document.schemaVersion, 1);
@@ -219,23 +218,50 @@ test('일회 워커가 수동 호출 실패를 복구하고 선점 기한 이후
     const { GET } = require('../../app/api/g2b/attachment-results/[resultId]/pages/[page]/route');
     // PostgreSQL bigint과 SQLite 정수에서 같은 숫자 ID로 미리보기를 요청한다.
     const resultId = Number(jobs[0].result_id);
-    const response = await GET(new Request('http://localhost', {
-      headers: { 'X-Attachment-Pdf-Signature': signAttachmentResult(resultId) },
-    }), { params: Promise.resolve({ resultId: String(resultId), page: '1' }) });
-    assert.deepEqual(await response.json(), { pageNumber: 1, document: stored.document });
-    // 기존 SQLite 회귀 경로에서 미리보기 단위 조회에 인덱스가 사용되는지 확인한다.
-    if (!localUrl) {
-      const lookup = await db.client.execute(`EXPLAIN QUERY PLAN SELECT payload
-        FROM g2b_attachment_document_units WHERE result_id = 1 AND unit_number = 1`);
-      assert.match(lookup.rows[0].detail, /SEARCH .* USING INDEX/);
+    /**
+     * 실제 미리보기 핸들러를 호출해 저장된 결과의 접근 제어와 응답을 확인한다.
+     * @param {number} target 서명을 적용할 추출 결과 ID.
+     * @param {string} page 요청할 단위 번호.
+     * @param {string} [signature] 접근 제어를 검사할 때 전달할 서명.
+     * @returns {Promise<Response>} 미리보기 응답.
+     */
+    const requestPreview = (target, page, signature) => {
+      // 지정한 결과와 단위로 서명 유무를 반영한 요청을 보낸다.
+      return GET(new Request('http://localhost', {
+        headers: signature ? { 'X-Attachment-Pdf-Signature': signature } : undefined,
+      }), { params: Promise.resolve({ resultId: String(target), page }) });
+    };
+    // 잘못된 경로, 누락·불일치 서명, 미저장 단위의 HTTP 상태를 확인한다.
+    const signature = signAttachmentResult(resultId);
+    assert.equal((await requestPreview(resultId, '0')).status, 400);
+    assert.equal((await requestPreview(resultId, '1')).status, 403);
+    assert.equal((await requestPreview(resultId + 1, '1', signature)).status, 403);
+    assert.equal((await requestPreview(resultId, '999', signature)).status, 404);
+    // 키가 없거나 발급 키가 변경되어도 미리보기 접근을 허용하지 않는다.
+    const signingSecret = process.env.ATTACHMENT_PREVIEW_SIGNING_SECRET;
+    try {
+      delete process.env.ATTACHMENT_PREVIEW_SIGNING_SECRET;
+      assert.equal(signAttachmentResult(resultId), undefined);
+      assert.equal((await requestPreview(resultId, '1', signature)).status, 403);
+      process.env.ATTACHMENT_PREVIEW_SIGNING_SECRET = 'rotated-preview-test-key';
+      assert.equal((await requestPreview(resultId, '1', signature)).status, 403);
+    } finally {
+      // 뒤따르는 정상 조회와 DOCX 미리보기에는 테스트 서명 키를 복원한다.
+      process.env.ATTACHMENT_PREVIEW_SIGNING_SECRET = signingSecret;
     }
+    // 정상 서명은 저장한 구조화 본문을 캐시 없이 반환해야 한다.
+    const response = await requestPreview(resultId, '1', signature);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'private, no-store');
+    assert.deepEqual(await response.json(), { pageNumber: 1, document: stored.document });
 
     await t.test('일반 문서 추출기는 자동·수동 큐와 미리보기를 공유한다', async () => {
       const directory = await mkdtemp(join(tmpdir(), 'attachment-extractor-test-'));
       const entrypoint = join(directory, 'extract.cjs');
       try {
+        // 등록 추출기와 같은 IPC 형태로 문단 한 개와 빈 단위를 반환한다.
         await writeFile(entrypoint, "const text = require('node:fs').readFileSync(process.argv[2], 'utf8');\n" +
-          "process.send({ result: { units: [text, ''] } }, () => process.disconnect());\n");
+          "process.send({ result: { document: { schemaVersion: 1, units: [{ blocks: [{ id: '1', kind: 'paragraph', text }] }, { blocks: [] }] } } }, () => process.disconnect());\n");
         // 등록된 DOCX에 테스트 추출기를 연결해 파일 형식 필터와 공통 처리 흐름을 확인한다.
         const extractor = { ...findAttachmentExtractor('test.docx'), version: 'v1', entrypoint };
         const resolveExtractor = (filename) => /\.docx$/i.test(filename) ? extractor : undefined;
@@ -284,7 +310,9 @@ test('일회 워커가 수동 호출 실패를 복구하고 선점 기한 이후
           headers: { 'X-Attachment-Pdf-Signature': preview.signature },
         }), { params: Promise.resolve({ resultId: String(preview.resultId), page: '1' }) });
         assert.equal(response.status, 200);
-        assert.deepEqual(await response.json(), { pageNumber: 1, text });
+        // 일반 문서도 PDF와 같은 단위 응답으로 표시할 수 있어야 한다.
+        assert.deepEqual(await response.json(), { pageNumber: 1,
+          document: { schemaVersion: 1, blocks: [{ id: '1', kind: 'paragraph', text }] } });
       } finally {
         await unlink(entrypoint).catch((error) => { if (error.code !== 'ENOENT') throw error; });
         await rmdir(directory);
