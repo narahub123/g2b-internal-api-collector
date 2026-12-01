@@ -219,7 +219,7 @@ export async function collectNotice(
     recordFailure?.(error);
     return undefined;
   });
-  // 같은 번호와 차수의 업무진행 행만 공사 업무구분과 낙찰방법을 보완하는 데 사용한다.
+  // 같은 번호와 차수의 업무진행 행만 전용 상세 유형과 낙찰방법을 보완하는 데 사용한다.
   const matchingProgress = workProgress?.find((row) => row?.bidPbancNo === key.number &&
     /^\d{1,3}$/.test(String(row.bidPbancOrd)) && String(row.bidPbancOrd).padStart(3, "0") === key.revision);
   // 목록 또는 정확한 업무진행 행의 코드가 있으면 다른 차수의 값으로 덮어쓰지 않는다.
@@ -237,9 +237,17 @@ export async function collectNotice(
     : undefined;
   // 전용 경로를 사용하는 기존 공고 유형이 확정되면 공사 상세 분기를 적용하지 않는다.
   const construction = !isEtc && !privateSource && knownCode === constructionBusinessCode;
+  // 기술용역으로 확인된 공고는 통합검색 화면과 같은 전용 상세 제출을 사용한다.
+  const technicalService = !isEtc && !privateSource && knownCode === "05";
   // 공사 상세의 개발 화면과 일반 상세는 같은 제출 ID를 사용한다.
   const raw = unified ? await fetchEtcNotice(requestKey, unified.businessCode) :
-    isEtc ? await fetchEtcNotice(key) : privateSource ? privateSource.raw : await postG2b(
+    isEtc ? await fetchEtcNotice(key) : privateSource ? privateSource.raw :
+    // 기술용역 상세 조회는 HAR에서 실제 값이 들어 있는 공고번호와 차수를 전달한다.
+    technicalService ? await postG2b(
+      "/pn/pnp/pnpe/TechBidPbac/selectTechAnncMngV.do",
+      submissionPrefix + "selectTechAnncMngV",
+      { dmItemMap: { bidPbancNo: key.number, bidPbancOrd: key.revision } },
+    ) : await postG2b(
     construction ? "/pn/pnp/pnpe/facilBidPbac/selectFacilAnncMngV.do" :
       "/pn/pnp/pnpe/ItemBidPbac/selectItemAnncMngV.do",
     submissionPrefix + "selectItemAnncMngV",
@@ -275,6 +283,8 @@ export async function collectNotice(
     (unified && String(revision) !== unified.rawRevision) ||
     (isEtc && detail?.prcmBsneSeCd !== (unified?.businessCode ?? etcNoticeBusinessCode)) ||
     (construction && detail?.prcmBsneSeCd !== constructionBusinessCode) ||
+    // 기술용역 응답에 업무구분이 있으면 요청 유형과 일치해야 한다.
+    (technicalService && detail?.prcmBsneSeCd != null && detail.prcmBsneSeCd !== "" && detail.prcmBsneSeCd !== "05") ||
     typeof detail?.bidPbancNm !== "string" ||
     !detail.bidPbancNm.trim()
   ) {
@@ -366,6 +376,8 @@ export async function collectNotice(
       attachments.status === "fulfilled" ? attachments.value : undefined,
     proposal: proposal.status === "fulfilled" ? proposal.value : undefined,
     unavailable: [],
+    // 이전 일반 상세 자료와 전용 API 원본으로 수집한 기술용역 자료를 구별한다.
+    technicalService: technicalService ? true : undefined,
     // 이전에 일반 상세로 수집한 공사 공고의 화면을 구별할 수 있도록 수집 출처를 저장한다.
     construction: construction ? {
       specifications: specifications.status === "fulfilled" ? specifications.value : undefined,

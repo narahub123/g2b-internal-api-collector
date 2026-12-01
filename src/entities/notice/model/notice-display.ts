@@ -2,6 +2,7 @@ import { openingResultQuery } from "@/entities/opening-result/model/opening-resu
 import { noticeBaseAmountRows } from "./base-amount";
 import type { Notice } from "./types";
 import { constructionSectionOrder, getConstructionNoticeSections } from "./construction-notice-display";
+import { getTechnicalServiceSections, technicalServiceSectionOrder } from "./technical-service-notice-display";
 import { etcNoticeDetail, noticeAttachmentGroup, privateNoticeResult } from "./notice-detail";
 import { attachmentGroup, publicAttachmentFiles } from "@/shared/model/g2b/g2b-attachments";
 import { getNoticeOrderPlanNumber } from "@/entities/order-plan/model/order-plan";
@@ -181,6 +182,11 @@ const fieldFormats: Readonly<Record<string, G2bDisplayFormat>> = {
   // 공사 화면의 공개 시각, 공종별 금액 및 평가 비율에 동일한 표시 형식을 적용한다.
   bpfaaRlsDt: "dateTime",
   vatAmt: "integer",
+  // 기술용역 원본의 설계공모 금액, 등록 시각, 평가 배점 형식이다.
+  dscg: "integer",
+  dcct: "integer",
+  dpcsPrcpRegDdlnDt: "dateTime",
+  tpSoqAlptRt: "decimal",
   gvspAmt: "integer",
   etcAmt: "integer",
   mindCstrnPrnmntAmt: "integer",
@@ -458,6 +464,19 @@ export function getRelatedNoticeKeys(payload: RecordValue) {
         ? [{ number, revision: revision.padStart(3, "0") }] : [];
     });
   }
+  // 기술용역은 원본 화면에서 관련공고 데이터 목록을 순서대로 렌더링한다.
+  if (record(payload.dmItemMap).prcmBsneSeCd === "05" && Array.isArray(payload.dmRelaPbancList)) {
+    // 유효한 번호와 차수만 상세 이동 링크로 변환한다.
+    return payload.dmRelaPbancList.flatMap((item) => {
+      // 배열의 공고번호와 차수는 별도 필드로 제공된다.
+      const { bidPbancNo, bidPbancOrd } = record(item);
+      const number = g2bNumber(bidPbancNo);
+      const revision = displayValue(bidPbancOrd);
+      // 차수를 정규화한 앱 상세 키를 원본 배열 순서대로 반환한다.
+      return number && revision && /^\d{1,3}$/.test(revision)
+        ? [{ number, revision: revision.padStart(3, "0") }] : [];
+    });
+  }
   const value = record(payload.dmItemMap).relaPbancNo;
   // 공고번호 자체에 하이픈이 포함될 수 있으므로 끝의 세 자리를 차수로 분리한다.
   return typeof value === "string"
@@ -491,6 +510,9 @@ export function getNoticeDisplay(
   const evaluation = record(payload.dmEvlStepMap);
   // 전용 수집 여부를 확인해 과거에 저장된 공사의 일반 상세 표시를 보존한다.
   const construction = documents?.construction !== undefined && detail.prcmBsneSeCd === "07";
+  // 저장된 수집 출처로 기술용역 전용 화면을 선택한다. 상세에 코드가 없으면 수집 시 판별한 유형을 사용한다.
+  const technicalService = documents?.technicalService === true &&
+    (detail.prcmBsneSeCd === "05" || detail.prcmBsneSeCd == null || detail.prcmBsneSeCd === "");
   const relatedNotices = getRelatedNoticeKeys(payload);
   // 이하 조건들은 원본 화면의 필드 및 표 표시 여부를 판단하는 데 사용한다.
   const standard = detail.stdPbancDocAplcnYn === "Y";
@@ -786,8 +808,8 @@ export function getNoticeDisplay(
   const baseAmountPublishedAt = displayFieldValue("inptDt", baseAmounts[0]?.inptDt);
   // 표 섹션을 구성한다. 행이 없는 표는 아래 필터에서 제외한다.
   const tables = [
-    // 공사 상세는 입찰 일정의 순번을 첫 열에 함께 표시한다.
-    table("입찰진행정보", payload.dmItemList1, construction ? [["ord", "No"], ...schedule] : schedule),
+    // 공사와 기술용역 상세는 입찰 일정의 순번을 첫 열에 함께 표시한다.
+    table("입찰진행정보", payload.dmItemList1, construction || technicalService ? [["ord", "No"], ...schedule] : schedule),
     table(
       "구매대상물품",
       (() => {
@@ -815,6 +837,14 @@ export function getNoticeDisplay(
           ]
         : itemColumns,
     ),
+    // 기술용역 담당자 그리드는 별도 응답 배열과 순번 열을 사용한다.
+    table(
+      "담당자정보 목록",
+      technicalService && Array.isArray(payload.dmItemList2)
+        ? payload.dmItemList2.map((row, index) => ({ ...record(row), no: index + 1 }))
+        : undefined,
+      [["no", "No"], ...contactColumns],
+    ),
     table(
       "수요기관담당자정보 목록",
       contacts,
@@ -832,7 +862,8 @@ export function getNoticeDisplay(
             })),
         [
           ["no", "No"],
-          ...(!construction ? [["bidClsfNo", "입찰분류"]] as const : []),
+          // 전용 상세 화면에는 입찰분류 열이 없다.
+          ...(!construction && !technicalService ? [["bidClsfNo", "입찰분류"]] as const : []),
           ["baseAmt", "기초금액(원)"],
           ["rmrkCn", "비고"],
           ["baseAmountDetail", "상세보기"],
@@ -858,10 +889,11 @@ export function getNoticeDisplay(
     ),
     table(
       "입찰진행현황",
-      construction && Array.isArray(payload.dlBidBasePgstL)
+      (construction || technicalService) && Array.isArray(payload.dlBidBasePgstL)
         ? payload.dlBidBasePgstL.map((row, index) => ({ ...record(row), no: index + 1 })) : payload.dlBidBasePgstL,
       [
-        ...(construction ? [["no", "순번"]] as const : []),
+        // 전용 상세 화면에는 입찰진행현황의 순번이 있다.
+        ...(construction || technicalService ? [["no", "순번"]] as const : []),
         ["bidPbancNoOrd", "입찰공고번호"],
         ["bidPrgrsOrd", "재입찰번호"],
         ["bidPbancNm", "공고명"],
@@ -912,25 +944,31 @@ export function getNoticeDisplay(
   // 필드 섹션과 표 섹션을 제목으로 합쳐 최종 표시 순서를 적용한다.
   // 공사 화면도 일정·기초금액·지명업체·연관정보·개찰·기본 첨부는 공용 빌더를 재사용한다.
   const constructionSections = construction ? getConstructionNoticeSections(payload, documents, { fields, table, record, displayValue }) : [];
+  // 기술용역의 전용 필드와 평가 섹션은 업무별 모델에서 구성한다.
+  const technicalServiceSections = technicalService
+    ? getTechnicalServiceSections(payload, { fields, table, record, displayValue }) : [];
   // 공사에서 공용 빌더의 헤더나 표 표시 조건이 달라지는 경우 표시 단계에서 조정한다.
   const sharedSections = [...groups, ...tables].flatMap((section) => {
-    // 공사 원본에서 비예가일 때 기초금액을 숨긴다.
-    if (construction && section.title === "기초금액공개" && detail.pnprDcsnMthoCd === "예050001") return [];
-    // 공사 원본은 발주계획을 사전규격보다 먼저 표시한다.
-    if (construction && section.title === relatedNoticeSectionTitle && "fields" in section)
+    // 공사와 기술용역 원본에서 비예가일 때 기초금액을 숨긴다.
+    if ((construction || technicalService) && section.title === "기초금액공개" && detail.pnprDcsnMthoCd === "예050001") return [];
+    // 기술용역 원본의 담당자 섹션 제목을 적용한다.
+    if (technicalService && section.title === "기관담당자정보") return [{ ...section, title: "담당자정보" }];
+    // 공사와 기술용역 원본은 발주계획을 사전규격보다 먼저 표시한다.
+    if ((construction || technicalService) && section.title === relatedNoticeSectionTitle && "fields" in section)
       return [{ ...section, fields: [...section.fields].sort((a, b) =>
         Number(b.label === "발주계획번호") - Number(a.label === "발주계획번호")) }];
     // 공용 표시값과 기존 링크를 유지한다.
     return [section];
   });
   // 전용 섹션이 제목을 덮어쓰면 그 섹션의 표시 조건을 사용한다.
-  const byTitle = new Map([...sharedSections, ...constructionSections].map((section) => [section.title, section]));
+  const byTitle = new Map([...sharedSections, ...constructionSections, ...technicalServiceSections].map((section) => [section.title, section]));
   // sectionOrder에 있는 섹션 중 실제로 구성된 섹션만 순서대로 반환한다.
-  return (construction ? constructionSectionOrder : sectionOrder).flatMap((title) => {
+  return (construction ? constructionSectionOrder : technicalService ? technicalServiceSectionOrder : sectionOrder).flatMap((title) => {
     const section = byTitle.get(title);
-    // 공사 원본의 조건을 충족한 필드와 표만 상세에 추가한다.
-    return section && (!construction || ("fields" in section
-      ? section.fields.length || (section.title === relatedNoticeSectionTitle && (relatedNotices.length || hasContractLinks))
+    // 전용 화면은 표시할 필드·하위 표·연관 정보가 있는 섹션만 추가한다.
+    return section && ((!construction && !technicalService) || ("fields" in section
+      ? section.fields.length || ("nestedTable" in section && section.nestedTable) ||
+        (section.title === relatedNoticeSectionTitle && (relatedNotices.length || hasContractLinks))
       : section.rows.length)) ? [section] : [];
   });
 }
