@@ -5,6 +5,7 @@ import { constructionSectionOrder, getConstructionNoticeSections } from "./const
 import { getTechnicalServiceSections, technicalServiceSectionOrder } from "./technical-service-notice-display";
 import { etcNoticeDetail, noticeAttachmentGroup, noticeDetail, privateNoticeResult } from "./notice-detail";
 import { getForeignGoodsNoticeSections } from "./foreign-goods-notice-display";
+import { getLinkedInstitutionNoticeSections } from "./linked-institution-notice-display";
 import { attachmentGroup, publicAttachmentFiles } from "@/shared/model/g2b/g2b-attachments";
 import { getNoticeOrderPlanNumber } from "@/entities/order-plan/model/order-plan";
 import { getNoticePriorSpecNumber } from "@/entities/prior-spec/model/prior-spec";
@@ -321,8 +322,9 @@ export function getNoticeAttachmentFiles(
   if (etc) {
     // 공통 다운로드 API에는 기타 상세 응답의 BK 번호·차수와 업무구분을 전달한다.
     const downloadKey = {
-      bidPbancNo: etc.bidPbancUntyNo,
-      bidPbancOrd: etc.bidPbancUntyOrd,
+      // 연계기관 자료에는 상세 API에서 검증한 통합번호와 차수를 사용한다.
+      bidPbancNo: documents?.linkedInstitution ? etc.untyBidPbancNo : etc.bidPbancUntyNo,
+      bidPbancOrd: documents?.linkedInstitution ? etc.untyBidPbancOrd : etc.bidPbancUntyOrd,
       prcmBsneSeCd: etc.prcmBsneSeCd,
     };
     return publicAttachmentFiles(noticeAttachmentGroup(payload), documents?.attachments, "etc-notice")
@@ -512,7 +514,9 @@ export function getNoticeDisplay(
   hasContractLinks = false,
 ) {
   const etc = etcNoticeDetail(payload);
-  if (etc) return etcNoticeSections(etc);
+  // 같은 응답 맵을 사용하는 기존 통합 자료와 전용 연계기관 화면을 수집 출처로 구분한다.
+  if (etc) return documents?.linkedInstitution
+    ? getLinkedInstitutionNoticeSections(etc, displayValue) : etcNoticeSections(etc);
   // 공고 기본정보·안내정보·평가정보를 각각 원본 응답에서 분리한다.
   const detail = noticeDetail(payload);
   // 예전 일반 상세 저장본은 계속 일반 화면을 사용하고 전용 원본 맵이 있는 저장본만 전환한다.

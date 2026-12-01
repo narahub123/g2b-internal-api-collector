@@ -1,0 +1,144 @@
+// 저장소와 외부 요청을 격리해 연계기관 공고 수집 및 표시를 검증한다.
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const { initializeRepository } = require('../../helpers/g2b-test-setup.cjs');
+const { mockFetch, session, success } = require('../../helpers/g2b-test-fixtures.cjs');
+const { collectNotice } = require('../../../src/features/collect-g2b/api/notices');
+const { getNoticeDisplay, getNoticeAttachmentFiles } = require('../../../src/entities/notice/model/notice-display');
+const { repository, executeNoticeJob } = initializeRepository();
+
+// 내자는 통합번호 진입을, 외자는 연계기관 번호와 원본 차수로 진입하는 경로를 확인한다.
+for (const [unified, source, business, direct] of [
+  ['R26BM01076712', '2026LPM013151757', '01', true],
+  ['R26BM01076156', '9260003', '02', false],
+]) {
+  /**
+   * 목록의 두 공고 식별자를 구분해 전용 API를 조회하고 새 원본을 재사용하는지 확인한다.
+   * @param t 외부 통신을 대체할 테스트 컨텍스트.
+   */
+  test(`${unified} 연계기관 전용 상세를 수집한다`, async (t) => {
+    // 목록과 상세는 각각 실제 응답에서 사용하는 별도의 번호와 차수로 구성한다.
+    const key = { number: direct ? unified : source, revision: '000' };
+    const row = {
+      untyBidPbancNo: unified, untyBidPbancOrd: '000', bidPbancUntyNo: source, bidPbancUntyOrd: '00',
+      untyBidPbancRegTyCd: '통050001', prcmBsneSeCd: business,
+    };
+    const data = {
+      untyBidPbancNo: unified, untyBidPbancOrd: '000', bidPbancUntyNo: source, prcmBsneSeCd: business,
+      bidPbancNm: '연계기관 공고', jintSyddCmnMthoNm: '공동이행', engPbncUrl: 'https://example.com/summary',
+      slprRcptBgngDt: '2026-12-01 10:00:00', bgtAmt: 1000,
+    };
+    // 세션과 업무진행 조회를 격리하고 전용 상세 제출을 확인한다.
+    let detailCalls = 0;
+    mockFetch(t, (path, options) => {
+      // 부가 조회에는 빈 결과를 반환하고 상세 요청은 전용 경로만 허용한다.
+      if (path === '/') return session();
+      if (path.endsWith('/srchWorkPrgs.do')) return success({ dlWorkPrgsL: [] });
+      detailCalls += 1;
+      assert.equal(path, '/pn/pnp/pnpe/UntyBidPbanc/selectLinkInstBidPbancDtl.do');
+      assert.equal(new Headers(options.headers).get('submissionid'), 'FIUA027_01_wframe_popupCnts_bukWfrm_sbmSrch');
+      assert.deepEqual(JSON.parse(options.body), { dlUntyBidPbancSrchM: { untyBidPbancNo: unified, untyBidPbancOrd: '000' } });
+      return success({ dlUntyBidPbancM: data });
+    }, ({ startIndex, bidPbancNo, untyBidPbancNo }) => {
+      // 목록 검색에 진입 번호와 같은 체계의 필드를 쓰는지 확인한다.
+      assert.deepEqual([bidPbancNo, untyBidPbancNo], direct ? ['', unified] : [source, '']);
+      return startIndex === 1 ? [row] : [];
+    });
+    // 전용 상세를 한 번만 호출하고 요청한 저장 키에서 응답 원본을 다시 읽는다.
+    const { notice } = await collectNotice(key, '');
+    assert.equal(detailCalls, 1);
+    assert.equal(notice.documents.linkedInstitution, true);
+    assert.deepEqual(notice.payload, { ErrorCode: 0, dlUntyBidPbancM: data });
+    await repository.save(notice);
+    assert.deepEqual((await repository.findUsableNotice(key))?.payload, notice.payload);
+    // 화면의 섹션 순서와 업무구분에 따른 링크 및 공동수급 항목을 확인한다.
+    const sections = getNoticeDisplay(notice.payload, notice.documents, () => undefined);
+    assert.deepEqual(sections.map(({ title }) => title), ['공고일반', '입찰진행', '관련금액', '첨부파일']);
+    assert.equal(sections[0].fields.some(({ label }) => label === 'Bid Summary'), business === '02');
+    assert.equal(sections[1].fields.some(({ label }) => label === '공동수급협정서 구성방식'), business === '01');
+  });
+}
+
+// 검증을 거절해야 하는 필드와 통신 실패를 각각 독립적인 작업으로 실행한다.
+for (const [label, change] of [
+  ['번호 불일치', { untyBidPbancNo: 'R26BM01076712' }],
+  ['차수 불일치', { untyBidPbancOrd: '001' }],
+  ['업무구분 불일치', { prcmBsneSeCd: '01' }],
+  ['API 오류', null],
+]) {
+  /**
+   * 전용 상세 오류 시 저장 작업이 기존 통합 상세를 유지하는지 확인한다.
+   * @param t 해당 응답을 격리하는 테스트 컨텍스트.
+   */
+  test(`연계기관 상세 ${label}에서 이전 저장본을 유지한다`, async (t) => {
+    // 대표 공고와 다른 차수에 기존 상세를 미리 저장한다.
+    const key = { number: '9260003', revision: '002' };
+    const previous = { ...key, title: '이전 저장 공고', collectedAt: '2026-01-01T00:00:00Z', payload: {
+      dlUntyBidPbancM: { bidPbancUntyNo: key.number, bidPbancUntyOrd: '02', prcmBsneSeCd: '02' },
+    } };
+    await repository.save(previous);
+    // 전용 키를 포함한 큐 입력에 손상된 응답을 전달한다.
+    mockFetch(t, (path) => {
+      // 세션 및 업무진행은 정상 응답을 사용한다.
+      if (path === '/') return session();
+      if (path.endsWith('/srchWorkPrgs.do')) return success({ dlWorkPrgsL: [] });
+      assert.ok(path.endsWith('/selectLinkInstBidPbancDtl.do'));
+      return change ? success({ dlUntyBidPbancM: {
+        untyBidPbancNo: 'R26BM01076156', untyBidPbancOrd: '002', bidPbancUntyNo: key.number,
+        bidPbancNm: '새 공고', prcmBsneSeCd: '02', ...change,
+      } }) : new Response('', { status: 500 });
+    });
+    // 강제 재수집 결과는 실패이고 기존 원본은 같은 키에서 다시 읽을 수 있다.
+    const outcome = await executeNoticeJob({ id: 1, force: true, executions: 1, input: {
+      ...key, methodCode: '', lookup: {
+        registrationType: '통050001', businessCode: '02', rawRevision: '02',
+        linkedInstitutionKey: { number: 'R26BM01076156', revision: '002' },
+      },
+    } });
+    assert.equal(outcome.kind, 'failure');
+    assert.match(outcome.error, change ? /상세 응답/ : /API 요청에 실패/);
+    assert.deepEqual((await repository.findUsableNotice(key))?.payload, previous.payload);
+  });
+}
+
+/**
+ * 첨부가 있는 연계기관 공고의 통합공고 첨부 조회와 다운로드 주소를 확인한다.
+ * @param t 전용 상세와 첨부 목록을 대체하는 테스트 컨텍스트.
+ */
+test('연계기관 공개 첨부는 통합공고 첨부 출처를 사용한다', async (t) => {
+  // 상세 응답에는 연계기관 원본 차수가 없고 통합 차수만 있다.
+  const key = { number: 'R26BM01076156', revision: '000' };
+  const group = '00000000-0000-0000-0000-000000000001';
+  let attachments = 0;
+  mockFetch(t, (path, options) => {
+    // 공개 첨부가 있는 상세와 기존 통합공고 조회 응답을 제공한다.
+    if (path === '/') return session();
+    if (path.endsWith('/srchWorkPrgs.do')) return success({ dlWorkPrgsL: [] });
+    if (path.endsWith('/selectLinkInstBidPbancDtl.do')) return success({ dlUntyBidPbancM: {
+      untyBidPbancNo: key.number, untyBidPbancOrd: key.revision, bidPbancUntyNo: '9260003',
+      bidPbancNm: '첨부가 있는 연계기관 공고', prcmBsneSeCd: '02', untyAtchFileNo: group,
+      linkInstPbancLnkUrl: 'agency.example.com', linkInstPbncUrl: 'https://example.com/notice',
+      engPbncUrl: 'javascript:invalid',
+    } });
+    assert.ok(path.endsWith('/selectUntyAtchFileList.do'));
+    attachments += 1;
+    const input = JSON.parse(options.body).dlUntyAtchFileM;
+    assert.equal(input.untyAtchFileNo, group);
+    assert.equal(input.tblNm, 'PBANC_UNTY_BID_PBANC');
+    return success({ dlUntyAtchFileL: [
+      { untyAtchFileNo: group, atchFileSqno: '1', orgnlAtchFileNm: '공고문.pdf', scrnIndtYn: 'Y', dwnldPrmsYn: 'Y' },
+    ] });
+  });
+  // 첨부를 한 번만 조회하고 확인된 통합번호로 공용 다운로드 주소를 만든다.
+  const { notice } = await collectNotice(key, '', undefined, {
+    registrationType: '통050001', businessCode: '02', rawRevision: '00', linkedInstitutionKey: key,
+  });
+  assert.equal(attachments, 1);
+  const [file] = getNoticeAttachmentFiles(notice.payload, notice.documents);
+  assert.equal(new URL(file.href).searchParams.get('bidPbancNo'), key.number);
+  // 기관과 공고서는 원본 링크로 열고 허용하지 않는 영문 요약 스킴은 링크를 생성하지 않는다.
+  const [general] = getNoticeDisplay(notice.payload, notice.documents, () => undefined);
+  assert.equal(general.fields.find(({ label }) => label === '공고기관').href, 'http://agency.example.com/');
+  assert.equal(general.fields.find(({ label }) => label === '공고서').href, 'https://example.com/notice');
+  assert.equal(general.fields.find(({ label }) => label === 'Bid Summary').href, undefined);
+});

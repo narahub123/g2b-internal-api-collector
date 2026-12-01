@@ -22,8 +22,12 @@ function usableNotice(notice: Notice | null, { number, revision }: NoticeKey) {
   const detail = etc ?? payload.dmItemMap ?? payload.dlBidPbancM;
   if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return null;
   const fields = detail as Record<string, unknown>;
-  const detailNumber = etc ? fields.bidPbancUntyNo : fields.bidPbancNo;
-  const order = etc ? fields.bidPbancUntyOrd : fields.bidPbancOrd;
+  // 연계기관 전용 원본의 통합번호로 저장한 경우 상세의 통합 차수를 검증한다.
+  const linkedUnified = notice.documents?.linkedInstitution === true && fields.untyBidPbancNo === number;
+  // 목록의 연계기관 번호로 저장한 경우 수집 시 검증한 별도 원본 차수를 사용한다.
+  const detailNumber = linkedUnified ? fields.untyBidPbancNo : etc ? fields.bidPbancUntyNo : fields.bidPbancNo;
+  const order = linkedUnified ? fields.untyBidPbancOrd : notice.documents?.linkedInstitution
+    ? notice.documents.linkedInstitutionSourceRevision : etc ? fields.bidPbancUntyOrd : fields.bidPbancOrd;
   if (typeof order !== 'string' && typeof order !== 'number') return null;
   const detailRevision = String(order);
   return detailNumber === number && /^\d{1,3}$/.test(detailRevision) &&

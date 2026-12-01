@@ -19,7 +19,7 @@ import { collectContractRequest } from "./contract-requests";
 import { collectContract } from "./contracts";
 import { collectOrderPlan } from "./order-plans";
 import { collectPriorSpec } from "./prior-specs";
-import { fetchEtcNotice } from "./etc-notice";
+import { fetchEtcNotice, fetchLinkedInstitutionNotice } from "./etc-notice";
 import { collectionValidationError } from "@/shared/api/g2b/collection-diagnostic";
 import { findNoticeLookup } from "./notice-period";
 import { constructionBusinessCode, constructionSpecificationKinds } from "@/entities/notice/model/construction-specifications";
@@ -225,9 +225,15 @@ export async function collectNotice(
   lookup?: NoticeLookup,
 ): Promise<{ notice: Notice; openingReport: OpeningCollectionReport }> {
   const collectedAt = new Date().toISOString();
-  const metadata = lookup ?? await findNoticeLookup(key);
+  // 이전 큐에 저장된 연계 행은 전용 요청에 필요한 통합번호를 목록에서 한 번 복원한다.
+  const metadata = lookup?.registrationType === "통050001" && !lookup.linkedInstitutionKey
+    ? (await findNoticeLookup(key)) ?? lookup : lookup ?? await findNoticeLookup(key);
   const unified = metadata?.registrationType === "통050001" ? metadata : undefined;
-  const requestKey = unified ? { ...key, revision: unified.rawRevision } : key;
+  // 통합 상세 요청과 업무진행에 사용하는 연계기관 번호를 각각 확보한다.
+  const linkedInstitutionKey = unified?.linkedInstitutionKey;
+  const requestKey = unified ? {
+    number: unified.linkedInstitutionSourceNumber || key.number, revision: unified.rawRevision,
+  } : key;
   const workProgress = await fetchWorkProgress(requestKey).catch((error) => {
     const maintenance = findMaintenance(error);
     if (maintenance) throw maintenance;
@@ -263,7 +269,9 @@ export async function collectNotice(
       (lookup ? (await findNoticeLookup(key))?.scsbdMthdDtlsCrtrNo : undefined) ?? ""
     : "";
   // 공사 상세의 개발 화면과 일반 상세는 같은 제출 ID를 사용한다.
-  const raw = unified ? await fetchEtcNotice(requestKey, unified.businessCode) :
+  // 통합 키가 확인된 연계기관 공고는 기존 통합 상세보다 전용 조회를 우선한다.
+  const raw = linkedInstitutionKey ? await fetchLinkedInstitutionNotice(linkedInstitutionKey) :
+    unified ? await fetchEtcNotice(requestKey, unified.businessCode) :
     isEtc ? await fetchEtcNotice(key) : privateSource ? privateSource.raw :
     // 자체·중앙조달 HAR 공통 제출의 식별값을 전달하고 응답은 원본 구조로 보존한다.
     foreignGoods ? await postG2b(
@@ -313,13 +321,18 @@ export async function collectNotice(
   const detail = isEtc ? etcNoticeDetail(payload) : privateSource ? privateDetail :
     foreignGoods ? payload.dlBidPbancM : payload.dmItemMap;
   // 기타 상세의 별도 BM 번호는 BK 번호로 요청한 공고의 저장 키와 다르다.
-  const number = isEtc ? detail?.bidPbancUntyNo : detail?.bidPbancNo;
-  const revision = isEtc ? detail?.bidPbancUntyOrd : detail?.bidPbancOrd;
+  const number = linkedInstitutionKey ? detail?.untyBidPbancNo : isEtc ? detail?.bidPbancUntyNo : detail?.bidPbancNo;
+  const revision = linkedInstitutionKey ? detail?.untyBidPbancOrd : isEtc ? detail?.bidPbancUntyOrd : detail?.bidPbancOrd;
+  // 전용 상세의 통합 키는 원본 차수까지 비교하고 연계기관 번호로 저장할 때는 응답의 별칭도 확인한다.
+  const invalidIdentity = linkedInstitutionKey
+    ? number !== linkedInstitutionKey.number || revision !== linkedInstitutionKey.revision ||
+      (key.number === linkedInstitutionKey.number
+        ? linkedInstitutionKey.revision.padStart(3, "0") !== key.revision
+        : detail?.bidPbancUntyNo !== key.number || unified?.rawRevision.padStart(3, "0") !== key.revision)
+    : number !== key.number || !/^\d{1,3}$/.test(String(revision)) ||
+      String(revision).padStart(3, "0") !== key.revision || (unified && String(revision) !== unified.rawRevision);
   if (
-    number !== key.number ||
-    !/^\d{1,3}$/.test(String(revision)) ||
-    String(revision).padStart(3, "0") !== key.revision ||
-    (unified && String(revision) !== unified.rawRevision) ||
+    invalidIdentity ||
     (isEtc && detail?.prcmBsneSeCd !== (unified?.businessCode ?? etcNoticeBusinessCode)) ||
     (construction && detail?.prcmBsneSeCd !== constructionBusinessCode) ||
     // 기술용역 응답에 업무구분이 있으면 요청 유형과 일치해야 한다.
@@ -422,6 +435,9 @@ export async function collectNotice(
     technicalService: technicalService ? true : undefined,
     // 외자 전용 상세를 수집한 저장본에만 전용 화면을 활성화한다.
     foreignGoods: foreignGoods ? true : undefined,
+    // 같은 통합 맵을 쓰는 이전 상세와 구분하고 연계기관 별칭의 원본 차수를 검증용으로 저장한다.
+    linkedInstitution: linkedInstitutionKey ? true : undefined,
+    linkedInstitutionSourceRevision: linkedInstitutionKey ? unified?.rawRevision : undefined,
     // 이전에 일반 상세로 수집한 공사 공고의 화면을 구별할 수 있도록 수집 출처를 저장한다.
     construction: construction ? {
       specifications: specifications.status === "fulfilled" ? specifications.value : undefined,
