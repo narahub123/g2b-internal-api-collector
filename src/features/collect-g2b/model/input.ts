@@ -1,6 +1,16 @@
 import type { NoticeKey } from '@/entities/notice';
 
-export type NoticeLookup = { registrationType: string; businessCode: string; rawRevision: string };
+/** 목록에서 확인한 상세 조회 경로와 외자 상세 요청에 필요한 기준번호를 전달한다. */
+export type NoticeLookup = {
+  // 통합 공고와 일반 공고의 상세 진입 경로를 구분하는 등록 유형이다.
+  registrationType: string;
+  // 목록이 제공하는 상세 조회 대상의 업무구분이다.
+  businessCode: string;
+  // 전용 경로에서 그대로 사용하는 목록 응답의 차수다.
+  rawRevision: string;
+  // 외자 목록의 공고별 낙찰방법 세부기준번호다. 목록에 값이 없으면 빈 문자열을 보관한다.
+  scsbdMthdDtlsCrtrNo?: string;
+};
 export type CollectNoticeInput = NoticeKey & { methodCode: string; lookup?: NoticeLookup };
 
 /** 단건 요청의 필수값을 확인하고 기존 큐와 같은 세 자리 저장 차수를 만든다. */

@@ -50,11 +50,12 @@ export function noticeFields(raw: unknown) {
     (typeof raw === "string" ? JSON.parse(raw) : null) ?? {};
   const detail = noticeDetail(payload ?? {});
   const isEtc = Boolean(etcNoticeDetail(payload ?? {}));
+  // 외자 전용 응답은 일정과 구매 물품을 독립 배열에 제공한다.
+  const isForeign = Boolean(payload?.dlBidPbancM);
   const business = resolveG2bBusiness(detail.prcmBsneSeCd, detail.prcmBsneSeNm);
   // 같은 시작 코드가 공동수급협정서에도 있으므로 입찰서 제출 종료 코드로 행을 구분한다.
-  const schedule = Array.isArray(payload?.dmItemList1)
-    ? payload.dmItemList1
-    : [];
+  const rows = isForeign ? payload.dlBidPgstL : payload?.dmItemList1;
+  const schedule = Array.isArray(rows) ? rows : [];
   const submission =
     schedule.find((item) => item?.endDtNm === "BIDPBANC_SLPRRCPTDDLNDT") ??
     schedule.find(
@@ -67,7 +68,7 @@ export function noticeFields(raw: unknown) {
       ? Number(budget)
       : null;
   const agencies = [isEtc ? detail.dmstNm : detail.dmstUntyGrpNm];
-  for (const key of ["dmItemList2", "dmItemItemList"]) {
+  for (const key of ["dmItemList2", "dmItemItemList", "dlBidPbancItemL"]) {
     if (Array.isArray(payload?.[key])) {
       agencies.push(...payload[key].map((item) => item?.dmstUntyGrpNm));
     }
@@ -77,8 +78,8 @@ export function noticeFields(raw: unknown) {
     detail.rgnLmtYn === "N" && cleanText(detail.rgnLmtYnNm) === "해당없음";
   return JSON.stringify({
     posted: sortDate(detail.pbancPstgDt),
-    submission: sortDate(isEtc ? detail.slprRcptBgngDt : submission?.startDt),
-    deadline: sortDate(isEtc ? detail.slprRcptDdlnDt : submission?.endDt),
+    submission: sortDate(isEtc || isForeign ? detail.slprRcptBgngDt : submission?.startDt),
+    deadline: sortDate(isEtc || isForeign ? detail.slprRcptDdlnDt : submission?.endDt),
     sortTitle: cleanText(title || detail.bidPbancNm) || null,
     agencies: [...new Set(agencies.map(cleanText).filter(Boolean))],
     budget: Number.isFinite(amount) ? amount : null,
@@ -105,6 +106,14 @@ export function openNoticeList(db: G2bDatabase) {
     WHERE kind = ? AND (CASE WHEN ? THEN visible ELSE total END) > 0
     ORDER BY ${regionOrder}
   `);
+  // 기존 선택지 집계가 읽지 않는 외자 전용 원본은 목록의 업무구분 인덱스로 존재 여부만 확인한다.
+  const businessValue = postgres ? "(public.g2b_search_json(fields) ->> 'business')" : "json_extract(fields, '$.business')";
+  // 사용자 목록에서는 기존과 같이 모의 공고를 업무구분 선택지에 포함하지 않는다.
+  const foreignGoodsChoice = db.prepare(`
+    SELECT 1 AS available FROM g2b_notice_list
+    WHERE ${businessValue} = '02' AND (? = 0 OR is_mock = 0)
+    LIMIT 1
+  `);
 
   return {
     /**
@@ -119,6 +128,12 @@ export function openNoticeList(db: G2bDatabase) {
         const [code, label] = JSON.parse(String(value));
         const business = resolveG2bBusiness(code, label);
         if (business) options.set(business.code ?? business.label, business.label);
+      }
+      // 기존 집계에서 외자가 확인되지 않으면 전용 저장본을 포함한 파생 목록을 확인한다.
+      if (!options.has("02") && await foreignGoodsChoice.get(Number(excludeMockNotices))) {
+        // 다른 업무와 같은 표시 명칭을 적용한다.
+        const foreignGoods = resolveG2bBusiness("02", undefined);
+        if (foreignGoods) options.set("02", foreignGoods.label);
       }
       return [...options].map(([value, label]) => ({ value, label }))
         .sort((a, b) => a.label.localeCompare(b.label, "ko"));

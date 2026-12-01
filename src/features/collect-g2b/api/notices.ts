@@ -28,6 +28,22 @@ import type { NoticeLookup } from "../model/input";
 // 공고 상세 화면의 submission 식별자 접두사.
 const submissionPrefix = "FIUA027_01_wframe_popupCnts_bidPbancWfrm_mainWframe_";
 
+// 외자 상세 제출에서 웹스퀘어가 빈 문자열로 보내는 요청 맵의 필드다.
+const foreignGoodsEmptyRequestFields = [
+  "prcmMthoSeCd", "pbancSttsNm", "bidPbancPgstCd", "pbancKndNm", "emrgPbancYn", "lastPbancYn",
+  "pbancPstgDt", "bidPbancNoOrd", "ctrtDmndRcptNo", "ctrtDmndRcptNoOrd", "bidPbancNm",
+  "pbancInstUntyGrpNm", "dmstUntyGrpNm", "specRlsDt", "bfSpecRegNo", "bidMthdCd", "bidMthdNm",
+  "lcrtTyCd", "scsbdMthdCd", "scsbdMthdNm", "stdCtrtMthdCd", "stdCtrtMthdNm", "oderPlanUntyNo",
+  "bidDepoPayTermDt", "athmDocSbmsnDdlnDt", "dmstcOvrsSeNm", "usrDocNoVal", "frstAtmgNm",
+  "bidBlffNm", "pbancPicNm", "pbancPicDeptNm", "pbancPicTlphNo", "slprRcptBgngDt", "slprRcptDdlnDt",
+  "onbsPrnmntDt", "onbsPlacNm", "rbidPrmsYn", "bidQlfcRegDt", "rschDvlpItemYn", "itemPbancUntyAtchFileNo",
+  "bidDepoPayYn", "rfpNo", "rfpOrd", "relaPbancList", "ctrtTyCdNm", "pbancNdcsYn", "evlMaagSeCd",
+  "evlMaagSeNm", "evlSysUtztnYn", "evlSysUtztnYnNm", "evlDocSbmsnElctHdwrSeCd", "evlDocSbmsnElctHdwrSeNm",
+  "evlDocSbmsnBgngDt", "evlDocSbmsnDdlnDt", "evlPrgrsOnofSeCd", "evlPrgrsOnofSeNm", "techAbltEvlRt",
+  "bidPrceEvlRt", "stbltCrtrScr", "rfpSbmsnDocTyNm", "evlPlacNm", "evlTyEachCnt01", "scsbdMthdDtlsNm",
+  "blndEvlAplcnYn", "blndEvlAplcnNm",
+] as const;
+
 /**
  * 제안요청 상세의 첨부 목록을 세션이 포함된 요청으로 조회한다.
  *
@@ -239,9 +255,30 @@ export async function collectNotice(
   const construction = !isEtc && !privateSource && knownCode === constructionBusinessCode;
   // 기술용역으로 확인된 공고는 통합검색 화면과 같은 전용 상세 제출을 사용한다.
   const technicalService = !isEtc && !privateSource && knownCode === "05";
+  // 일반 상세 대상 중 업무구분이 물품 외자로 확인된 공고만 전용 제출로 조회한다.
+  const foreignGoods = !isEtc && !privateSource && knownCode === "02";
+  // 기준번호를 기록하기 전에 큐에 들어간 외자 공고만 같은 번호와 차수의 목록 행을 다시 확인한다.
+  const foreignGoodsCriteria = foreignGoods
+    ? metadata?.scsbdMthdDtlsCrtrNo ??
+      (lookup ? (await findNoticeLookup(key))?.scsbdMthdDtlsCrtrNo : undefined) ?? ""
+    : "";
   // 공사 상세의 개발 화면과 일반 상세는 같은 제출 ID를 사용한다.
   const raw = unified ? await fetchEtcNotice(requestKey, unified.businessCode) :
     isEtc ? await fetchEtcNotice(key) : privateSource ? privateSource.raw :
+    // 자체·중앙조달 HAR 공통 제출의 식별값을 전달하고 응답은 원본 구조로 보존한다.
+    foreignGoods ? await postG2b(
+      "/pn/pnp/pnpe/BidPbac/selectFrcpBidPbacDtlInfo.do",
+      submissionPrefix + "sbmBidPbacRqdc",
+      {
+        dlBidPbancM: {
+          ...Object.fromEntries(foreignGoodsEmptyRequestFields.map((field) => [field, ""])),
+          bidPbancNo: key.number,
+          bidPbancOrd: key.revision,
+          prcmBsneSeCd: "02",
+          scsbdMthdDtlsCrtrNo: foreignGoodsCriteria,
+        },
+      },
+    ) :
     // 기술용역 상세 조회는 HAR에서 실제 값이 들어 있는 공고번호와 차수를 전달한다.
     technicalService ? await postG2b(
       "/pn/pnp/pnpe/TechBidPbac/selectTechAnncMngV.do",
@@ -272,7 +309,9 @@ export async function collectNotice(
       dmstUntyGrpNm: privateDetail?.grpNm,
     },
   } : raw;
-  const detail = isEtc ? etcNoticeDetail(payload) : privateSource ? privateDetail : payload.dmItemMap;
+  // 전용 응답은 일반 상세와 다른 맵에 공고 식별자 및 부가 조회 키를 제공한다.
+  const detail = isEtc ? etcNoticeDetail(payload) : privateSource ? privateDetail :
+    foreignGoods ? payload.dlBidPbancM : payload.dmItemMap;
   // 기타 상세의 별도 BM 번호는 BK 번호로 요청한 공고의 저장 키와 다르다.
   const number = isEtc ? detail?.bidPbancUntyNo : detail?.bidPbancNo;
   const revision = isEtc ? detail?.bidPbancUntyOrd : detail?.bidPbancOrd;
@@ -285,10 +324,13 @@ export async function collectNotice(
     (construction && detail?.prcmBsneSeCd !== constructionBusinessCode) ||
     // 기술용역 응답에 업무구분이 있으면 요청 유형과 일치해야 한다.
     (technicalService && detail?.prcmBsneSeCd != null && detail.prcmBsneSeCd !== "" && detail.prcmBsneSeCd !== "05") ||
+    // 외자 응답에 업무구분이 제공되면 전용 요청의 업무구분과 일치해야 한다.
+    (foreignGoods && detail?.prcmBsneSeCd != null && detail.prcmBsneSeCd !== "" && detail.prcmBsneSeCd !== "02") ||
     typeof detail?.bidPbancNm !== "string" ||
     !detail.bidPbancNm.trim()
   ) {
-    const detailField = isEtc ? "dlUntyBidPbancM" : privateSource ? "result.bidPbancMap" : "dmItemMap";
+    // 실패 이력에서 실제 검증한 응답 맵을 확인할 수 있도록 경로를 선택한다.
+    const detailField = isEtc ? "dlUntyBidPbancM" : privateSource ? "result.bidPbancMap" : foreignGoods ? "dlBidPbancM" : "dmItemMap";
     const field = typeof detail?.bidPbancNm !== "string" || !detail.bidPbancNm.trim()
       ? `${detailField}.bidPbancNm` : detailField;
     throw collectionValidationError("요청한 공고의 상세 응답을 받지 못했습니다.", field, key, { number, revision });
@@ -378,6 +420,8 @@ export async function collectNotice(
     unavailable: [],
     // 이전 일반 상세 자료와 전용 API 원본으로 수집한 기술용역 자료를 구별한다.
     technicalService: technicalService ? true : undefined,
+    // 외자 전용 상세를 수집한 저장본에만 전용 화면을 활성화한다.
+    foreignGoods: foreignGoods ? true : undefined,
     // 이전에 일반 상세로 수집한 공사 공고의 화면을 구별할 수 있도록 수집 출처를 저장한다.
     construction: construction ? {
       specifications: specifications.status === "fulfilled" ? specifications.value : undefined,

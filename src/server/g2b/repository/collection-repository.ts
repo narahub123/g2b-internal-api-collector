@@ -18,7 +18,8 @@ function usableNotice(notice: Notice | null, { number, revision }: NoticeKey) {
   const payload = notice?.payload;
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
   const etc = etcNoticeDetail(payload);
-  const detail = etc ?? payload.dmItemMap;
+  // 수집 때 검증한 외자 원본도 같은 번호와 차수 조건으로 읽는다.
+  const detail = etc ?? payload.dmItemMap ?? payload.dlBidPbancM;
   if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return null;
   const fields = detail as Record<string, unknown>;
   const detailNumber = etc ? fields.bidPbancUntyNo : fields.bidPbancNo;
@@ -74,7 +75,8 @@ export function openG2bRepository(db: G2bDatabase): G2bRepository {
   const list = db.prepare(`
     SELECT number, revision, collected_at AS "collectedAt", ${jsonValue("data", "title")} AS title,
       CAST(COALESCE(${jsonValue("data", "payload.dlUntyBidPbancM.prcmBsneSeCd")},
-        ${jsonValue("data", "payload.dmItemMap.prcmBsneSeCd")}) AS TEXT) AS "businessCode",
+        ${jsonValue("data", "payload.dmItemMap.prcmBsneSeCd")},
+        ${jsonValue("data", "payload.dlBidPbancM.prcmBsneSeCd")}) AS TEXT) AS "businessCode",
       CAST(${jsonValue("data", "payload.dmItemMap.prcmBsneSeNm")} AS TEXT) AS "businessLabel"
     FROM notices WHERE ${validNotice} ORDER BY collected_at DESC, number, revision
   `);
@@ -133,7 +135,8 @@ export function openG2bRepository(db: G2bDatabase): G2bRepository {
     WHERE CASE WHEN ${validNotice} THEN coalesce(
       ${jsonValue("data", "orderPlanNumber")},
       nullif(trim(${jsonValue("data", "payload.dmItemMap.oderPlanUntyNo")}), ''),
-      trim(${jsonValue("data", "payload.dmItemMap.oderPlanNo")})
+      nullif(trim(${jsonValue("data", "payload.dmItemMap.oderPlanNo")}), ''),
+      trim(${jsonValue("data", "payload.dlBidPbancM.oderPlanUntyNo")})
     ) = ? END
     ORDER BY number, revision
   `);

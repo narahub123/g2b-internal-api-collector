@@ -42,11 +42,14 @@ export function privateNoticeResult(payload: Record<string, unknown>) {
 
 /**
  * 업무별 상세 데이터 맵에서 원본 공고 필드를 읽는다.
- * @returns 일반 또는 기타 상세 필드. 맵이 없으면 빈 객체.
+ * @param payload 저장된 공고 상세 API 응답.
+ * @returns 일반·외자·기타 상세 필드. 맵이 없으면 빈 객체.
  */
 export function noticeDetail(payload: Record<string, unknown>) {
+  // 일반 상세 구조를 우선 유지하고 외자 전용 맵은 별도 원본 경로에서 읽는다.
   return etcNoticeDetail(payload) ??
-    (payload.dmItemMap as Record<string, unknown> | undefined) ?? {};
+    (payload.dmItemMap as Record<string, unknown> | undefined) ??
+    (payload.dlBidPbancM as Record<string, unknown> | undefined) ?? {};
 }
 
 /**

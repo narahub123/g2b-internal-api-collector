@@ -119,7 +119,8 @@ export async function queryNoticePage(db: G2bDatabase, query: NoticeListQuery, o
     SELECT paged.number, paged.revision, paged.opening_revision AS "openingRevision",
       paged.collected_at AS "collectedAt", ${postgres ? "public.g2b_search_json(saved.data) ->> 'title'" : "json_extract(saved.data, '$.title')"} AS title,
       CAST(COALESCE(${postgres ? "public.g2b_search_json(saved.data) #>> '{payload,dlUntyBidPbancM,prcmBsneSeCd}'" : "json_extract(saved.data, '$.payload.dlUntyBidPbancM.prcmBsneSeCd')"},
-        ${postgres ? "public.g2b_search_json(saved.data) #>> '{payload,dmItemMap,prcmBsneSeCd}'" : "json_extract(saved.data, '$.payload.dmItemMap.prcmBsneSeCd')"}) AS TEXT) AS "businessCode",
+        ${postgres ? "public.g2b_search_json(saved.data) #>> '{payload,dmItemMap,prcmBsneSeCd}'" : "json_extract(saved.data, '$.payload.dmItemMap.prcmBsneSeCd')"},
+        ${postgres ? "public.g2b_search_json(saved.data) #>> '{payload,dlBidPbancM,prcmBsneSeCd}'" : "json_extract(saved.data, '$.payload.dlBidPbancM.prcmBsneSeCd')"}) AS TEXT) AS "businessCode",
       ${postgres ? "public.g2b_search_json(saved.data) #>> '{payload,dmItemMap,prcmBsneSeNm}'" : "json_extract(saved.data, '$.payload.dmItemMap.prcmBsneSeNm')"} AS "businessLabel",
       attempt.id, attempt.started_at AS "startedAt", attempt.status, attempt.error, attempt.diagnostics,
       paged.sortValue AS "sortValue", totals.total, totals.collected, ${selected} AS "selectedCount"

@@ -40,7 +40,8 @@ export function orderPlanFiles(plan: OrderPlan) {
  * @returns 통합 발주계획번호 또는 기존 상세에 기록된 발주계획번호. 둘 다 비어 있으면 undefined.
  */
 export function getNoticeOrderPlanNumber(payload: Record<string, unknown>) {
-  const detail = payload.dmItemMap as Record<string, unknown> | undefined;
+  // 외자 전용 응답에도 같은 발주계획 키가 전용 공고 맵에 있다.
+  const detail = (payload.dmItemMap ?? payload.dlBidPbancM) as Record<string, unknown> | undefined;
   for (const number of [detail?.oderPlanUntyNo, detail?.oderPlanNo]) {
     if (typeof number === "string" && /^[A-Z0-9-]{1,30}$/.test(number.trim())) {
       return number.trim();

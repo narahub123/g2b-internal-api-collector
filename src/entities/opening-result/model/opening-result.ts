@@ -150,9 +150,14 @@ export function openingResultQuery(
   };
 }
 
-/** 개찰차수 및 분류 기준으로 중복을 제거한 조회 조건. */
+/**
+ * 공고의 진행현황 행에서 업무별 상세 맵을 사용해 개찰 조회 조건을 구성한다.
+ * @param payload 일반 또는 외자 전용 상세 원본.
+ * @returns 개찰차수와 분류 기준으로 중복을 제거한 조회 조건.
+ */
 export function openingResultQueries(payload: Record<string, unknown>) {
-  const notice = payload.dmItemMap as Record<string, unknown> | undefined;
+  // 외자 진행현황도 전용 공고 맵의 식별값으로 기존 개찰 조회 경로를 사용한다.
+  const notice = (payload.dmItemMap ?? payload.dlBidPbancM) as Record<string, unknown> | undefined;
   const rows = payload.dlBidBasePgstL;
   const queries = new Map<string, OpeningResultQuery>();
   if (!notice || !Array.isArray(rows)) return [];
