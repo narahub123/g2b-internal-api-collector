@@ -63,6 +63,17 @@ test('잘못된 기간은 요청 전에 거부하고 정상 빈 목록은 성공
   assert.deepEqual(await listNoticePeriodTargets(start, start, f.dependencies), []);
 });
 
+/** 기간 수집의 외자 큐 입력에 같은 공고 행의 세부기준번호가 전달되는지 확인한다. */
+test('기간 목록은 외자 공고의 낙찰방법 세부기준번호를 큐 입력에 담는다', async () => {
+  // 외자 목록 HAR에서 확인한 번호와 기준번호로 목록 응답을 구성한다.
+  const f = fixture([row('R26BK01868370', '2026/11/11 23:59', {
+    prcmBsneSeCd: '02', untyBidPbancRegTyCd: '통050002', scsbdMthdDtlsCrtrNo: '00120',
+  })], [], []);
+  // 선행 0을 포함한 기준번호가 후속 상세 수집 입력에 보존되는지 확인한다.
+  const [target] = await listNoticePeriodTargets(start, end, f.dependencies);
+  assert.equal(target.lookup.scsbdMthdDtlsCrtrNo, '00120');
+});
+
 test('통신 오류와 429를 같은 페이지에서 재시도한다', async () => {
   const f = fixture(new TypeError('fetch failed'), new Response(null, { status: 429, headers: { 'Retry-After': '7' } }), []);
   assert.deepEqual(await listNoticePeriodTargets(start, start, f.dependencies), []);

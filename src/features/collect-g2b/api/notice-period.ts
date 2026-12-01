@@ -173,11 +173,24 @@ function parseRow(value: unknown) {
   return { target: { ...input, title, lookup: readLookup(row) }, minute, key: `${input.number}/${input.revision}` };
 }
 
+/**
+ * 목록 행에서 상세 경로와 외자 전용 제출에 사용할 값을 읽는다.
+ * @param row 공고번호와 차수가 확인된 목록 응답 행.
+ * @returns 필수 식별값이 있는 행의 조회 정보. 식별값이 빠지면 undefined.
+ */
 function readLookup(row: Record<string, unknown>): NoticeLookup | undefined {
-  const { untyBidPbancRegTyCd, prcmBsneSeCd, bidPbancUntyOrd } = row;
+  // 조회 경로 식별자와 외자 공고별 기준번호를 목록 원본에서 읽는다.
+  const { untyBidPbancRegTyCd, prcmBsneSeCd, bidPbancUntyOrd, scsbdMthdDtlsCrtrNo } = row;
+  // 기본 조회 정보가 있는 행에서만 업무별 상세 요청 값을 구성한다.
   if (typeof untyBidPbancRegTyCd === "string" && untyBidPbancRegTyCd &&
       typeof prcmBsneSeCd === "string" && prcmBsneSeCd && typeof bidPbancUntyOrd === "string") {
-    return { registrationType: untyBidPbancRegTyCd, businessCode: prcmBsneSeCd, rawRevision: bidPbancUntyOrd };
+    // 외자 기준번호는 선행 0을 보존하고 원본 값이 없으면 빈 요청값으로 전달한다.
+    return {
+      registrationType: untyBidPbancRegTyCd, businessCode: prcmBsneSeCd, rawRevision: bidPbancUntyOrd,
+      ...(prcmBsneSeCd === "02" ? {
+        scsbdMthdDtlsCrtrNo: typeof scsbdMthdDtlsCrtrNo === "string" ? scsbdMthdDtlsCrtrNo : "",
+      } : {}),
+    };
   }
 }
 

@@ -13,7 +13,8 @@ export type PriorSpec = {
  * @returns 연결된 사전규격 번호 또는 undefined.
  */
 export function getNoticePriorSpecNumber(payload: Record<string, unknown>) {
-  const detail = payload.dmItemMap as Record<string, unknown> | undefined;
+  // 외자 전용 상세의 사전규격 등록번호도 동일한 관계 키로 읽는다.
+  const detail = (payload.dmItemMap ?? payload.dlBidPbancM) as Record<string, unknown> | undefined;
   const spec = payload.dlBfSpecM as Record<string, unknown> | undefined;
   return g2bNumber(detail?.bfSpecRegNo) ?? g2bNumber(spec?.bfSpecRegNo);
 }

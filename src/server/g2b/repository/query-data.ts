@@ -29,7 +29,8 @@ function fieldsForSearch(raw: string) {
 
 /** 공고 원본과 함께 쓸 검색·연결·상세 검증 값을 계산한다. */
 export function noticeQueryData(notice: Notice, usable: boolean): string {
-  const detail = notice.payload?.dmItemMap as Record<string, unknown> | undefined;
+  // 외자 전용 원본도 개찰 목록의 기관과 업무구분 조회값을 계산하는 데 사용한다.
+  const detail = (notice.payload?.dmItemMap ?? notice.payload?.dlBidPbancM) as Record<string, unknown> | undefined;
   const raw = JSON.stringify(notice);
   const linkedCode = typeof detail?.prcmBsneSeCd === "string" || typeof detail?.prcmBsneSeCd === "number"
     ? String(detail.prcmBsneSeCd).replace(/^ +| +$/g, "") : "";

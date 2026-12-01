@@ -3,7 +3,8 @@ import { noticeBaseAmountRows } from "./base-amount";
 import type { Notice } from "./types";
 import { constructionSectionOrder, getConstructionNoticeSections } from "./construction-notice-display";
 import { getTechnicalServiceSections, technicalServiceSectionOrder } from "./technical-service-notice-display";
-import { etcNoticeDetail, noticeAttachmentGroup, privateNoticeResult } from "./notice-detail";
+import { etcNoticeDetail, noticeAttachmentGroup, noticeDetail, privateNoticeResult } from "./notice-detail";
+import { getForeignGoodsNoticeSections } from "./foreign-goods-notice-display";
 import { attachmentGroup, publicAttachmentFiles } from "@/shared/model/g2b/g2b-attachments";
 import { getNoticeOrderPlanNumber } from "@/entities/order-plan/model/order-plan";
 import { getNoticePriorSpecNumber } from "@/entities/prior-spec/model/prior-spec";
@@ -123,7 +124,8 @@ export function getPublicProposalRows(
   payload: RecordValue,
   documents: Notice["documents"],
 ) {
-  if (record(payload.dmItemMap).scsbdMthdCd !== "낙030005") return [];
+  // 전용 외자 상세도 원본 상세 맵의 낙찰방법으로 공개 제안요청 여부를 판별한다.
+  if (noticeDetail(payload).scsbdMthdCd !== "낙030005") return [];
   const proposalList = documents?.proposal?.dlUntyAtchFileL;
   const rows = Array.isArray(proposalList) ? proposalList.map(record) : [];
   // 나라장터의 제안요청 표는 기타문서만 같은 분류의 여러 건을 표시한다.
@@ -330,7 +332,8 @@ export function getNoticeAttachmentFiles(
         href: file.downloadable ? attachmentDownloadUrl(downloadKey, { atchFileSqno: file.seq }) : undefined,
       }));
   }
-  const detail = record(payload.dmItemMap);
+  // 외자 전용 상세에서도 공고 식별값을 읽어 기존 첨부 주소를 구성한다.
+  const detail = noticeDetail(payload);
   return documentRows(documents).map((row) => {
     const source: RecordValue = row;
     const href = attachmentDownloadUrl(detail, source);
@@ -357,7 +360,8 @@ export function getNoticeProposalFiles(
   payload: RecordValue,
   documents: Notice["documents"],
 ) {
-  const detail = record(payload.dmItemMap);
+  // 공개 제안요청 파일 주소는 외자 전용 맵에서도 같은 공고 식별자를 사용한다.
+  const detail = noticeDetail(payload);
 
   return getPublicProposalRows(payload, documents).map((row, index) => {
     // 기존 제안요청 문서 다운로드 라우트와 API에서 받은 파일번호·순번을 유지한다.
@@ -465,9 +469,14 @@ export function getRelatedNoticeKeys(payload: RecordValue) {
     });
   }
   // 기술용역은 원본 화면에서 관련공고 데이터 목록을 순서대로 렌더링한다.
-  if (record(payload.dmItemMap).prcmBsneSeCd === "05" && Array.isArray(payload.dmRelaPbancList)) {
+  // 외자 전용 상세는 관련공고 배열을 공고 맵 안에 제공한다.
+  const foreignRelated = record(payload.dlBidPbancM).relaPbancList;
+  // 기술용역과 외자 배열의 공고번호·차수 형식이 같아 공통 변환을 사용한다.
+  const relatedList = Array.isArray(foreignRelated) ? foreignRelated :
+    record(payload.dmItemMap).prcmBsneSeCd === "05" ? payload.dmRelaPbancList : undefined;
+  if (Array.isArray(relatedList)) {
     // 유효한 번호와 차수만 상세 이동 링크로 변환한다.
-    return payload.dmRelaPbancList.flatMap((item) => {
+    return relatedList.flatMap((item) => {
       // 배열의 공고번호와 차수는 별도 필드로 제공된다.
       const { bidPbancNo, bidPbancOrd } = record(item);
       const number = g2bNumber(bidPbancNo);
@@ -505,7 +514,9 @@ export function getNoticeDisplay(
   const etc = etcNoticeDetail(payload);
   if (etc) return etcNoticeSections(etc);
   // 공고 기본정보·안내정보·평가정보를 각각 원본 응답에서 분리한다.
-  const detail = record(payload.dmItemMap);
+  const detail = noticeDetail(payload);
+  // 예전 일반 상세 저장본은 계속 일반 화면을 사용하고 전용 원본 맵이 있는 저장본만 전환한다.
+  const foreignGoods = documents?.foreignGoods === true && payload.dlBidPbancM !== undefined;
   const guide = record(payload.dmItemGuidMap);
   const evaluation = record(payload.dmEvlStepMap);
   // 전용 수집 여부를 확인해 과거에 저장된 공사의 일반 상세 표시를 보존한다.
@@ -940,6 +951,11 @@ export function getNoticeDisplay(
       (attachment) => attachmentDownloadUrl(detail, attachment),
     ),
   ].filter((entry) => entry.rows.length > 0);
+
+  // 외자 화면은 일반 섹션 정의 대신 검증한 전용 순서를 사용하고 첨부·제안요청 표를 재사용한다.
+  if (foreignGoods) {
+    return getForeignGoodsNoticeSections(payload, { fields, table, record }, relatedNotices, openingResultPath, tables);
+  }
 
   // 필드 섹션과 표 섹션을 제목으로 합쳐 최종 표시 순서를 적용한다.
   // 공사 화면도 일정·기초금액·지명업체·연관정보·개찰·기본 첨부는 공용 빌더를 재사용한다.

@@ -32,6 +32,8 @@ export type Notice = NoticeSummary & {
   documents?: {
     // 기술용역 전용 상세 API에서 수집한 공고에만 저장하는 표시 출처다.
     technicalService?: true;
+    // 물품 외자 전용 상세 API 응답으로 저장한 공고를 구분한다.
+    foreignGoods?: true;
     // 공사 전용 상세 수집 여부와 규격서 목록 원본을 저장한다. 목록이 없어도 전용 상세임을 구분한다.
     construction?: {
       // 세부심사요령·조사내역서·물량내역서 조회의 원본 목록이다.
