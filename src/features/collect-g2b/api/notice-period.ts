@@ -180,13 +180,21 @@ function parseRow(value: unknown) {
  */
 function readLookup(row: Record<string, unknown>): NoticeLookup | undefined {
   // 조회 경로 식별자와 외자 공고별 기준번호를 목록 원본에서 읽는다.
-  const { untyBidPbancRegTyCd, prcmBsneSeCd, bidPbancUntyOrd, scsbdMthdDtlsCrtrNo } = row;
+  const { untyBidPbancRegTyCd, prcmBsneSeCd, bidPbancUntyNo, bidPbancUntyOrd,
+    untyBidPbancNo, untyBidPbancOrd, scsbdMthdDtlsCrtrNo } = row;
   // 기본 조회 정보가 있는 행에서만 업무별 상세 요청 값을 구성한다.
   if (typeof untyBidPbancRegTyCd === "string" && untyBidPbancRegTyCd &&
       typeof prcmBsneSeCd === "string" && prcmBsneSeCd && typeof bidPbancUntyOrd === "string") {
     // 외자 기준번호는 선행 0을 보존하고 원본 값이 없으면 빈 요청값으로 전달한다.
     return {
       registrationType: untyBidPbancRegTyCd, businessCode: prcmBsneSeCd, rawRevision: bidPbancUntyOrd,
+      // XML연계등록 행의 통합 키는 목록에 노출된 연계기관 공고 키와 별도로 보존한다.
+      ...(untyBidPbancRegTyCd === "통050001" && typeof untyBidPbancNo === "string" &&
+        untyBidPbancNo.trim() && typeof untyBidPbancOrd === "string" && /^\d{1,3}$/.test(untyBidPbancOrd)
+        ? {
+          linkedInstitutionKey: { number: untyBidPbancNo, revision: untyBidPbancOrd },
+          linkedInstitutionSourceNumber: typeof bidPbancUntyNo === "string" ? bidPbancUntyNo : undefined,
+        } : {}),
       ...(prcmBsneSeCd === "02" ? {
         scsbdMthdDtlsCrtrNo: typeof scsbdMthdDtlsCrtrNo === "string" ? scsbdMthdDtlsCrtrNo : "",
       } : {}),
@@ -212,9 +220,16 @@ export async function findNoticeLookup(key: NoticeKey): Promise<NoticeLookup | u
     if (seen.has(signature)) throw new Error("공고번호 조회에서 같은 페이지가 반복되었습니다.");
     seen.add(signature);
     for (const row of rows) {
-      const revision = row?.bidPbancUntyOrd;
-      if (row?.bidPbancUntyNo !== key.number || typeof revision !== "string" ||
-          !/^\d{1,3}$/.test(revision) || revision.padStart(3, "0") !== key.revision) continue;
+      // 연계기관 번호와 통합번호 각각의 차수를 사용해 같은 행의 별칭을 찾는다.
+      const sourceRevision = row?.bidPbancUntyOrd;
+      const unifiedRevision = row?.untyBidPbancOrd;
+      const sourceMatch = row?.bidPbancUntyNo === key.number && typeof sourceRevision === "string" &&
+        /^\d{1,3}$/.test(sourceRevision) && sourceRevision.padStart(3, "0") === key.revision;
+      const unifiedMatch = row?.untyBidPbancRegTyCd === "통050001" && row?.untyBidPbancNo === key.number &&
+        typeof unifiedRevision === "string" && /^\d{1,3}$/.test(unifiedRevision) &&
+        unifiedRevision.padStart(3, "0") === key.revision;
+      // 번호와 차수가 같은 번호 체계에서 일치할 때만 기존 중복 검사에 포함한다.
+      if (!sourceMatch && !unifiedMatch) continue;
       if (matched) throw new Error("같은 공고번호와 차수의 목록 행이 여러 개입니다.");
       matched = true;
       lookup = readLookup(row);
@@ -291,8 +306,11 @@ function createPageReader(dependencies: Dependencies) {
       details: { "조회 일자": date, "시작 행": startIndex } };
     let retries = 0;
     let refreshed = false;
+    // 연계기관의 나라장터 BM 번호는 통합번호 검색 필드로 조회한다.
+    const unifiedNumber = /^[RT]\d{2}BM\d+$/.test(number);
     const body = JSON.stringify({ dlBidPbancLstM: {
-      ...searchConditions, bidPbancNo: number, fromBidDt: date, toBidDt: date, startIndex, endIndex: startIndex + pageSize - 1,
+      ...searchConditions, bidPbancNo: unifiedNumber ? "" : number, untyBidPbancNo: unifiedNumber ? number : "",
+      fromBidDt: date, toBidDt: date, startIndex, endIndex: startIndex + pageSize - 1,
     } });
     for (;;) {
       let response: Response;

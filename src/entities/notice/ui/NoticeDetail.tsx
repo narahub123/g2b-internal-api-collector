@@ -369,7 +369,8 @@ export async function NoticeDetail({
                   {section.note}
                 </p>
               )}
-              {title === "파일첨부" ? (
+              {/* 연계기관의 첨부파일 섹션에도 기존 공개 문서 표를 표시한다. */}
+              {title === "파일첨부" || (notice.documents?.linkedInstitution && title === "첨부파일") ? (
                 <AttachmentTable
                   files={attachmentFiles}
                   getAttachmentPreview={previewLookup && ((seq) => attachmentPdfBySeq.get(seq))}

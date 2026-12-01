@@ -34,6 +34,10 @@ export type Notice = NoticeSummary & {
     technicalService?: true;
     // 물품 외자 전용 상세 API 응답으로 저장한 공고를 구분한다.
     foreignGoods?: true;
+    // 연계기관 전용 상세로 수집한 원본을 구분한다.
+    linkedInstitution?: true;
+    // 전용 상세가 제공하지 않는 연계기관 번호의 차수를 목록 원본 그대로 보관한다.
+    linkedInstitutionSourceRevision?: string;
     // 공사 전용 상세 수집 여부와 규격서 목록 원본을 저장한다. 목록이 없어도 전용 상세임을 구분한다.
     construction?: {
       // 세부심사요령·조사내역서·물량내역서 조회의 원본 목록이다.

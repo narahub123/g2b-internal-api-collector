@@ -8,6 +8,10 @@ export type NoticeLookup = {
   businessCode: string;
   // 전용 경로에서 그대로 사용하는 목록 응답의 차수다.
   rawRevision: string;
+  // 연계기관 공고의 상세 API에 보내는 나라장터 통합번호와 원본 차수다.
+  linkedInstitutionKey?: NoticeKey;
+  // 통합번호로 직접 조회할 때도 기존 업무진행 조회에 사용할 연계기관 공고번호다.
+  linkedInstitutionSourceNumber?: string;
   // 외자 목록의 공고별 낙찰방법 세부기준번호다. 목록에 값이 없으면 빈 문자열을 보관한다.
   scsbdMthdDtlsCrtrNo?: string;
 };
