@@ -14,7 +14,7 @@ import { openingResultDisplayColumns } from "./opening-result-list-sql";
 import { openContractList } from "./contract-list";
 import type { CollectionDiagnostic } from "@/shared/api/g2b/collection-diagnostic";
 import {
-  attemptAdvisoryLockSql, attemptLockName, openAttemptRetention, serializeRetentionEvidence,
+  attemptAdvisoryLockSql, attemptLockName, openAttemptRetention, pruneCompletedAttempts, serializeRetentionEvidence,
   type AttemptRetentionKey, type CollectionSaveEvidence,
 } from "./collection-attempt-retention";
 
@@ -172,7 +172,7 @@ export function openCollectionAttempts(db: G2bDatabase) {
   `);
   const finish = db.prepare(`
     UPDATE g2b_collection_attempts SET finished_at = ?, status = ?, error = ?, diagnostics = ?, attachment_number = ?
-    WHERE id = ? AND status = 'pending'
+    WHERE id = ? AND status = 'pending' RETURNING section, number, revision, opening_revision
   `);
   const retry = db.prepare(`
     SELECT input, status, started_at AS "startedAt", (
@@ -417,24 +417,18 @@ export function openCollectionAttempts(db: G2bDatabase) {
      * @param diagnostics 실패 원인을 표시하는 구조화된 정보.
      * @param attachmentNumber 발주계획 요청 번호와 실제 저장 번호가 다를 때 첨부를 조회할 저장 번호.
      * @param saved 성공 시 실제로 저장한 원본의 확인 근거.
-     * @throws 종료 기록 또는 대상 정리에 실패하면 트랜잭션을 롤백한다.
+     * @throws 종료 상태와 첨부 이벤트를 커밋할 수 없는 경우.
      */
     async finish(id: number, status: FinishedStatus, error: string | null = null, diagnostics?: CollectionDiagnostic,
       attachmentNumber?: string, saved?: CollectionSaveEvidence): Promise<void> {
-      // 상태 전환과 정리를 함께 커밋하여 성공 이벤트가 누락되지 않도록 한다.
-      await db.transaction(async () => {
-        // 이미 완료되었거나 사라진 시도는 상태 전환을 다시 실행하지 않는다.
-        const key = await retention.byId.get(id) as AttemptRetentionKey | undefined;
-        if (!key) return;
-        // 다른 시도가 시작하거나 종료할 수 있는 구간을 직렬화한다.
-        await retention.lock([key]);
-        // 성공의 저장 근거 또는 실패 진단을 종료 상태와 함께 보관한다.
-        const result = await finish.run(new Date().toISOString(), status, error,
-          status === "succeeded" ? serializeRetentionEvidence(saved) : diagnostics ? JSON.stringify(diagnostics) : null,
-          attachmentNumber ?? null, id);
-        // 현재 호출이 실제로 종료한 대상만 정리한다.
-        if (result.rowsAffected) await retention.prune(key);
-      });
+      // 종료 상태와 이벤트를 먼저 커밋하고 실제로 변경된 대상 키를 받는다.
+      const { rows: [key] } = await db.transaction(() => finish.run(new Date().toISOString(), status, error,
+        status === "succeeded" ? serializeRetentionEvidence(saved) : diagnostics ? JSON.stringify(diagnostics) : null,
+        attachmentNumber ?? null, id));
+      // 이미 종료된 시도에는 정리 작업을 시작하지 않는다.
+      if (!key) return;
+      // 정리용 잠금을 얻은 후 커밋 사이에 바뀐 최신 시도와 미확정 상태를 다시 판정한다.
+      await pruneCompletedAttempts(db, retention, [key as AttemptRetentionKey]);
     },
 
     /**

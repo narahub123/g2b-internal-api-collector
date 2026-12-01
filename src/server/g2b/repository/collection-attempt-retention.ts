@@ -59,6 +59,32 @@ export function serializeRetentionEvidence(evidence?: CollectionSaveEvidence) {
 }
 
 /**
+ * 수집 종료가 커밋된 뒤 독립 트랜잭션으로 정리 작업을 시도한다.
+ * @param db 수집 저장소가 사용하는 DB 연결.
+ * @param retention 배치와 일반 수집이 공유하는 정리 저장소.
+ * @param keys 방금 종료를 커밋한 대상 키.
+ */
+export async function pruneCompletedAttempts(db: G2bDatabase, retention: ReturnType<typeof openAttemptRetention>,
+  keys: AttemptRetentionKey[] = []): Promise<void> {
+  // 실제로 종료된 대상이 있을 때만 정리 트랜잭션을 연다.
+  if (!keys.length) return;
+  try {
+    // DB가 정리 트랜잭션 전체를 중단해도 이미 커밋된 종료 기록과 이벤트는 유지된다.
+    await db.transaction(async () => {
+      // 새 시작 및 배치와 같은 잠금을 고정된 순서로 획득한다.
+      await retention.lock(keys);
+      // 커밋 사이에 바뀌었을 수 있는 최신 시도와 미확정 상태를 잠금 안에서 다시 확인한다.
+      for (const key of keys) {
+        // 삭제 정책은 수집 종료와 운영 배치에서 동일하게 적용한다.
+        await retention.prune(key);
+      }
+    });
+  } catch {
+    // 잠금, 삭제 또는 정리 커밋 실패를 수집 결과에 전달하지 않는다.
+  }
+}
+
+/**
  * 종료 기록과 삭제를 직렬화하고 원본 확인부터 삭제까지 DB 안에서 처리한다.
  * @param db 수집 이력과 원본을 함께 읽고 쓰는 연결.
  * @returns 정리 대상 조회, 잠금 및 삭제에 사용하는 저장소.
@@ -66,12 +92,6 @@ export function serializeRetentionEvidence(evidence?: CollectionSaveEvidence) {
 export function openAttemptRetention(db: G2bDatabase) {
   // PostgreSQL에서는 연결이 달라도 같은 대상의 쓰기를 트랜잭션 종료까지 직렬화한다.
   const postgres = db.dialect === "postgres";
-  // 직접 종료 경로에서 시도 ID로 잠금 및 정리에 필요한 키만 읽는다.
-  const byId = db.prepare("SELECT section, number, revision, opening_revision FROM g2b_collection_attempts WHERE id = ? AND status = 'pending'");
-  // 큐 완료 및 복구에서 변경하기 전 대상만 모아 일관된 순서로 잠근다.
-  const pending = db.prepare(`SELECT DISTINCT section, number, revision, opening_revision
-    FROM g2b_collection_attempts WHERE status = 'pending' AND
-      (job_id = ? OR (CAST(? AS INTEGER) = 1 AND job_id IN (SELECT id FROM g2b_notice_jobs)))`);
   // 발주계획은 별칭을 공통 저장 번호로 해석하고 실제 원본 번호도 같은 대상에 포함한다.
   const canonical = "CASE WHEN a.section = 'order-plans' THEN COALESCE(alias.plan_number, a.number) ELSE a.number END";
 
@@ -136,26 +156,6 @@ export function openAttemptRetention(db: G2bDatabase) {
   }
 
   return {
-    /** ID 기준 잠금 대상과 정리 대상 조회에 사용한다. */
-    byId,
-    /** 워커 종료 및 복구가 변경할 수 있는 대상 키를 조회한다. */
-    pending,
-
-    /**
-     * 일반 워커 완료에서 실제로 종료할 시도를 기본 키로만 찾아 잠금 대상을 구한다.
-     * @param jobId 대상 시도가 연결된 공고 작업 ID.
-     * @param ids 완료 기록을 전달받은 시도 ID 목록. 비어 있지 않아야 한다.
-     * @returns 변경 가능한 시도가 속한 대상 키들.
-     */
-    async pendingByIds(jobId: number, ids: number[]) {
-      // 각 종료 시도를 기본 키로 찾고 같은 작업의 미종료 행만 선택한다.
-      const rows = await db.prepare(`SELECT DISTINCT section, number, revision, opening_revision
-        FROM g2b_collection_attempts WHERE job_id = ? AND status = 'pending'
-          AND id IN (${ids.map(() => "?").join(", ")})`).all(jobId, ...ids);
-      // 종료별 데이터는 키에 포함하지 않아 공고 큐에 필요한 값만 돌려준다.
-      return rows as AttemptRetentionKey[];
-    },
-
     /**
      * 시도 생성과 종료 및 배치가 같은 대상에 대해 동시에 판정하지 않도록 잠근다.
      * @param keys 현재 트랜잭션에서 처리할 대상 키.

@@ -8,6 +8,70 @@ const { openCollectionAttempts } = require('../../../src/server/g2b/repository/c
 const { openAttemptRetention, serializeRetentionEvidence } = require('../../../src/server/g2b/repository/collection-attempt-retention');
 const { openG2bRepository } = require('../../../src/server/g2b/repository/collection-repository');
 
+// 삭제 트리거가 실패해도 일반 수집의 종료와 첨부 이벤트가 커밋되는지 확인한다.
+test('리텐션 삭제 실패 후 일반 수집 결과와 원본 및 첨부 이벤트를 보존한다', async (t) => {
+  // 실제 저장소를 열고 삭제 중 트랜잭션 오류를 발생시키는 트리거를 설치한다.
+  const client = createClient({ url: ':memory:' });
+  t.after(() => client.close());
+  await migrateG2bDatabase(client);
+  const db = new G2bDatabase(client);
+  const repository = openG2bRepository(db);
+  const attempts = repository.collectionAttempts;
+  const key = { section: 'prior-specs', number: 'RETENTION-ERROR' };
+  const collectedAt = '2026-12-01T00:00:00.000Z';
+  const attempt = await attempts.start(key);
+  await repository.savePriorSpec({ number: key.number, collectedAt, payload: { dlBfSpecM: {} } });
+  await client.executeMultiple(`CREATE TRIGGER retention_fault BEFORE DELETE ON g2b_collection_attempts
+    BEGIN SELECT RAISE(ROLLBACK, '리텐션 삭제 실패'); END;`);
+  // 삭제만 실패하고 성공 상태와 종료 시각, 원본, 후속 이벤트는 유지되어야 한다.
+  await attempts.finish(attempt, 'succeeded', null, undefined, undefined, { number: key.number, collectedAt });
+  const row = await db.prepare('SELECT status, finished_at FROM g2b_collection_attempts WHERE id = ?').get(attempt);
+  assert.equal(row.status, 'succeeded');
+  assert.ok(row.finished_at);
+  assert.equal((await repository.findPriorSpec(key.number)).collectedAt, collectedAt);
+  assert.equal((await db.prepare('SELECT completion_id FROM g2b_attachment_events').get()).completion_id, attempt);
+});
+
+// 같은 오류가 큐 성공과 중단 복구의 완료 기록을 되돌리지 않는지 확인한다.
+test('리텐션 삭제 실패 후 공고 워커 완료와 복구가 정상 반영된다', async (t) => {
+  // 공고 작업과 부가 수집을 실제 DB에 준비한다.
+  const client = createClient({ url: ':memory:' });
+  t.after(() => client.close());
+  await migrateG2bDatabase(client);
+  const db = new G2bDatabase(client);
+  const repository = openG2bRepository(db);
+  const { collectionAttempts: attempts, noticeQueue: queue } = repository;
+  const now = Date.parse('2026-12-01T00:00:00.000Z');
+  const collectedAt = new Date(now).toISOString();
+  const key = { section: 'prior-specs', number: 'WORKER-RETENTION-ERROR' };
+  const old = await attempts.start(key);
+  await attempts.finish(old, 'failed');
+  await db.prepare("INSERT INTO g2b_notice_jobs (number, revision, input, force, status) VALUES (?, '000', '{}', 0, 'running')").run('NOTICE-RETENTION-ERROR');
+  const { id: job } = await db.prepare('SELECT id FROM g2b_notice_jobs').get();
+  const attempt = await attempts.start(key, job);
+  await repository.savePriorSpec({ number: key.number, collectedAt, payload: { dlBfSpecM: {} } });
+  await client.executeMultiple(`CREATE TRIGGER retention_fault BEFORE DELETE ON g2b_collection_attempts
+    BEGIN SELECT RAISE(ROLLBACK, '리텐션 삭제 실패'); END;`);
+  // 작업 성공, 부가 수집 종료와 두 첨부 이벤트는 삭제 실패에도 기록되어야 한다.
+  await queue.finish(job, { kind: 'success', related: [], result: { title: '완료' } }, now, [
+    { id: attempt, status: 'succeeded', finishedAt: collectedAt, error: null, saved: { number: key.number, collectedAt } },
+  ]);
+  assert.equal((await queue.get(job)).status, 'succeeded');
+  assert.equal((await queue.get(job)).result.title, '완료');
+  const status = db.prepare('SELECT status, finished_at FROM g2b_collection_attempts WHERE id = ?');
+  assert.equal((await status.get(attempt)).status, 'succeeded');
+  assert.equal((await repository.findPriorSpec(key.number)).collectedAt, collectedAt);
+  assert.equal((await db.prepare('SELECT COUNT(*) AS count FROM g2b_attachment_events').get()).count, 2);
+  // 중단된 작업도 이전 이력을 지우지 못하더라도 보류로 기록하고 큐에 돌려놓는다.
+  await db.prepare("UPDATE g2b_notice_jobs SET status = 'running' WHERE id = ?").run(job);
+  const interrupted = await attempts.start(key, job);
+  await queue.recover();
+  assert.equal((await queue.get(job)).status, 'pending');
+  assert.equal((await status.get(interrupted)).status, 'deferred');
+  assert.ok((await status.get(interrupted)).finished_at);
+  assert.equal((await status.get(old)).status, 'failed');
+});
+
 // 진행 중에는 종료 이력을 보호하고 역순으로 끝나도 가장 최근에 시작한 실패만 남긴다.
 test('종료 미확정 보호와 역순 종료 후 최신 실패 유지', async (t) => {
   // 실제 목록 트리거가 설치된 격리 DB에서 수집 저장소를 연다.
