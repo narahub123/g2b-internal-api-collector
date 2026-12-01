@@ -111,7 +111,7 @@ export async function collectContractRequest(
     force,
     async () => {
       if (!force && await trackCollectionLookup({ section: "contract-requests", ...key }, "계약요청", () => repository.findContractRequest(key))) return;
-      return trackCollectionAttempt({ section: "contract-requests", ...key }, async (recordFailure) => {
+      return trackCollectionAttempt({ section: "contract-requests", ...key }, async (recordFailure, recordSave) => {
         const collectedAt = new Date().toISOString();
         // 상세에서 점검을 확인하면 진행 중인 품목 요청 이후에는 다음 페이지를 요청하지 않는다.
         let maintenance: ReturnType<typeof findMaintenance>;
@@ -147,12 +147,14 @@ export async function collectContractRequest(
           throw collectionValidationError("요청한 계약요청의 상세 응답을 받지 못했습니다.", "dlTotalSrchL", key,
             { number: first?.bizNo, revision: first?.bizOrd });
         }
-        await collectionAsyncStep("저장소 계약요청 저장", () => repository.saveContractRequest({
+        const written = await collectionAsyncStep("저장소 계약요청 저장", () => repository.saveContractRequest({
           ...key,
           collectedAt,
           detail,
           items: items.value,
         }));
+        // 수집 시도가 저장한 계약요청의 키와 시각을 전달한다.
+        if (written) recordSave({ number: key.number, collectedAt });
       });
     },
   );

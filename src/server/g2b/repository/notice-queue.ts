@@ -3,6 +3,7 @@ import { noticeRetryDelayMs } from "./notice-queue-types";
 import type { G2bDatabase } from "./database";
 import { openNoticeAutomatic } from "./notice-automatic";
 import { noticePageWindow } from "./notice-page-window";
+import { openAttemptRetention, serializeRetentionEvidence, type AttemptRetentionKey } from "./collection-attempt-retention";
 import type { NoticeJob, NoticeQueue, NoticeQueueInput, NoticeRun, NoticeRunNoticePage, NoticeRunPeriod, NoticeSource } from "./notice-queue-types";
 
 type JobRow = Omit<NoticeJob, "input" | "result" | "force"> & { input: string; result: string | null; force: number; availableat?: string };
@@ -26,6 +27,8 @@ function job(row: JobRow): NoticeJob {
  * @returns 공고 접수, 선점, 갱신과 조회를 제공하는 큐.
  */
 export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
+  // 공고 및 부가 수집의 종료 결과에 일반 수집과 같은 정리 기준을 적용한다.
+  const retention = openAttemptRetention(db);
   // PostgreSQL 방문 순서는 DB가 발급하는 명시적 식별자로 유지한다.
   const postgres = db.dialect === "postgres";
   const visitId = postgres ? "visit_id" : "rowid";
@@ -497,13 +500,21 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
       return transaction(async () => {
         const current = await db.prepare("SELECT failures, source FROM g2b_notice_jobs WHERE id = ? AND status = 'running'").get(id);
         if (!current) return;
+        // 기존 실행권과 큐 잠금 다음에 시도가 속한 대상들의 쓰기를 직렬화한다.
+        const keys = outcome.kind === "internal_error" || outcome.kind === "maintenance"
+          ? await retention.pending.all(id, 0) as AttemptRetentionKey[]
+          : attempts.length ? await retention.pendingByIds(id, attempts.map(({ id: attemptId }) => attemptId)) : [];
+        // 부가 수집이 여러 업무를 종료하므로 한 번에 고정 순서로 잠근다.
+        await retention.lock(keys);
         if (attempts.length) {
           const finishAttempt = db.prepare(`UPDATE g2b_collection_attempts
             SET status = ?, finished_at = ?, error = ?, diagnostics = ?, attachment_number = ?
             WHERE id = ? AND job_id = ? AND status = 'pending'`);
           for (const attempt of attempts) {
+            // 성공 근거와 실패 진단을 상태와 함께 기록해 첨부 이벤트를 먼저 생성한다.
             await finishAttempt.run(attempt.status, attempt.finishedAt, attempt.error,
-              attempt.diagnostics ? JSON.stringify(attempt.diagnostics) : null, attempt.attachmentNumber ?? null, attempt.id, id);
+              attempt.status === "succeeded" ? serializeRetentionEvidence(attempt.saved)
+                : attempt.diagnostics ? JSON.stringify(attempt.diagnostics) : null, attempt.attachmentNumber ?? null, attempt.id, id);
           }
         }
         const retryable = outcome.kind === "failure" || (outcome.kind === "internal_error" && current.source === "automatic");
@@ -521,6 +532,11 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
           await db.prepare(`UPDATE g2b_collection_attempts SET status = ?, finished_at = ?, error = ?
             WHERE status = 'pending' AND job_id = ?`)
             .run(outcome.kind === "maintenance" ? "deferred" : "failed", new Date(now).toISOString(), outcome.error, id);
+        }
+        // 같은 작업의 모든 종료 결과가 기록된 뒤 대상별 최신 상태를 기준으로 정리한다.
+        for (const key of keys) {
+          // 아직 실행 중인 다른 시도가 있는 대상은 공통 정리에서 보호한다.
+          await retention.prune(key);
         }
         if (outcome.kind === "success" || outcome.kind === "failure") {
           const walks = await db.prepare("SELECT walk_id FROM g2b_notice_walk_visits WHERE job_id = ?").all(id);
@@ -542,12 +558,21 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
     },
     recover() {
       return transaction(async () => {
+        // 복구에서 보류로 전환할 시도의 대상 키를 큐 잠금 안에서 확인한다.
+        const keys = await retention.pending.all(null, 1) as AttemptRetentionKey[];
+        // 실행권 교체 후 일반 종료 또는 배치와 복구 결과가 엇갈리지 않도록 잠근다.
+        await retention.lock(keys);
         await db.prepare(`UPDATE g2b_collection_attempts SET status = 'deferred', finished_at = ?, error = ?
           WHERE status = 'pending' AND job_id IN (SELECT id FROM g2b_notice_jobs WHERE status = 'running')`)
           .run(new Date().toISOString(), "워커 종료로 수집이 중단되었습니다.");
         await db.prepare(`UPDATE g2b_collection_attempts SET status = 'deferred', finished_at = ?, error = ?
           WHERE status = 'pending' AND job_id IN (SELECT id FROM g2b_notice_jobs WHERE status <> 'running')`)
           .run(new Date().toISOString(), "수집 시도의 종료 결과를 확인할 수 없습니다.");
+        // 보류 전환이 모두 끝난 뒤 발주계획 별칭을 포함한 최신 시도만 유지한다.
+        for (const key of keys) {
+          // 복구할 작업에 연결되지 않은 미확정 시도가 있으면 정리를 미룬다.
+          await retention.prune(key);
+        }
         await db.prepare("UPDATE g2b_notice_jobs SET status = 'pending', availableAt = 0 WHERE status = 'running'").run();
         await db.prepare("UPDATE g2b_notice_runs SET phase = 'pending' WHERE phase = 'discovering'").run();
       });

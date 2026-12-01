@@ -220,13 +220,14 @@ export function openWorkRelations(db: G2bDatabase) {
      * @param source 관계를 확인한 원본 업무 키.
      * @param write 원본을 쓰고 실제 변경 건수를 반환하는 작업.
      * @param targets 원본 또는 검증된 수집 결과에서 확인한 대상 키를 계산하는 작업.
+     * @returns 원본이 반영되면 true, 최신성 조건 등으로 쓰기가 생략되면 false.
      * @throws 원본 저장 또는 트랜잭션 복구에 실패한 경우.
      */
     async save(source: WorkKey, write: () => Promise<{ rowsAffected: number }>, targets: () => WorkKey[]) {
       // 원본과 관계 처리에 동일한 연결과 워커 실행권을 적용한다.
-      await db.transaction(async () => {
+      return db.transaction(async () => {
         // 기존 원본의 최신성 조건으로 저장이 생략되면 관계 근거도 변경하지 않는다.
-        if (!(await write()).rowsAffected) return;
+        if (!(await write()).rowsAffected) return false;
         // 관계 처리 중 실패하면 원본을 유지할 위치를 확보한다.
         await db.execute("SAVEPOINT g2b_work_relation_save");
         try {
@@ -251,6 +252,8 @@ export function openWorkRelations(db: G2bDatabase) {
         }
         // 다음 원본 쓰기도 같은 트랜잭션에서 실행할 수 있게 저장점을 해제한다.
         await db.execute("RELEASE SAVEPOINT g2b_work_relation_save");
+        // 관계 처리에 실패했더라도 실제 원본이 유지되었음을 전달한다.
+        return true;
       });
     },
     /**

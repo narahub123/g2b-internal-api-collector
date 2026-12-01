@@ -38,7 +38,7 @@ export async function collectPriorSpec(number: string, force = false): Promise<P
         !attachmentGroup(spec.payload.dlBfSpecM.untyAtchFileNo))
     )
       return;
-    return trackCollectionAttempt({ section: "prior-specs", number }, async (recordFailure) => {
+    return trackCollectionAttempt({ section: "prior-specs", number }, async (recordFailure, recordSave) => {
       const request = await createG2bSession();
       if (!spec) {
         const collectedAt = new Date().toISOString();
@@ -85,8 +85,13 @@ export async function collectPriorSpec(number: string, force = false): Promise<P
             throw error;
           })
         : undefined;
-      if (force || needsDetail || attachments)
-        await collectionAsyncStep("저장소 사전규격 저장", () => repository.savePriorSpec({ ...spec, attachments }));
+      // 실제 원본을 갱신한 경우에만 성공 이력 정리 근거를 남긴다.
+      if (force || needsDetail || attachments) {
+        // 원본과 이번에 확인한 첨부 정보를 함께 저장한다.
+        const written = await collectionAsyncStep("저장소 사전규격 저장", () => repository.savePriorSpec({ ...spec, attachments }));
+        // 저장에 사용한 사전규격 번호와 수집 시각을 전달한다.
+        if (written) recordSave({ number: spec.number, collectedAt: spec.collectedAt });
+      }
     });
   });
 }

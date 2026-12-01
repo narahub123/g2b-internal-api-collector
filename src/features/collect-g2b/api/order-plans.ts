@@ -47,7 +47,7 @@ export async function collectOrderPlan(
     let needsSave = !plan;
     // 저장된 본문이 있고 첨부 수집이 끝났거나 첨부 그룹이 없으면 중복 요청을 피한다.
     if (plan && (plan.attachments || !orderPlanAttachmentGroup(plan))) return { number: plan.number };
-    return trackCollectionAttempt({ section: "order-plans", number }, async (recordFailure) => {
+    return trackCollectionAttempt({ section: "order-plans", number }, async (recordFailure, recordSave) => {
       const request = await createG2bSession();
       if (!plan) {
         const collectedAt = new Date().toISOString();
@@ -105,14 +105,21 @@ export async function collectOrderPlan(
           throw error;
         }
       }
-      if (force) await collectionAsyncStep("저장소 발주계획 저장", () => repository.replaceOrderPlan({ ...plan, attachments }));
-      else if (needsSave) await collectionAsyncStep("저장소 발주계획 저장", () => repository.saveOrderPlan({ ...plan, attachments }));
-      else if (attachments)
+      // 강제 수집은 기존 원본을 교체하고 신규 수집은 처음 확인한 원본을 삽입한다.
+      if (force || needsSave) {
+        // 경합으로 저장이 생략될 수 있으므로 실제 변경 결과를 확인한다.
+        const written = await collectionAsyncStep("저장소 발주계획 저장", () =>
+          force ? repository.replaceOrderPlan({ ...plan, attachments }) : repository.saveOrderPlan({ ...plan, attachments }));
+        // 실제 원본을 쓴 시도만 성공 정리 근거를 남긴다.
+        if (written) recordSave({ number: savedNumber, collectedAt: plan.collectedAt });
+      } else if (attachments) {
+        // 첨부만 보완하는 경우에는 기존 원본의 저장 시각을 유지한다.
         await collectionAsyncStep("저장소 발주계획 첨부 저장", () => repository.saveOrderPlanAttachments(
           savedNumber,
           plan.collectedAt,
           attachments,
         ));
+      }
       return { number: savedNumber };
     });
   });

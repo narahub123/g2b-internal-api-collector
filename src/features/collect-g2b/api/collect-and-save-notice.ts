@@ -14,7 +14,7 @@ import { findMaintenance } from "@/shared/api/g2b/g2b-maintenance";
 
 function saveCollectedNotice(input: NoticeQueueInput, jobId: number, onPartialFailure: (error: unknown) => void) {
   const { number, revision, methodCode } = input;
-  return trackCollectionAttempt({ section: "notices", number, revision, methodCode }, async (recordFailure) => {
+  return trackCollectionAttempt({ section: "notices", number, revision, methodCode }, async (recordFailure, recordSave) => {
     const { notice, openingReport } = await collectNotice({ number, revision }, methodCode, recordFailure, input.lookup);
     const repository = getG2bRepository();
     const documents = notice.documents;
@@ -95,9 +95,11 @@ function saveCollectedNotice(input: NoticeQueueInput, jobId: number, onPartialFa
       }
     }
     // 상세 실패가 있더라도 공고 응답에서 확인한 개찰차수를 원본 저장에 전달한다.
-    await repository.save(notice, openingReport.targetRevisions).catch((error: unknown) => {
+    const written = await repository.save(notice, openingReport.targetRevisions).catch((error: unknown) => {
       throw collectionError(error, { step: "저장소 공고 저장" });
     });
+    // 공고 워커 완료 시 이 시도가 저장한 원본과 대조할 정보를 전달한다.
+    if (written) recordSave({ number: notice.number, collectedAt: notice.collectedAt });
     if (input.opening && !openingReport.targetRevisions.length) {
       recordFailure(new Error("조회할 개찰결과 상세를 찾을 수 없습니다."));
     }

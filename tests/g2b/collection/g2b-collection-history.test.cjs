@@ -91,7 +91,8 @@ test('여섯 업무의 미저장 실패를 기록하고 이력의 입력으로 �
     assert.ok(updated.saved.some((row) => row.number === number), section);
     assert.ok(!updated.failures.some((row) => row.number === number), section);
     const count = calls.mock.callCount();
-    assert.equal((await retry(request, context)).status, 409, section);
+    // 정상 저장 후에는 종료 이력이 삭제되어 이전 주소로 재수집할 수 없다.
+    assert.equal((await retry(request, context)).status, 404, section);
     assert.equal(calls.mock.callCount(), count, section);
   }
 });

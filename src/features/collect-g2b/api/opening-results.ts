@@ -151,7 +151,7 @@ export async function collectOpeningResult(
       const needsPrice =
         Boolean(priceQuery) && (force || saved?.price === undefined);
       if (!missing.length && !savedReviewTargets.length && !needsNotice && !needsPrice) return;
-      return trackCollectionAttempt({ section: "opening-results", ...key, queries }, async (recordFailure) => {
+      return trackCollectionAttempt({ section: "opening-results", ...key, queries }, async (recordFailure, recordSave) => {
         const request = await createG2bSession();
         const resultPromise = Promise.allSettled(
           missing.map(async (query) => {
@@ -264,9 +264,12 @@ export async function collectOpeningResult(
           priceOutcome.status === "fulfilled"
         ) {
           try {
-            await collectionAsyncStep("저장소 개찰결과 저장", () => repository.saveOpeningResult({
+            // 저장과 이력 확인에 동일한 수집 시각을 사용한다.
+            const collectedAt = new Date().toISOString();
+            // 최신성 조건을 통과해 실제로 저장되었는지 확인한다.
+            const written = await collectionAsyncStep("저장소 개찰결과 저장", () => repository.saveOpeningResult({
               ...key,
-              collectedAt: new Date().toISOString(),
+              collectedAt,
               results: updated,
               ...(noticeOutcome.status === "fulfilled"
                 ? { notice: noticeOutcome.value }
@@ -279,6 +282,8 @@ export async function collectOpeningResult(
                   ? { price: saved.price }
                   : {}),
             }));
+            // 전체 시도가 성공하면 이 개찰차수의 실제 저장을 정리 근거로 사용한다.
+            if (written) recordSave({ number: key.number, collectedAt });
           } catch (error) {
             reasons.forEach(recordFailure);
             throw error;

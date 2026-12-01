@@ -20,7 +20,7 @@ export async function collectContract(key: ContractKey, force = false) {
     force,
     async () => {
       if (!force && await trackCollectionLookup({ section: "contracts", ...key }, "계약현황", () => repository.findContract(key))) return;
-      return trackCollectionAttempt({ section: "contracts", ...key }, async () => {
+      return trackCollectionAttempt({ section: "contracts", ...key }, async (_recordFailure, recordSave) => {
         const collectedAt = new Date().toISOString();
         const result = await postG2b(
           `${unifiedSearchPath}/srchCtrtDtl.do`,
@@ -39,7 +39,9 @@ export async function collectContract(key: ContractKey, force = false) {
             result[field].some((row: unknown) => row === null || typeof row !== "object" || Array.isArray(row)));
           throw collectionValidationError(message, invalid.join(", "));
         }
-        await collectionAsyncStep("저장소 계약현황 저장", () => repository.saveContract({ ...key, collectedAt, ...contract }));
+        const written = await collectionAsyncStep("저장소 계약현황 저장", () => repository.saveContract({ ...key, collectedAt, ...contract }));
+        // 종료 처리에서 해당 계약 원본을 확인할 수 있도록 저장 키와 시각을 전달한다.
+        if (written) recordSave({ number: key.number, collectedAt });
       });
     },
   );

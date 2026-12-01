@@ -13,6 +13,10 @@ import { openOpeningResultList } from "./opening-result-list";
 import { openingResultDisplayColumns } from "./opening-result-list-sql";
 import { openContractList } from "./contract-list";
 import type { CollectionDiagnostic } from "@/shared/api/g2b/collection-diagnostic";
+import {
+  attemptAdvisoryLockSql, attemptLockName, openAttemptRetention, serializeRetentionEvidence,
+  type AttemptRetentionKey, type CollectionSaveEvidence,
+} from "./collection-attempt-retention";
 
 export type CollectionSection = keyof G2bCollectionCounts;
 
@@ -146,16 +150,24 @@ const savedQueries: Record<CollectionSection, string> = {
 
 /**
  * 업무별 저장 결과와 시도 이력을 같은 DB 연결에서 조회하고 갱신한다.
- * 기존 시도 이력을 보존하며 누락된 진단 열을 추가한다.
+ * 수집 시작과 종료를 기록하고 원본 저장 및 최신 종료 상태에 따라 대상 이력을 정리한다.
+ * @param db 원본, 수집 이력과 목록을 관리하는 데이터베이스 연결.
+ * @returns 수집 시작, 종료, 재시도 및 목록 조회 기능.
  * @throws 스키마 초기화 또는 쿼리 준비에 실패한 경우.
  */
 export function openCollectionAttempts(db: G2bDatabase) {
+  // 시작과 종료가 같은 대상의 정리와 겹치지 않도록 공통 트랜잭션 잠금을 사용한다.
+  const retention = openAttemptRetention(db);
   // PostgreSQL 카드 건수는 원본과 함께 갱신되는 업무별 집계 한 행으로 읽는다.
   const projectionCounts = db.prepare(`SELECT total, collected, total - collected AS uncollected
     FROM g2b_collection_list_counts WHERE section = ? AND scope = 'all'`);
+  // PostgreSQL 시작은 잠금과 삽입을 한 문장에 묶어 별도의 왕복 없이 ID 발급 순서를 직렬화한다.
+  const postgres = db.dialect === "postgres";
+  // SQLite는 단일 삽입의 기존 쓰기 트랜잭션을 사용한다.
   const insert = db.prepare(`
+    ${postgres ? `WITH held AS MATERIALIZED (SELECT ${attemptAdvisoryLockSql})` : ""}
     INSERT INTO g2b_collection_attempts (section, number, revision, opening_revision, input, started_at, job_id)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+    ${postgres ? "SELECT ?, ?, ?, ?, ?, ?, ? FROM held" : "VALUES (?, ?, ?, ?, ?, ?, ?)"}
     RETURNING id
   `);
   const finish = db.prepare(`
@@ -375,32 +387,54 @@ export function openCollectionAttempts(db: G2bDatabase) {
     contractList: openContractList(db),
     /**
      * 외부 조회 직전에 입력과 시작 시각을 기록한다.
+     * @param target 조회할 업무의 키와 재수집 입력.
      * @param jobId 공고 워커가 시작한 경우 연결할 영속 작업 ID.
      * @returns 종료 결과를 기록하거나 재시도할 때 쓰는 시도 ID.
      * @throws DB가 이력 행을 저장하지 못한 경우.
      */
     async start(target: CollectionTarget, jobId?: number): Promise<number> {
-      // 쓰기 경로에서 실행권을 검사하고 삽입 결과에서 후속 기록에 사용할 식별자를 읽는다.
+      // 시작 기록에 쓰는 차수와 잠금 키를 같은 값으로 맞춘다.
+      const key = {
+        section: target.section, number: target.number,
+        revision: "revision" in target ? target.revision : "",
+        opening_revision: "openingRevision" in target ? target.openingRevision : "",
+      };
+      // PostgreSQL은 종료·배치와 같은 잠금을 먼저 얻고, 워커 연결은 기존 경로에서 실행권을 검사한다.
       const { rows: [inserted] } = await insert.run(
-        target.section,
-        target.number,
-        "revision" in target ? target.revision : "",
-        "openingRevision" in target ? target.openingRevision : "",
-        JSON.stringify(target),
-        new Date().toISOString(),
-        jobId ?? null,
+        ...(postgres ? [attemptLockName(key)] : []),
+        key.section, key.number, key.revision, key.opening_revision, JSON.stringify(target),
+        new Date().toISOString(), jobId ?? null,
       );
-      // 드라이버의 정수 표현을 호출자가 기대하는 숫자로 맞춘다.
+      // 이후 종료에 쓸 드라이버의 정수 식별자를 숫자로 맞춘다.
       return Number(inserted!.id);
     },
 
     /**
-     * 지정한 시도만 종료 처리한다. 다른 시도의 시작 순서와 결과는 보존된다.
+     * 지정한 시도를 종료한 뒤 대상의 최신 결과를 기준으로 오래된 종료 이력을 정리한다.
+     * @param id 종료할 시도 ID.
+     * @param status 수집 종료 상태.
+     * @param error 실패나 보류를 설명하는 메시지.
+     * @param diagnostics 실패 원인을 표시하는 구조화된 정보.
      * @param attachmentNumber 발주계획 요청 번호와 실제 저장 번호가 다를 때 첨부를 조회할 저장 번호.
-     * @throws Turso가 결과를 저장하지 못한 경우.
+     * @param saved 성공 시 실제로 저장한 원본의 확인 근거.
+     * @throws 종료 기록 또는 대상 정리에 실패하면 트랜잭션을 롤백한다.
      */
-    async finish(id: number, status: FinishedStatus, error: string | null = null, diagnostics?: CollectionDiagnostic, attachmentNumber?: string): Promise<void> {
-      await finish.run(new Date().toISOString(), status, error, diagnostics ? JSON.stringify(diagnostics) : null, attachmentNumber ?? null, id);
+    async finish(id: number, status: FinishedStatus, error: string | null = null, diagnostics?: CollectionDiagnostic,
+      attachmentNumber?: string, saved?: CollectionSaveEvidence): Promise<void> {
+      // 상태 전환과 정리를 함께 커밋하여 성공 이벤트가 누락되지 않도록 한다.
+      await db.transaction(async () => {
+        // 이미 완료되었거나 사라진 시도는 상태 전환을 다시 실행하지 않는다.
+        const key = await retention.byId.get(id) as AttemptRetentionKey | undefined;
+        if (!key) return;
+        // 다른 시도가 시작하거나 종료할 수 있는 구간을 직렬화한다.
+        await retention.lock([key]);
+        // 성공의 저장 근거 또는 실패 진단을 종료 상태와 함께 보관한다.
+        const result = await finish.run(new Date().toISOString(), status, error,
+          status === "succeeded" ? serializeRetentionEvidence(saved) : diagnostics ? JSON.stringify(diagnostics) : null,
+          attachmentNumber ?? null, id);
+        // 현재 호출이 실제로 종료한 대상만 정리한다.
+        if (result.rowsAffected) await retention.prune(key);
+      });
     },
 
     /**

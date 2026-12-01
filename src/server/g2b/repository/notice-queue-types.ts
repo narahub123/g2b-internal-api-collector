@@ -1,11 +1,14 @@
 import type { CollectNoticeInput } from "@/features/collect-g2b/model/input";
 import type { CollectionDiagnostic } from "@/shared/api/g2b/collection-diagnostic";
 import type { openNoticeAutomatic } from "./notice-automatic";
+import type { CollectionSaveEvidence } from "./collection-attempt-retention";
 
 /** 실패 시각부터 다음 공고 재시도까지의 간격. 단발 워커의 대기 범위에도 사용한다. */
 export const noticeRetryDelayMs = 60_000;
 
 export type NoticeAttemptCompletion = {
+  /** 성공한 시도에서 실제 저장한 원본을 정리 전에 확인하는 근거다. */
+  saved?: CollectionSaveEvidence;
   attachmentNumber?: string;
   id: number;
   status: "succeeded" | "failed" | "deferred";
