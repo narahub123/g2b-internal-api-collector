@@ -28,7 +28,7 @@ const aliasHook = registerHooks({
   },
 });
 // Next.js 요청 컨텍스트 없이 기존 업무 및 화면 동작을 검증한다.
-require("../mock-business-session.cjs").mockBusinessSession();
+require("./mock-business-session.cjs").mockBusinessSession();
 
 // 관심 기능이 상세 화면에서 직접 사용하는 사용자 확인 모듈의 캐시 키를 찾는다.
 const currentUserFilename = require.resolve('../../src/server/auth/current-user.ts');
@@ -63,7 +63,7 @@ function initializeRepository() {
 // 저장소가 작업 디렉터리를 기준으로 DB를 열므로 테스트는 임시 디렉터리로 격리한다.
 // 기존 회귀 사례는 격리 SQLite 연결로 실행한다.
 
-require('../use-sqlite-repository.cjs').useSqliteRepository();
+require('./use-sqlite-repository.cjs').useSqliteRepository();
 const { getG2bDatabase, getG2bRepository } = require('../../src/server/g2b/repository');
 const db = getG2bDatabase();
 const repository = getG2bRepository();
