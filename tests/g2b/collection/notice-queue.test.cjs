@@ -11,6 +11,53 @@ async function testDatabase() {
 }
 const { openNoticeQueue } = require('../../../src/server/g2b/repository/notice-queue.ts');
 
+// 단건 등록과 관련 공고가 없는 완료에서 방문 조회가 생략되는지 확인한다.
+test('강제 단건 등록과 관련 공고 없는 완료는 불필요한 방문을 조회하지 않는다', async () => {
+  // 격리 DB에서 실제 큐를 열고 방문 조회의 실행만 추적한다.
+  const db = await testDatabase();
+  const prepare = db.prepare.bind(db);
+  const visits = [];
+  db.prepare = (sql) => {
+    // 공백을 정리한 뒤 완료 시 필요한 최초 대상 조회와 생략 대상 조회를 구분한다.
+    const statement = sql.trim().replace(/\s+/g, ' ');
+    if (/^SELECT job_id FROM g2b_notice_walk_visits WHERE walk_id = \? AND number = \? AND revision = \?$/i.test(statement)) {
+      // 강제 등록에서 같은 공고가 방문 묶음에 연결됐는지 확인하는 조회다.
+      visits.push('강제 등록');
+    }
+    if (/^SELECT walk_id FROM g2b_notice_walk_visits WHERE job_id = \?$/i.test(statement)) {
+      // 완료 처리에서 관련 공고를 연결할 방문 묶음을 찾는 조회다.
+      visits.push('관련 공고 등록');
+    }
+    // 실제 큐 SQL은 기존 DB 준비 함수에 전달한다.
+    return prepare(sql);
+  };
+  try {
+    // 첫 등록과 대기 작업 재사용을 모두 강제 단건으로 수행한다.
+    const queue = openNoticeQueue(db);
+    const input = { number: 'R26BK01813455', revision: '000', methodCode: '' };
+    const [id] = await queue.enqueue([input], true);
+    assert.deepEqual(await queue.enqueue([input], true), [id]);
+    // 같은 작업을 선점한 뒤 후속 공고 없이 성공 상태를 저장한다.
+    assert.equal((await queue.claim(Date.now())).id, id);
+    await queue.finish(id, { kind: 'success', result: { noticeSaved: true }, related: [] }, Date.now());
+    // 상태 저장은 유지되고 두 곳의 방문 조회는 실행되지 않아야 한다.
+    assert.equal((await queue.get(id)).status, 'succeeded');
+    assert.deepEqual(visits, []);
+
+    // 중복 다건과 관련 공고가 있는 완료를 실행해 실제 SQL이 두 감지 조건에 잡히는지 확인한다.
+    const [nextId, duplicateId] = await queue.enqueue([input, input], true);
+    assert.equal(duplicateId, nextId);
+    assert.equal((await queue.claim(Date.now())).id, nextId);
+    const related = { ...input, revision: '001' };
+    await queue.finish(nextId, { kind: 'success', result: { noticeSaved: true }, related: [related] }, Date.now());
+    // 두 다건 입력은 각각 방문을 조회하고 관련 공고가 있는 완료는 묶음을 한 번 조회한다.
+    assert.deepEqual(visits, ['강제 등록', '강제 등록', '관련 공고 등록']);
+  } finally {
+    // 테스트 전용 연결을 정리한다.
+    db.client.close();
+  }
+});
+
 test('큐 조회는 버전 4 업그레이드 후 인덱스로 최근 50건을 정렬한다', async () => {
   const db = await testDatabase();
   const queue = openNoticeQueue(db);

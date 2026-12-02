@@ -62,10 +62,24 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
     return { manual: Number(row!.manual), maintenance: Number(row!.maintenance), automaticPaused: Number(row!.automaticPaused) };
   }
 
-  async function attachForced(walk: number, input: NoticeQueueInput) {
+  /**
+   * 강제 수집 입력을 방문 묶음에 연결한다. 다건에서는 먼저 연결한 방문을 재사용한다.
+   * 방문이 없으면 대기 작업의 입력을 병합하거나 새 작업을 만든 뒤 방문을 기록한다.
+   * @param walk 현재 트랜잭션에서 만든 방문 묶음 ID.
+   * @param input 강제 재수집할 공고와 조회 정보.
+   * @param single 새 묶음에 입력이 한 건뿐이어서 기존 방문이 없음을 나타낸다.
+   * @returns 방문에 연결된 작업 ID.
+   * @throws 후보 조회, 작업 저장 또는 방문 기록에 실패하면 트랜잭션에 예외를 전달한다.
+   */
+  async function attachForced(walk: number, input: NoticeQueueInput, single: boolean) {
+    // 같은 공고의 방문과 대기 작업을 찾을 업무 키를 꺼낸다.
     const { number, revision } = input;
-    const visited = await db.prepare("SELECT job_id FROM g2b_notice_walk_visits WHERE walk_id = ? AND number = ? AND revision = ?").get(walk, number, revision);
-    if (visited) return Number(visited.job_id);
+    // 다건 입력만 같은 묶음에서 앞선 입력이 연결한 방문을 조회한다.
+    if (!single) {
+      const visited = await db.prepare("SELECT job_id FROM g2b_notice_walk_visits WHERE walk_id = ? AND number = ? AND revision = ?").get(walk, number, revision);
+      // 이미 연결된 방문은 입력을 다시 병합하지 않고 같은 작업 ID를 돌려준다.
+      if (visited) return Number(visited.job_id);
+    }
     const existing = await db.prepare(`
       SELECT * FROM g2b_notice_jobs WHERE number = ? AND revision = ?
       AND status IN ('pending', 'retry_wait')
@@ -435,6 +449,14 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
           OR EXISTS (SELECT 1 FROM g2b_notice_jobs WHERE source = 'manual' AND status IN ('pending', 'retry_wait'))
         )`).get());
     },
+    /**
+     * 큐 쓰기를 잠근 뒤 재시도 이력을 검증하고 새 방문 묶음에 입력을 연결한다.
+     * @param inputs 등록 순서대로 작업 ID를 반환할 공고 입력.
+     * @param force 기존 대기 작업을 수동 재수집으로 전환할지 여부.
+     * @param retryAttemptId 전달된 경우 첫 공고의 최신 미성공 시도여야 하는 ID.
+     * @returns 입력 순서의 작업 ID 배열. 빈 입력이나 오래된 재시도 요청은 빈 배열을 반환한다.
+     * @throws 잠금이나 조회·저장에 실패하면 등록을 롤백하고 예외를 전달한다.
+     */
     enqueue(inputs, force, retryAttemptId) {
       return transaction(async () => {
         if (!inputs.length) return [];
@@ -453,7 +475,8 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
           return inputs.map(({ number, revision }) => ids.get(JSON.stringify([number, revision]))!);
         }
         const ids: number[] = [];
-        for (const input of inputs) ids.push(await attachForced(walk, input));
+        // 단건은 새 묶음에 앞선 방문이 없고 다건은 중복 방문을 확인한다.
+        for (const input of inputs) ids.push(await attachForced(walk, input, inputs.length === 1));
         return ids;
       });
     },
@@ -496,6 +519,15 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
         }
       });
     },
+    /**
+     * 실행 중인 작업의 시도와 결과를 반영하고 관련 공고가 있으면 기존 방문에 연결한다.
+     * 큐 완료를 커밋한 뒤 실제로 종료된 시도의 이력을 별도 트랜잭션에서 정리한다.
+     * @param id 결과를 반영할 작업 ID.
+     * @param outcome 성공, 실패, 내부 오류 또는 점검 결과와 후속 공고.
+     * @param now 완료 및 재시도 시각 계산에 사용하는 밀리초.
+     * @param attempts 이 작업에서 종료할 수집 시도와 저장 근거.
+     * @throws 큐 완료 트랜잭션이 실패하면 예외를 전달한다. 후속 이력 정리 실패는 완료 결과에 영향을 주지 않는다.
+     */
     async finish(id, outcome, now, attempts = []) {
       // 큐 결과와 시도 종료를 먼저 커밋하고 실제 종료된 대상만 받는다.
       const keys = await transaction(async () => {
@@ -534,10 +566,12 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
           // 실패 또는 보류로 마감한 시도도 정상 종료와 같은 정리 정책을 적용한다.
           targets.push(...rows as AttemptRetentionKey[]);
         }
-        if (outcome.kind === "success" || outcome.kind === "failure") {
+        // 등록할 관련 공고가 있을 때만 현재 작업이 속한 방문 묶음을 조회한다.
+        if ((outcome.kind === "success" || outcome.kind === "failure") && outcome.related?.length) {
           const walks = await db.prepare("SELECT walk_id FROM g2b_notice_walk_visits WHERE job_id = ?").all(id);
+          // 각 방문 묶음에 관련 공고를 같은 트랜잭션으로 연결한다.
           for (const { walk_id } of walks) {
-            await attachRelated(Number(walk_id), outcome.related ?? []);
+            await attachRelated(Number(walk_id), outcome.related);
           }
         }
         // 종료 시 이미 예약된 강제 작업이 있으면 현재 작업은 일반 재시도 규칙을 그대로 따른다.
