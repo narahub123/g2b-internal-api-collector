@@ -1,4 +1,4 @@
-import type { G2bDatabase } from "./database";
+import { noticeWorkerLeaseForUpdateSql, type G2bDatabase } from "./database";
 import type { OpeningResultQuery } from "@/entities/opening-result/model/opening-result";
 import {
   orderPlanLinkPredicate, orderPlanLookupSql, orderPlanNumberSql, orderPlanUnavailablePredicate,
@@ -170,6 +170,14 @@ export function openCollectionAttempts(db: G2bDatabase) {
     ${postgres ? "SELECT ?, ?, ?, ?, ?, ?, ? FROM held" : "VALUES (?, ?, ?, ?, ?, ?, ?)"}
     RETURNING id
   `);
+  // 유효한 실행권 행을 먼저 잠근 경우에만 대상 잠금을 얻고 시작 이력을 만든다.
+  const workerInsert = `
+    WITH active_lease AS MATERIALIZED (${noticeWorkerLeaseForUpdateSql}),
+    held AS MATERIALIZED (SELECT ${attemptAdvisoryLockSql} FROM active_lease)
+    INSERT INTO g2b_collection_attempts (section, number, revision, opening_revision, input, started_at, job_id)
+    SELECT ?, ?, ?, ?, ?, ?, ? FROM held
+    RETURNING id
+  `;
   const finish = db.prepare(`
     UPDATE g2b_collection_attempts SET finished_at = ?, status = ?, error = ?, diagnostics = ?, attachment_number = ?
     WHERE id = ? AND status = 'pending' RETURNING section, number, revision, opening_revision
@@ -399,12 +407,14 @@ export function openCollectionAttempts(db: G2bDatabase) {
         revision: "revision" in target ? target.revision : "",
         opening_revision: "openingRevision" in target ? target.openingRevision : "",
       };
-      // PostgreSQL은 종료·배치와 같은 잠금을 먼저 얻고, 워커 연결은 기존 경로에서 실행권을 검사한다.
-      const { rows: [inserted] } = await insert.run(
+      // 두 PostgreSQL 경로 모두 종료·배치와 동일한 대상 잠금 키를 사용한다.
+      const args = [
         ...(postgres ? [attemptLockName(key)] : []),
         key.section, key.number, key.revision, key.opening_revision, JSON.stringify(target),
         new Date().toISOString(), jobId ?? null,
-      );
+      ];
+      // 독립 워커 시작에서는 실행권 검증과 삽입이 커밋될 때까지 한 번만 DB를 호출한다.
+      const { rows: [inserted] } = await db.insertWithNoticeWorkerLease(workerInsert, args, () => insert.run(...args));
       // 이후 종료에 쓸 드라이버의 정수 식별자를 숫자로 맞춘다.
       return Number(inserted!.id);
     },

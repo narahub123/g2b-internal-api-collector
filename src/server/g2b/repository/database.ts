@@ -15,6 +15,10 @@ export type RepositoryExecutor = {
 // 외부 요청으로 이어지는 비동기 호출에도 실행권 검증을 적용한다.
 const workerToken = new AsyncLocalStorage<string>();
 
+// 단일 쓰기와 여러 문장의 트랜잭션이 같은 DB 시각과 잠금 조건으로 실행권을 확인한다.
+export const noticeWorkerLeaseForUpdateSql = `SELECT 1 FROM g2b_notice_worker_lease WHERE id = 1 AND token = ?
+  AND expires_at > floor(extract(epoch FROM clock_timestamp())) FOR UPDATE`;
+
 /** 워커가 시작한 작업의 저장과 큐 갱신에 사용할 실행권 토큰을 전달한다. */
 export function withNoticeWorkerToken<T>(token: string, run: () => Promise<T>): Promise<T> {
   return workerToken.run(token, run);
@@ -129,6 +133,29 @@ export class G2bDatabase {
   }
 
   /**
+   * 독립 PostgreSQL 워커 쓰기에서 실행권 잠금과 삽입을 한 문장으로 실행한다.
+   * @param sql 첫 인자로 실행권 토큰을 받고, 유효한 실행권이 있는 경우에만 한 행을 삽입해 반환하는 문장.
+   * @param args 실행권 토큰 뒤에 바인딩할 업무 인자.
+   * @param fallback 일반 호출과 기존 트랜잭션 안에서 사용하는 쓰기.
+   * @returns 기존 경로 또는 실행권을 검증한 삽입 결과.
+   * @throws 실행권이 없어서 삽입되지 않으면 실행권 상실을, SQL 실패 시 원래 오류를 전달한다.
+   */
+  async insertWithNoticeWorkerLease(
+    sql: string,
+    args: InValue[],
+    fallback: () => ReturnType<RepositoryExecutor["execute"]>,
+  ) {
+    // 워커 토큰이 없는 호출과 열린 트랜잭션에 참여하는 호출은 기존 경로로 실행한다.
+    const token = workerToken.getStore();
+    if (!token || !(this.client instanceof PostgresDatabase) || this.client.inTransaction) return fallback();
+    // 별도의 BEGIN과 COMMIT 없이 DB 문장 트랜잭션에서 실행권 잠금을 유지한다.
+    const result = await this.execute({ sql, args: [token, ...args] });
+    // 실행권 조건에 맞는 행이 없으면 삽입을 승인하지 않는다.
+    if (!result.rows.length) throw new NoticeWorkerLeaseLostError();
+    return result;
+  }
+
+  /**
    * 쓰기 작업을 직렬화하고 공고 워커의 실행권을 같은 트랜잭션에서 확인한다.
    * @throws 실행권이 만료되었거나 DB 처리에 실패하면 변경을 폐기하고 오류를 전달한다.
    */
@@ -141,8 +168,7 @@ export class G2bDatabase {
         const token = write && workerToken.getStore();
         if (token) {
           const { rows } = await this.execute({
-            sql: `SELECT 1 FROM g2b_notice_worker_lease WHERE id = 1 AND token = ?
-              AND expires_at > floor(extract(epoch FROM clock_timestamp())) FOR UPDATE`,
+            sql: noticeWorkerLeaseForUpdateSql,
             args: [token],
           });
           if (!rows.length) throw new NoticeWorkerLeaseLostError();
