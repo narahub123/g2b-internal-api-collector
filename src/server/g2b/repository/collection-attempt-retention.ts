@@ -34,6 +34,9 @@ const originals = {
 // 미리보기와 일회성 배치가 실제 원본을 관리하는 업무만 순회한다.
 export const attemptRetentionSections = Object.keys(originals) as CollectionSection[];
 
+// 수집 직후 정리는 대상별로 기존 기본 삭제 한도를 적용한다.
+const defaultPruneLimit = 9_007_199_254_740_991;
+
 // 트랜잭션 안에서 해시를 계산해 모든 시도 쓰기가 같은 PostgreSQL 잠금 공간을 사용하게 한다.
 export const attemptAdvisoryLockSql = "pg_advisory_xact_lock(hashtextextended(CAST(? AS TEXT), 619071))";
 
@@ -74,10 +77,7 @@ export async function pruneCompletedAttempts(db: G2bDatabase, retention: ReturnT
       // 새 시작 및 배치와 같은 잠금을 고정된 순서로 획득한다.
       await retention.lock(keys);
       // 커밋 사이에 바뀌었을 수 있는 최신 시도와 미확정 상태를 잠금 안에서 다시 확인한다.
-      for (const key of keys) {
-        // 삭제 정책은 수집 종료와 운영 배치에서 동일하게 적용한다.
-        await retention.prune(key);
-      }
+      await retention.pruneAll(keys);
     });
   } catch {
     // 잠금, 삭제 또는 정리 커밋 실패를 수집 결과에 전달하지 않는다.
@@ -155,7 +155,11 @@ export function openAttemptRetention(db: G2bDatabase) {
       )`;
   }
 
-  return {
+  // 단건과 묶음 정리가 미완료 및 최신 실패·성공 보호 조건을 공유한다.
+  const deletable = `SELECT a.id FROM attempts a JOIN decisions d USING (target_number, revision, opening_revision)
+    WHERE d.unfinished = 0 AND (d.confirmed = 1 OR (d.status IN ('failed', 'deferred') AND a.id <> d.id))`;
+
+  const retention = {
     /**
      * 시도 생성과 종료 및 배치가 같은 대상에 대해 동시에 판정하지 않도록 잠근다.
      * @param keys 현재 트랜잭션에서 처리할 대상 키.
@@ -165,13 +169,11 @@ export function openAttemptRetention(db: G2bDatabase) {
       // SQLite 쓰기 트랜잭션은 이미 다른 쓰기와 직렬화된다.
       if (!postgres || !keys.length) return;
       // 별칭이나 중복 대상에서 같은 잠금을 여러 번 요청하지 않는다.
-      const names = new Set(keys.map(attemptLockName));
-      // 여러 대상이 포함된 큐 작업은 항상 같은 잠금 순서를 사용한다.
-      const lock = db.prepare(`SELECT ${attemptAdvisoryLockSql}`);
-      for (const name of [...names].sort()) {
-        // 잠금이 해제된 후에 최신 상태를 다시 읽을 수 있도록 완료를 기다린다.
-        await lock.get(name);
-      }
+      const names = [...new Set(keys.map(attemptLockName))].sort();
+      // 정렬된 입력 스트림을 먼저 구성한 뒤 호출해 기존 JS 잠금 순서를 유지한다.
+      await db.prepare(`SELECT pg_advisory_xact_lock(hashtextextended(name, 619071))
+        FROM (SELECT name FROM jsonb_array_elements_text(?::jsonb) WITH ORDINALITY AS item(name, position)
+          ORDER BY position OFFSET 0) AS ordered`).all(JSON.stringify(names));
     },
 
     /**
@@ -181,7 +183,7 @@ export function openAttemptRetention(db: G2bDatabase) {
      * @returns 삭제한 행의 수.
      * @throws SQL 오류가 발생하면 호출한 쓰기 트랜잭션에 전달한다.
      */
-    async prune(key: AttemptRetentionKey, limit = 9_007_199_254_740_991) {
+    async prune(key: AttemptRetentionKey, limit = defaultPruneLimit) {
       // 삭제 한도를 넘는 대상은 오래된 행부터 제거하여 마지막까지 최신 판정 근거를 보호한다.
       const args = key.section === "order-plans"
         ? [key.number, key.number, key.section, key.revision, key.opening_revision]
@@ -189,11 +191,32 @@ export function openAttemptRetention(db: G2bDatabase) {
       // 최신 실패·보류 또는 정상 저장이 확인된 성공만 정리하며 삭제 행을 반환하지 않는다.
       const result = await db.prepare(`${candidates(key.section, true)}
         DELETE FROM g2b_collection_attempts WHERE id IN (
-          SELECT a.id FROM attempts a JOIN decisions d USING (target_number, revision, opening_revision)
-          WHERE d.unfinished = 0 AND (d.confirmed = 1 OR (d.status IN ('failed', 'deferred') AND a.id <> d.id))
-          ORDER BY a.id LIMIT ?)`).run(...args, limit);
+          ${deletable} ORDER BY a.id LIMIT ?)`).run(...args, limit);
       // 배치에서 다음 묶음의 처리 여부를 판단할 수 있도록 삭제 건수만 돌려준다.
       return result.rowsAffected;
+    },
+
+    /**
+     * 대상별 잠금을 확보한 뒤 최신 상태를 기준으로 여러 이력 키를 한 문장으로 삭제한다.
+     * @param keys 방금 종료된 시도의 정리 대상.
+     * @throws 삭제가 실패하면 정리 트랜잭션에 오류를 전달한다.
+     */
+    async pruneAll(keys: AttemptRetentionKey[]) {
+      // 같은 키의 판정을 반복하지 않되 발주계획 별칭은 기존 순차 경로로 처리한다.
+      const unique = [...new Map(keys.map((key) => [JSON.stringify([key.section, key.number, key.revision, key.opening_revision]), key])).values()];
+      if (!postgres || unique.length <= 1 || unique.some((key) => key.section === "order-plans")) {
+        for (const key of unique) await retention.prune(key);
+        return;
+      }
+      // 대량 복구에서는 문장 크기를 제한하고 일반 공고 완료는 한 번에 삭제한다.
+      for (let offset = 0; offset < unique.length; offset += 100) {
+        const batch = unique.slice(offset, offset + 100);
+        // 각 대상의 오래된 행부터 삭제 한도를 적용하고, 대상별 후보가 확정된 뒤 DELETE를 묶는다.
+        const selectors = batch.map(({ section }) => `(${candidates(section, true)} ${deletable} ORDER BY a.id LIMIT ?)`);
+        const args = batch.flatMap(({ section, number, revision, opening_revision }) =>
+          [section, number, revision, opening_revision, defaultPruneLimit]);
+        await db.prepare(`DELETE FROM g2b_collection_attempts WHERE id IN (${selectors.join(" UNION ALL ")})`).run(...args);
+      }
     },
 
     /**
@@ -232,4 +255,6 @@ export function openAttemptRetention(db: G2bDatabase) {
       return rows as AttemptRetentionKey[];
     },
   };
+  // 단건 운영 배치와 수집 완료가 동일한 정리 정책을 사용한다.
+  return retention;
 }

@@ -4,7 +4,7 @@ import type { G2bDatabase } from "./database";
 import { openNoticeAutomatic } from "./notice-automatic";
 import { noticePageWindow } from "./notice-page-window";
 import { openAttemptRetention, pruneCompletedAttempts, serializeRetentionEvidence, type AttemptRetentionKey } from "./collection-attempt-retention";
-import type { NoticeJob, NoticeQueue, NoticeQueueInput, NoticeRun, NoticeRunNoticePage, NoticeRunPeriod, NoticeSource } from "./notice-queue-types";
+import type { NoticeAttemptCompletion, NoticeJob, NoticeQueue, NoticeQueueInput, NoticeRun, NoticeRunNoticePage, NoticeRunPeriod, NoticeSource } from "./notice-queue-types";
 
 type JobRow = Omit<NoticeJob, "input" | "result" | "force"> & { input: string; result: string | null; force: number; availableat?: string };
 
@@ -63,6 +63,50 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
   }
 
   /**
+   * 이미 확보한 큐 잠금과 상태를 사용해 우선순위에 맞는 후보 하나를 선점한다.
+   * @param source 기간 작업의 수동 또는 자동 출처.
+   * @param automaticPaused 자동 작업의 선점 제한 상태.
+   * @returns 선점된 작업 또는 후보가 없으면 undefined.
+   * @throws DB 선점에 실패하면 호출 트랜잭션에 전달한다.
+   */
+  async function claimPeriod(source: NoticeSource | undefined, automaticPaused: number) {
+    // 실행 중인 상세나 탐색이 없을 때만 후보를 갱신하고 반환한다.
+    const claimed = await db.prepare(`UPDATE g2b_notice_runs SET phase = 'discovering', error = NULL WHERE id = (
+      SELECT id FROM g2b_notice_runs WHERE phase = 'pending' AND (CAST(? AS TEXT) IS NULL OR source = ?)
+      AND (? = 0 OR source = 'manual')
+      ORDER BY source = 'manual' DESC, id LIMIT 1
+    ) AND NOT EXISTS (SELECT 1 FROM g2b_notice_runs WHERE phase = 'discovering')
+      AND NOT EXISTS (SELECT 1 FROM g2b_notice_jobs WHERE status = 'running')
+    RETURNING id, startMinute AS "startMinute", endMinute AS "endMinute"`).get(source ?? null, source ?? null, automaticPaused) as
+      (NoticeRunPeriod & { id: number }) | undefined;
+    // PostgreSQL의 bigint 결과를 큐 응답의 숫자 ID로 바꾼다.
+    return claimed && { ...claimed, id: Number(claimed.id) };
+  }
+
+  /**
+   * 이미 확보한 큐 잠금과 상태를 사용해 우선순위에 맞는 후보 하나를 선점한다.
+   * @param now 큐 작업의 실행 가능 시간을 판정할 시각.
+   * @param priority 수동·재시도 후보 선택 기준.
+   * @param automaticPaused 자동 작업의 선점 제한 상태.
+   * @returns 선점된 작업 또는 후보가 없으면 undefined.
+   * @throws DB 선점에 실패하면 호출 트랜잭션에 전달한다.
+   */
+  async function claimJob(now: number, priority: Parameters<NoticeQueue['claim']>[1], automaticPaused: number) {
+    // 실행 중인 상세나 탐색이 없을 때만 후보를 갱신하고 반환한다.
+    const row = await db.prepare(`
+      UPDATE g2b_notice_jobs SET status = 'running', executions = executions + 1 WHERE id = (
+        SELECT id FROM g2b_notice_jobs WHERE status IN ('pending', 'retry_wait') AND availableAt <= ?
+        AND (? = 0 OR source = 'manual')
+        AND NOT EXISTS (SELECT 1 FROM g2b_notice_jobs WHERE status = 'running')
+        AND NOT EXISTS (SELECT 1 FROM g2b_notice_runs WHERE phase = 'discovering')
+        AND (CAST(? AS TEXT) IS NULL OR (? = 'manual' AND source = 'manual') OR (? = 'retry' AND failures > 0))
+        ORDER BY source = 'manual' DESC, (source = 'automatic' AND failures > 0) DESC, id LIMIT 1
+      ) RETURNING *
+    `).get(now, automaticPaused, priority ?? null, priority ?? null, priority ?? null) as JobRow | undefined;
+    return row && job(row);
+  }
+
+  /**
    * 강제 수집 입력을 방문 묶음에 연결한다. 다건에서는 먼저 연결한 방문을 재사용한다.
    * 방문이 없으면 대기 작업의 입력을 병합하거나 새 작업을 만든 뒤 방문을 기록한다.
    * @param walk 현재 트랜잭션에서 만든 방문 묶음 ID.
@@ -81,24 +125,41 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
       if (visited) return Number(visited.job_id);
     }
     const existing = await db.prepare(`
-      SELECT * FROM g2b_notice_jobs WHERE number = ? AND revision = ?
+      SELECT id, input FROM g2b_notice_jobs WHERE number = ? AND revision = ?
       AND status IN ('pending', 'retry_wait')
       ORDER BY id LIMIT 1
-    `).get(number, revision) as JobRow | undefined;
+    `).get(number, revision);
+    // 단건에서는 작업 변경의 반환 ID를 같은 문장의 방문 기록으로 전달한다.
+    const visit = `INSERT INTO g2b_notice_walk_visits (walk_id, number, revision, job_id)
+      SELECT ?, ?, ?, id FROM changed RETURNING job_id`;
     let id: number;
     if (existing) {
       id = Number(existing.id);
-      const prior = job(existing).input;
+      const prior = JSON.parse(String(existing.input)) as NoticeQueueInput;
       const merged = {
         ...prior, ...input, methodCode: input.methodCode || prior.methodCode,
         opening: prior.opening || input.opening,
       };
-      await db.prepare(`UPDATE g2b_notice_jobs SET source = 'manual', force = 1, status = 'pending', availableAt = 0,
-        failures = CASE WHEN status = 'retry_wait' THEN 0 ELSE failures END, input = ? WHERE id = ?`)
-        .run(JSON.stringify(merged), id);
+      // 대기 중인 작업은 기존 병합 결과와 재시도 초기화 규칙으로 갱신한다.
+      const update = `UPDATE g2b_notice_jobs SET source = 'manual', force = 1, status = 'pending', availableAt = 0,
+        failures = CASE WHEN status = 'retry_wait' THEN 0 ELSE failures END, input = ? WHERE id = ?`;
+      if (postgres && single) {
+        // 재사용 작업과 방문을 한 번에 연결하고 기존 작업 ID를 반환한다.
+        await db.prepare(`WITH changed AS (${update} RETURNING id) ${visit}`).run(JSON.stringify(merged), id, walk, number, revision);
+        return id;
+      }
+      // 다건과 SQLite는 기존 문장 순서로 진행한다.
+      await db.prepare(update).run(JSON.stringify(merged), id);
     } else {
       // 작업 등록과 같은 SQL에서 생성된 작업 ID를 받아 방문 이력에 연결한다.
-      const inserted = await db.prepare("INSERT INTO g2b_notice_jobs(number, revision, input, force) VALUES (?, ?, ?, ?) RETURNING id")
+      const insert = "INSERT INTO g2b_notice_jobs(number, revision, input, force) VALUES (?, ?, ?, ?) RETURNING id";
+      if (postgres && single) {
+        // 신규 작업 ID를 방문에 직접 연결하고 그 방문의 작업 ID를 반환한다.
+        const row = await db.prepare(`WITH changed AS (${insert}) ${visit}`).get(number, revision, JSON.stringify(input), 1, walk, number, revision);
+        return Number(row!.job_id);
+      }
+      // 다건과 SQLite는 작업 ID를 먼저 확보한다.
+      const inserted = await db.prepare(insert)
         .get(number, revision, JSON.stringify(input), 1);
       id = Number(inserted!.id);
     }
@@ -220,13 +281,23 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
   }
 
   // 최초 상세 결과가 재시도 대기 상태로 저장되어도 구간 완료 조건을 충족한다.
-  async function recordCoverage(walk: number, now: number) {
+  /**
+   * 최초 대상의 결과가 모두 반영된 자동 기간을 완료 처리한다.
+   * @param id 방문 묶음 또는 최초 방문의 작업 ID.
+   * @param now 기간 완료 시각.
+   * @param byJob 작업 ID로 관련 방문 묶음을 모두 선택할지 여부.
+   * @throws 기간 완료 갱신에 실패하면 호출 트랜잭션에 전달한다.
+   */
+  async function recordCoverage(id: number, now: number, byJob = false) {
+    // 작업 완료에서는 최초 대상 방문을 조건에 포함해 전체 묶음을 한 문장으로 처리한다.
+    const scope = byJob ? `EXISTS (SELECT 1 FROM g2b_notice_walk_visits initial
+      WHERE initial.job_id = ? AND initial.initialTarget = 1 AND initial.walk_id = g2b_notice_runs.walkId)` : "walkId = ?";
     await db.prepare(`UPDATE g2b_notice_runs SET coveredThrough = endMinute, scheduleFinishedAt = ?
-      WHERE walkId = ? AND source = 'automatic' AND phase = 'collecting' AND coveredThrough IS NULL
+      WHERE ${scope} AND source = 'automatic' AND phase = 'collecting' AND coveredThrough IS NULL
       AND NOT EXISTS (
         SELECT 1 FROM g2b_notice_walk_visits v JOIN g2b_notice_jobs j ON j.id = v.job_id
         WHERE v.walk_id = g2b_notice_runs.walkId AND v.initialTarget = 1 AND j.hasFirstResult = 0
-      )`).run(now, walk);
+      )`).run(now, id);
   }
 
   function runNotice(row: JobRow): NoticeRun["notices"][number] {
@@ -295,16 +366,8 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
       return transaction(async () => {
         const { manual, maintenance, automaticPaused } = await state();
         if (manual || maintenance) return;
-        const claimed = await db.prepare(`UPDATE g2b_notice_runs SET phase = 'discovering', error = NULL WHERE id = (
-          SELECT id FROM g2b_notice_runs WHERE phase = 'pending' AND (CAST(? AS TEXT) IS NULL OR source = ?)
-          AND (? = 0 OR source = 'manual')
-          ORDER BY source = 'manual' DESC, id LIMIT 1
-        ) AND NOT EXISTS (SELECT 1 FROM g2b_notice_runs WHERE phase = 'discovering')
-          AND NOT EXISTS (SELECT 1 FROM g2b_notice_jobs WHERE status = 'running')
-        RETURNING id, startMinute AS "startMinute", endMinute AS "endMinute"`).get(source ?? null, source ?? null, automaticPaused) as
-          (NoticeRunPeriod & { id: number }) | undefined;
-        // PostgreSQL의 bigint 결과를 큐 응답의 숫자 ID로 바꾼다.
-        return claimed && { ...claimed, id: Number(claimed.id) };
+        // 독립 선점에서는 호출 자체가 잠금과 상태 검사를 수행한다.
+        return claimPeriod(source, automaticPaused);
       });
     },
     async getAutomaticCoveredThrough() {
@@ -484,37 +547,31 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
       return transaction(async () => {
         const { manual, maintenance, automaticPaused } = await state();
         if (manual || maintenance) return;
-        const row = await db.prepare(`
-          UPDATE g2b_notice_jobs SET status = 'running', executions = executions + 1 WHERE id = (
-            SELECT id FROM g2b_notice_jobs WHERE status IN ('pending', 'retry_wait') AND availableAt <= ?
-            AND (? = 0 OR source = 'manual')
-            AND NOT EXISTS (SELECT 1 FROM g2b_notice_jobs WHERE status = 'running')
-            AND NOT EXISTS (SELECT 1 FROM g2b_notice_runs WHERE phase = 'discovering')
-            AND (CAST(? AS TEXT) IS NULL OR (? = 'manual' AND source = 'manual') OR (? = 'retry' AND failures > 0))
-            ORDER BY source = 'manual' DESC, (source = 'automatic' AND failures > 0) DESC, id LIMIT 1
-          ) RETURNING *
-        `).get(now, automaticPaused, priority ?? null, priority ?? null, priority ?? null) as JobRow | undefined;
-        return row && job(row);
+        // 독립 선점에서는 호출 자체가 잠금과 상태 검사를 수행한다.
+        return claimJob(now, priority, automaticPaused);
       });
     },
     claimNext(now, preferRun) {
       return transaction(async () => {
-        const manualJob = await queue.claim(now, "manual");
+        // 후보를 순회하는 동안 잠금과 상태 조회를 한 번만 수행한다.
+        const { manual, maintenance, automaticPaused } = await state();
+        if (manual || maintenance) return;
+        const manualJob = await claimJob(now, "manual", automaticPaused);
         if (manualJob) return { kind: "job", job: manualJob };
-        const manualRun = await queue.claimRun("manual");
+        const manualRun = await claimPeriod("manual", automaticPaused);
         if (manualRun) return { kind: "run", run: manualRun };
-        const retry = await queue.claim(now, "retry");
+        const retry = await claimJob(now, "retry", automaticPaused);
         if (retry) return { kind: "job", job: retry };
 
         // 자동 목록 탐색이 연이어 접수되어도 준비된 상세 작업에 실행 기회를 준다.
         if (preferRun) {
-          const run = await queue.claimRun("automatic");
+          const run = await claimPeriod("automatic", automaticPaused);
           if (run) return { kind: "run", run };
         }
-        const job = await queue.claim(now);
+        const job = await claimJob(now, undefined, automaticPaused);
         if (job) return { kind: "job", job };
         if (!preferRun) {
-          const run = await queue.claimRun("automatic");
+          const run = await claimPeriod("automatic", automaticPaused);
           if (run) return { kind: "run", run };
         }
       });
@@ -526,16 +583,40 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
      * @param outcome 성공, 실패, 내부 오류 또는 점검 결과와 후속 공고.
      * @param now 완료 및 재시도 시각 계산에 사용하는 밀리초.
      * @param attempts 이 작업에서 종료할 수집 시도와 저장 근거.
+     * @param expectedExecution 작업을 선점한 실행 회차. 지정하면 현재 회차와 일치해야 한다.
+     * @returns 현재 작업의 완료가 커밋되었으면 true, 실행 상태나 회차가 바뀌었으면 false.
      * @throws 큐 완료 트랜잭션이 실패하면 예외를 전달한다. 후속 이력 정리 실패는 완료 결과에 영향을 주지 않는다.
      */
-    async finish(id, outcome, now, attempts = []) {
+    async finish(id, outcome, now, attempts = [], expectedExecution) {
       // 큐 결과와 시도 종료를 먼저 커밋하고 실제 종료된 대상만 받는다.
       const keys = await transaction(async () => {
-        const current = await db.prepare("SELECT failures, source FROM g2b_notice_jobs WHERE id = ? AND status = 'running'").get(id);
-        if (!current) return;
+        const current = await db.prepare("SELECT failures, source, executions FROM g2b_notice_jobs WHERE id = ? AND status = 'running'").get(id);
+        // 상태와 실행 회차를 잠금 안에서 검증해 이전 실행의 결과가 새 실행을 덮지 않게 한다.
+        if (!current || (expectedExecution !== undefined && Number(current.executions) !== expectedExecution)) return;
         // 종료 갱신에 성공한 공고와 부가 수집만 후속 정리 대상에 넣는다.
         const targets: AttemptRetentionKey[] = [];
-        if (attempts.length) {
+        if (postgres && attempts.length) {
+          // 같은 시도는 순차 갱신과 같이 먼저 전달된 결과만 채택한다.
+          const unique = new Map<number, NoticeAttemptCompletion>();
+          for (const attempt of attempts) {
+            if (!unique.has(attempt.id)) unique.set(attempt.id, attempt);
+          }
+          // 진단은 JSON 객체로 재해석하지 않고 직렬화한 문자열을 전달한다.
+          const payload = JSON.stringify(Array.from(unique.values(), (attempt) => ({
+            id: attempt.id, status: attempt.status, finished_at: attempt.finishedAt, error: attempt.error,
+            diagnostics: attempt.status === "succeeded" ? serializeRetentionEvidence(attempt.saved)
+              : attempt.diagnostics ? JSON.stringify(attempt.diagnostics) : null,
+            attachment_number: attempt.attachmentNumber ?? null,
+          })));
+          // 현재 작업의 미종료 시도만 갱신하고 정리에 필요한 키를 받는다.
+          const { rows } = await db.prepare(`UPDATE g2b_collection_attempts a
+            SET status = v.status, finished_at = v.finished_at, error = v.error,
+              diagnostics = v.diagnostics, attachment_number = v.attachment_number
+            FROM jsonb_to_recordset(?::jsonb) AS v(id bigint, status text, finished_at text, error text, diagnostics text, attachment_number text)
+            WHERE a.id = v.id AND a.job_id = ? AND a.status = 'pending'
+            RETURNING a.section, a.number, a.revision, a.opening_revision`).run(payload, id);
+          targets.push(...rows as AttemptRetentionKey[]);
+        } else if (attempts.length) {
           const finishAttempt = db.prepare(`UPDATE g2b_collection_attempts
             SET status = ?, finished_at = ?, error = ?, diagnostics = ?, attachment_number = ?
             WHERE id = ? AND job_id = ? AND status = 'pending' RETURNING section, number, revision, opening_revision`);
@@ -581,19 +662,40 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
             outcome.kind === "success" ? null : outcome.error,
             JSON.stringify(("result" in outcome ? outcome.result : null) ?? null), Number(outcome.kind !== "maintenance"), id);
         if (outcome.kind !== "maintenance") {
-          const initialWalks = await db.prepare("SELECT walk_id FROM g2b_notice_walk_visits WHERE job_id = ? AND initialTarget = 1").all(id);
-          for (const { walk_id } of initialWalks) await recordCoverage(Number(walk_id), now);
+          // 최초 대상이 들어 있는 기간 전체를 작업의 최신 상태를 기준으로 평가한다.
+          await recordCoverage(id, now, true);
         }
         // 후속 등록과 큐 결과까지 성공한 경우에만 정리 대상을 넘긴다.
         return targets;
       });
       // 큐 완료가 커밋된 뒤에만 영향받은 대상의 종료 이력을 정리한다.
+      if (!keys) return false;
       await pruneCompletedAttempts(db, retention, keys);
+      return true;
     },
-    async recover() {
+    /**
+     * 고아 시도를 보류로 종료하고 작업과 기간 실행을 다시 대기 상태에 놓는다.
+     * @param releaseDispatch 단발 워커 시작 시 호출 예약도 같은 트랜잭션 안에서 해제한다.
+     * @throws 복구 트랜잭션이 실패하면 원래 오류를 전달한다.
+     */
+    async recover(releaseDispatch = false) {
       // 보류 전환과 큐 재등록을 하나의 복구 트랜잭션에서 완료한다.
       const keys = await transaction(async () => {
-        // 실행 중 중단된 작업의 시도를 보류로 전환하고 변경 키를 받는다.
+        // 단발 워커의 최초 복구에서만 예약을 해제한다.
+        if (releaseDispatch) await queue.releaseWorkerDispatch();
+        if (postgres) {
+          // 작업 상태를 바꾸기 전에 기존 상태로 중단과 미확정을 구분한다.
+          const { rows } = await db.prepare(`UPDATE g2b_collection_attempts a
+            SET status = 'deferred', finished_at = ?, error = CASE WHEN j.status = 'running' THEN ? ELSE ? END
+            FROM g2b_notice_jobs j WHERE a.status = 'pending' AND a.job_id = j.id
+            RETURNING a.section, a.number, a.revision, a.opening_revision`).run(
+            new Date().toISOString(), "워커 종료로 수집이 중단되었습니다.", "수집 시도의 종료 결과를 확인할 수 없습니다.");
+          // 시도 종료가 끝난 뒤 고아 작업을 다시 선점할 수 있게 한다.
+          await db.prepare("UPDATE g2b_notice_jobs SET status = 'pending', availableAt = 0 WHERE status = 'running'").run();
+          await db.prepare("UPDATE g2b_notice_runs SET phase = 'pending' WHERE phase = 'discovering'").run();
+          return rows as AttemptRetentionKey[];
+        }
+        // SQLite는 실행 중과 종료된 작업을 기존 문장으로 나누어 정리한다.
         const running = await db.prepare(`UPDATE g2b_collection_attempts SET status = 'deferred', finished_at = ?, error = ?
           WHERE status = 'pending' AND job_id IN (SELECT id FROM g2b_notice_jobs WHERE status = 'running')
           RETURNING section, number, revision, opening_revision`)

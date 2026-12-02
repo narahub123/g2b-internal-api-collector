@@ -111,8 +111,8 @@ export async function runNoticeWorker(
 async function drainQueue(signal: AbortSignal, execute: typeof executeNoticeJob, discover: typeof listNoticePeriodTargets,
   once: boolean, notifyCollected: () => void) {
   const queue = getG2bRepository().noticeQueue;
-  if (once) await queue.releaseWorkerDispatch();
-  await queue.recover();
+  // 단발 워커의 예약 해제를 최초 복구와 같은 트랜잭션에서 처리한다.
+  await queue.recover(once);
   let nextMaintenanceCheck = 0;
   let preferRun = true;
   let claimFailures = 0;
@@ -187,11 +187,9 @@ async function drainQueue(signal: AbortSignal, execute: typeof executeNoticeJob,
     const completedAt = Date.now();
     for (let failures = 0; ; failures++) {
       try {
-        const current = await queue.get(job.id);
-        if (current?.status === "running" && current.executions === job.executions) {
-          await queue.finish(job.id, outcome, completedAt, attempts);
-          if (outcome.kind === "success") notifyCollected();
-        }
+        // 결과를 쓰는 트랜잭션에서 선점 회차를 검증한 뒤, 실제 성공 커밋만 알린다.
+        const committed = await queue.finish(job.id, outcome, completedAt, attempts, job.executions);
+        if (committed && outcome.kind === "success") notifyCollected();
         break;
       } catch (error) {
         if (error instanceof NoticeWorkerLeaseLostError || failures + 1 >= failureLimit) throw error;

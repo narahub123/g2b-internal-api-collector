@@ -130,9 +130,9 @@ export interface NoticeQueue {
     { kind: "job"; job: NoticeJob } | { kind: "run"; run: NoticeRunPeriod & { id: number } } | undefined
   >;
   /** 실행 결과와 후속 탐색 작업을 한 트랜잭션에 반영한다. */
-  finish(id: number, outcome: NoticeJobOutcome, now: number, attempts?: readonly NoticeAttemptCompletion[]): Promise<void>;
+  finish(id: number, outcome: NoticeJobOutcome, now: number, attempts?: readonly NoticeAttemptCompletion[], expectedExecution?: number): Promise<boolean>;
   /** 독점 워커 실행권 획득 후 미완료 작업과 시도를 정리한다. */
-  recover(): Promise<void>;
+  recover(releaseDispatch?: boolean): Promise<void>;
   /** 영속 작업 상태와 결과를 조회한다. */
   get(id: number): Promise<NoticeJob | undefined>;
   /** 운영 화면에 표시할 활성 작업과 최근 작업을 조회한다. */
