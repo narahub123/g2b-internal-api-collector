@@ -7,7 +7,7 @@ import type { G2bDatabase, SQLInputValue } from "./database";
 import { numberSearchSource, type SearchGram } from "./number-search";
 
 // 목록 화면에서 정한 검색·필터 조건과 정렬 방식을 전달한다.
-type PageOptions = {
+type PageOptions<Public extends boolean> = {
   // 목록 저장소에서 작성한 조건이며 사용자 입력은 별도로 바인딩한다.
   where: string[];
   // 검색 및 필터 조건의 자리표시자 순서에 맞춘 값이다.
@@ -18,11 +18,19 @@ type PageOptions = {
   ascending: boolean;
   // 사용자 목록에서 모의공고를 제외할지 나타낸다.
   excludeMockNotices: boolean;
+  // 사용자 화면에서는 목록에서 소비하는 표시 필드만 조회한다.
+  publicView?: Public;
   // 후보를 좁힐 수 있을 때만 채워지는 검색 조각.
   grams: SearchGram[];
   // 지역 또는 업무구분 범위가 좁을 때만 제공하는 목록 복합 키 JSON.
   candidateKeys?: string;
 };
+
+// 공개 목록 행에는 수집 관리가 사용하는 이력 필드를 포함하지 않는다.
+type PublicNoticeRow = Omit<CollectionListRow, "id" | "startedAt" | "status" | "error" | "diagnostics">;
+
+// 조회 목적에 따라 화면이 소비할 행의 형태를 결정한다.
+type NoticeRow<Public extends boolean> = Public extends true ? PublicNoticeRow : CollectionListRow;
 
 /**
  * 한 DB 스냅샷에서 건수를 읽고 보정된 페이지를 정한 뒤 해당 공고의 상세값을 붙인다.
@@ -30,9 +38,11 @@ type PageOptions = {
  * @param query 검증한 목록 요청으로 수집 상태와 페이지 번호를 사용한다.
  * @param options SQL 조건, 바인딩, 정렬 및 모의공고 노출 범위.
  * @returns 상태별 건수, 보정한 페이지 번호, 총 페이지 수 및 표시용 행.
- * @throws Turso에서 목록 SQL 준비 또는 실행에 실패한 경우.
+ * @throws DB에서 목록 SQL 준비 또는 실행에 실패한 경우.
  */
-export async function queryNoticePage(db: G2bDatabase, query: NoticeListQuery, options: PageOptions) {
+export async function queryNoticePage<Public extends boolean = false>(
+  db: G2bDatabase, query: NoticeListQuery, options: PageOptions<Public>,
+) {
   // 기본 게시일순은 인덱스 열을 직접 사용하고 나머지 정렬은 저장된 파생값을 사용한다.
   const { where, values, order, ascending, excludeMockNotices, grams, candidateKeys } = options;
   // PostgreSQL의 예산은 텍스트 정렬이 되지 않도록 숫자로 읽는다.
@@ -94,9 +104,11 @@ export async function queryNoticePage(db: G2bDatabase, query: NoticeListQuery, o
   const pageSource = uncollectedIndex && query.status === "uncollected" && !where.length && !source.prefix
     ? `g2b_notice_list${postgres ? "" : ` INDEXED BY g2b_notice_list_${uncollectedIndex}`} WHERE ${condition} AND TRUE AND`
     : source.page;
-  // 페이지 키를 먼저 확정한 뒤 기본 키로 공고와 최신 수집 시도의 상세 정보를 가져온다.
+  // 기존 SQLite 관리자 테스트의 페이지 경로에서만 저장된 이력 ID를 사용한다.
+  const legacyAttemptKey = postgres || options.publicView ? "" : "latest_id, ";
+  // 페이지 키를 먼저 확정해 원본과 관리자 이력의 조회 범위를 제한한다.
   const defaultPage = `paged AS MATERIALIZED (
-      SELECT number, revision, opening_revision, collected_at, latest_id, ${sortValue} AS sortValue
+      SELECT number, revision, opening_revision, collected_at, ${legacyAttemptKey}${sortValue} AS sortValue
       FROM ${pageSource} ${status}
       ORDER BY ${candidateOrder}, ${tieBreak}
       LIMIT ${pageSize} OFFSET (
@@ -115,6 +127,18 @@ export async function queryNoticePage(db: G2bDatabase, query: NoticeListQuery, o
     : undefined;
   // 기존 조회와 날짜 구간 조회는 최종 행 조립을 공유한다.
   const pageCtes = rangePage?.sql ?? `${source.prefix}totals AS MATERIALIZED (${totals}), ${pageSql}`;
+  // 관리자만 페이지 내 대상의 최신 시도와 오류·진단을 조회한다.
+  const attemptColumns = options.publicView ? ""
+    : 'attempt.id, attempt.started_at AS "startedAt", attempt.status, attempt.error, attempt.diagnostics,';
+  // PostgreSQL은 대상 복합 인덱스에서 최신 한 건을 읽고, 기존 SQLite 테스트는 저장된 ID를 읽는다.
+  const attemptJoin = options.publicView ? "" : postgres
+    ? `LEFT JOIN LATERAL (
+        SELECT id, started_at, status, error, diagnostics FROM g2b_collection_attempts
+        WHERE section = 'notices' AND number = paged.number AND revision = paged.revision
+          AND opening_revision = paged.opening_revision ORDER BY id DESC LIMIT 1
+      ) attempt ON TRUE`
+    : "LEFT JOIN g2b_collection_attempts attempt ON attempt.id = paged.latest_id";
+  // 페이지, 원본, 관리자 이력을 한 문장에서 가져와 같은 시점의 결과를 반환한다.
   const sql = `WITH ${pageCtes}
     SELECT paged.number, paged.revision, paged.opening_revision AS "openingRevision",
       paged.collected_at AS "collectedAt", ${postgres ? "public.g2b_search_json(saved.data) ->> 'title'" : "json_extract(saved.data, '$.title')"} AS title,
@@ -122,11 +146,11 @@ export async function queryNoticePage(db: G2bDatabase, query: NoticeListQuery, o
         ${postgres ? "public.g2b_search_json(saved.data) #>> '{payload,dmItemMap,prcmBsneSeCd}'" : "json_extract(saved.data, '$.payload.dmItemMap.prcmBsneSeCd')"},
         ${postgres ? "public.g2b_search_json(saved.data) #>> '{payload,dlBidPbancM,prcmBsneSeCd}'" : "json_extract(saved.data, '$.payload.dlBidPbancM.prcmBsneSeCd')"}) AS TEXT) AS "businessCode",
       ${postgres ? "public.g2b_search_json(saved.data) #>> '{payload,dmItemMap,prcmBsneSeNm}'" : "json_extract(saved.data, '$.payload.dmItemMap.prcmBsneSeNm')"} AS "businessLabel",
-      attempt.id, attempt.started_at AS "startedAt", attempt.status, attempt.error, attempt.diagnostics,
+      ${attemptColumns}
       paged.sortValue AS "sortValue", totals.total, totals.collected, ${selected} AS "selectedCount"
     FROM totals LEFT JOIN paged ON TRUE
     LEFT JOIN notices saved ON paged.collected_at IS NOT NULL AND saved.number = paged.number AND saved.revision = paged.revision
-    LEFT JOIN g2b_collection_attempts attempt ON attempt.id = paged.latest_id
+    ${attemptJoin}
     ORDER BY paged.sortValue ${direction}, paged.number, paged.revision, paged.opening_revision`;
   // 집계에는 검색·필터의 인자 또는 기본 노출 범위를 전달하고 페이지에는 검색·필터 인자를 전달한다.
   const args = source.args ? [...source.args, query.page]
@@ -142,8 +166,10 @@ export async function queryNoticePage(db: G2bDatabase, query: NoticeListQuery, o
     counts: { total, collected, uncollected: total - collected },
     page: Math.max(1, Math.min(query.page, totalPages)),
     totalPages,
-    rows: rows.filter((row) => row.number !== null).map((row) => ({ ...row, id: row.id == null ? null : Number(row.id),
+    rows: rows.filter((row) => row.number !== null).map((row) => ({ ...row,
+      ...(options.publicView ? {} : { id: row.id == null ? null : Number(row.id) }),
       sortValue: postgres && order === "budget" && row.sortValue != null ? Number(row.sortValue) : row.sortValue,
-      total: Number(row.total), collected: Number(row.collected), selectedCount: Number(row.selectedCount) })),
+      total: Number(row.total), collected: Number(row.collected), selectedCount: Number(row.selectedCount) })) as
+      (NoticeRow<Public> & { sortValue: string | number | null; total: number; collected: number; selectedCount: number })[],
   };
 }

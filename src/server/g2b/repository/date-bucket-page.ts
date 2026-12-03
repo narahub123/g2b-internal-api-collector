@@ -102,7 +102,9 @@ export function dateBucketPageSql(section: DatePageSection, postgres = false) {
   const backward = `(${date} IS NULL) DESC, ${date} DESC, number DESC, revision DESC, opening_revision DESC`;
   // 날짜가 고정적으로 존재하는 범위에서는 NULL 정렬식을 빼고 인덱스에서 바로 읽는다.
   const seekOrder = `${date} ASC, ${keys}`;
-  const source = `SELECT ${keys}, collected_at, latest_id, ${date} AS sortValue
+  // PostgreSQL 공고는 페이지 확정 후 이력을 찾으므로 목록의 이력 ID가 필요 없다.
+  const attemptKey = postgres && section === "notices" ? "" : "latest_id, ";
+  const source = `SELECT ${keys}, collected_at, ${attemptKey}${date} AS sortValue
     FROM ${table}${hint} WHERE ${visible}`;
   // 요청 번호를 보정하고, 끝에 있는 불완전한 페이지와 빈 목록의 폭을 정한다.
   // 빈 날짜의 경계를 넘는 경우에도 기존 인덱스 순서를 보존하도록 정방향 전체 탐색이 가능하다.
@@ -225,7 +227,7 @@ export function rangedDatePage(
       LIMIT 1
     ),
     paged AS MATERIALIZED (
-      SELECT ${keys}, collected_at, latest_id, ${date} AS sortValue
+      SELECT ${keys}, collected_at, ${postgres && section === "notices" ? "" : "latest_id, "}${date} AS sortValue
       FROM ${table}${hint} WHERE ${visible} AND ${postgres ? `${date} IS NOT NULL` : `(${date} IS NULL) = 0`}
         AND ${date} >= COALESCE((SELECT start FROM range_anchor), ?)${typeof upper === "string" ? ` AND ${date} < ?` : ""}
       ORDER BY ${date} ASC, ${keys}

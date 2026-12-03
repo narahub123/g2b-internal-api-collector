@@ -36,8 +36,10 @@ const sectionItems = Object.keys(G2B_SECTIONS).filter(isAvailableSection).map((s
 export async function G2bHomePage({ searchParams }: { searchParams: Promise<CollectionSearchParams> }) {
   const params = await searchParams;
   const section = isAvailableSection(params.section) ? params.section : "notices";
+  // 입찰공고는 표시용 필드만 읽고 모의공고를 공개 목록에서 제외한다.
   const { query, result, businesses, ...list } = await loadCollectionList(section, params, "collected", {
     excludeMockNotices: section === "notices",
+    publicView: true,
   });
   const listQuery = { ...query, status: "total", page: result.page } as const;
   // URL 원본 대신 검증된 조건과 저장소에서 보정한 페이지를 복귀 주소에 담는다.

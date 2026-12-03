@@ -30,6 +30,8 @@ const migrations = [
   { version: 10, files: ["010-attempt-list-fast-path.sql"] },
   // 공고 관계 저장의 두 SQL과 실패 격리를 하나의 서버 호출에 묶는다.
   { version: 11, files: ["011-notice-work-relations.sql"] },
+  // 공고 목록은 대상 키와 표시값만 유지하고 최신 이력은 관리자 조회로 옮긴다.
+  { version: 12, files: ["012-notice-list-membership.sql"] },
 ];
 
 /** 비밀값 없이 운영자가 확인할 수 있는 접속 대상 검증 오류다. */

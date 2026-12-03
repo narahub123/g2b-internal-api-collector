@@ -151,11 +151,14 @@ export function openNoticeList(db: G2bDatabase) {
     /**
      * 검색·필터에 일치하는 수집 상태별 건수와 선택된 상태의 현재 페이지를 함께 조회한다.
      * @param query 정규화할 검색어, 필터, 정렬과 요청 페이지.
-     * @param options 모의공고를 제외하면 검색 결과와 건수 및 페이지 수에 같은 조건을 적용한다.
+     * @param options 모의공고 제외 조건을 집계와 페이지에 적용하고 공개 목록이면 이력 필드를 생략한다.
      * @returns 범위를 벗어난 페이지는 마지막 페이지로 보정하며, 값 없는 행은 정렬 방향에 관계없이 뒤에 둔다.
-     * @throws Turso에서 검색 또는 집계에 실패한 경우.
+     * @throws DB에서 검색 또는 집계에 실패한 경우.
      */
-    page(query: NoticeListQuery, { excludeMockNotices = false }: NoticeListOptions = {}) {
+    page<Public extends boolean = false>(
+      query: NoticeListQuery,
+      { excludeMockNotices = false, publicView }: NoticeListOptions & { publicView?: Public } = {},
+    ) {
       // 사용자 노출 범위와 별개로 검색 및 필터의 조건과 바인딩 값을 모은다.
       const where: string[] = [];
       const values: SQLInputValue[] = [];
@@ -215,7 +218,7 @@ export function openNoticeList(db: G2bDatabase) {
       const [field, direction] = query.sort.split("-");
       const order = sortColumns.get(field) ?? "posted";
       // 지원하는 검색에만 공통 후보 탐색을 적용한다.
-      const pageOptions = { where, values, order, ascending: direction === "asc", excludeMockNotices };
+      const pageOptions = { where, values, order, ascending: direction === "asc", excludeMockNotices, publicView };
       // 날짜 범위가 활성화되면 기존 날짜 인덱스가 후보를 좁히도록 한다.
       const dateFiltered = Boolean(query.filters.posted || query.filters.submission);
       return withListSearch(db, "notices", query.search, (grams) => {

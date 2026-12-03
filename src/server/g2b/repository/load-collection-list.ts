@@ -10,15 +10,18 @@ import type { CollectionSection } from "./collection-attempts";
 
 /**
  * 업무별 URL 조건을 검증하고 저장소에서 목록 페이지와 필터 선택지를 조회한다.
+ * @param section 조회할 나라장터 업무.
+ * @param params 검색·정렬·페이지를 검증하기 전의 URL 조건.
  * @param fixedStatus URL에 관계없이 조회할 수집 상태. 생략하면 검증된 URL 조건을 사용한다.
- * @param noticeOptions 사용자 입찰공고 목록에서 모의공고를 제외할지 지정한다.
- * @throws Turso에서 목록이나 필터 선택지를 조회하지 못한 경우.
+ * @param noticeOptions 입찰공고의 모의공고 제외 여부와 이력 필드를 생략할 공개 조회 여부.
+ * @returns 업무별 목록 조회 결과와 필터 선택지 및 목록 링크 생성 함수.
+ * @throws DB에서 목록이나 필터 선택지를 조회하지 못한 경우.
  */
-export async function loadCollectionList(
+export async function loadCollectionList<Public extends boolean = false>(
   section: CollectionSection,
   params: CollectionSearchParams,
   fixedStatus?: CollectionListQuery["status"],
-  noticeOptions?: { excludeMockNotices?: boolean },
+  noticeOptions?: { excludeMockNotices?: boolean; publicView?: Public },
 ) {
   const attempts = getG2bRepository().collectionAttempts;
   const withStatus = (query: CollectionListQuery) => fixedStatus ? { ...query, status: fixedStatus } : query;
