@@ -1,5 +1,5 @@
 import { collectionAsyncStep, collectionStep, collectionError } from "@/shared/api/g2b/collection-diagnostic";
-import { getG2bRepository } from "@/server/g2b/repository";
+import { getG2bRepository, waitForNoticeLookupConnection } from "@/server/g2b/repository";
 import {
   groupOpeningResultQueries,
   openingResultQueries,
@@ -127,7 +127,11 @@ export async function collectOpeningResult(
     `opening-result:${key.number}/${key.revision}/${key.openingRevision}`,
     force,
     async () => {
-      const saved = await trackCollectionLookup({ section: "opening-results", ...key, queries }, "개찰결과", () => repository.findOpeningResult(key));
+      const saved = await trackCollectionLookup({ section: "opening-results", ...key, queries }, "개찰결과", async () => {
+        // 이미 준비 중인 연결이 있고 풀에 여유가 없을 때만 그 연결을 잠시 기다린다.
+        await waitForNoticeLookupConnection();
+        return repository.findOpeningResult(key);
+      });
       const previous = saved?.results ?? [];
       const previousByClassification = new Map(previous.map((entry) => [entry.query.classification, entry]));
       const matchingPrevious = (query: OpeningResultQuery) => {

@@ -121,6 +121,8 @@ export function workRelationFailure(key: WorkKey, error: unknown) {
  * @returns 원본 저장을 감싸는 쓰기 명령과 업무별 조회 명령.
  */
 export function openWorkRelations(db: G2bDatabase) {
+  // 공고 관계 작업의 저장점을 DB 함수 내부에 두어 두 쓰기를 한 번에 호출한다.
+  const saveNoticeRelations = db.prepare("SELECT error_code, error_constraint FROM public.g2b_save_notice_relations(?, ?, ?, ?, ?::jsonb, ?::jsonb)");
   // 같은 배치에 포함된 업무 키를 정렬해 여러 작업이 동일한 순서로 고유 키를 확보한다.
   const insertIds = db.prepare(`
     INSERT INTO g2b_work_ids (section, number, revision, opening_revision)
@@ -228,6 +230,33 @@ export function openWorkRelations(db: G2bDatabase) {
       return db.transaction(async () => {
         // 기존 원본의 최신성 조건으로 저장이 생략되면 관계 근거도 변경하지 않는다.
         if (!(await write()).rowsAffected) return false;
+        // 다른 업무는 기존 저장점을 사용하고, 공고만 서버의 예외 블록으로 관계를 기록한다.
+        if (source.section === "notices") {
+          // 업무 키 계산 실패는 기존처럼 원본 저장의 성공 여부를 바꾸지 않는다.
+          let keys;
+          try {
+            keys = targets().map(({ section, number, revision, openingRevision }) => ({
+              section, number, revision: revision ?? "", opening_revision: openingRevision ?? "",
+            }));
+          } catch (error) {
+            console.error("[나라장터 관계 저장]", workRelationFailure(source, error));
+            return true;
+          }
+          // 관계 대상이 없으면 저장점이나 관계 SQL 없이 원본만 커밋한다.
+          if (!keys.length) return true;
+          const revision = source.revision ?? "";
+          const openingRevision = source.openingRevision ?? "";
+          const ids = JSON.stringify([...keys, { ...source, revision, opening_revision: openingRevision, is_source: true }]);
+          // DB 함수가 관계만 롤백한 경우 원문 대신 SQLSTATE와 제약 이름으로 실패를 기록한다.
+          const failure = await saveNoticeRelations.get(source.section, source.number, revision, openingRevision, ids, JSON.stringify(keys));
+          if (failure) {
+            const error = new DatabaseError("PostgreSQL 관계 작업이 실패했습니다.", 0, "error");
+            error.code = String(failure.error_code);
+            error.constraint = String(failure.error_constraint ?? "");
+            console.error("[나라장터 관계 저장]", workRelationFailure(source, error));
+          }
+          return true;
+        }
         // 관계 처리 중 실패하면 원본을 유지할 위치를 확보한다.
         await db.execute("SAVEPOINT g2b_work_relation_save");
         try {

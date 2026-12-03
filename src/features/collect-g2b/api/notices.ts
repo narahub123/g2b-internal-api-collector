@@ -22,6 +22,7 @@ import { collectPriorSpec } from "./prior-specs";
 import { fetchEtcNotice, fetchLinkedInstitutionNotice } from "./etc-notice";
 import { collectionValidationError } from "@/shared/api/g2b/collection-diagnostic";
 import { findNoticeLookup } from "./notice-period";
+import { prepareNoticeLookupConnection } from "@/server/g2b/repository";
 import { constructionBusinessCode, constructionSpecificationKinds } from "@/entities/notice/model/construction-specifications";
 import type { NoticeLookup } from "../model/input";
 
@@ -234,6 +235,8 @@ export async function collectNotice(
   const requestKey = unified ? {
     number: unified.linkedInstitutionSourceNumber || key.number, revision: unified.rawRevision,
   } : key;
+  // 개찰 조회를 건너뛰는 유형이 확정된 경우를 제외하고, 업무진행 HTTP 요청과 보조 연결 준비를 겹친다.
+  if (!unified && metadata?.businessCode !== etcNoticeBusinessCode) prepareNoticeLookupConnection();
   const workProgress = await fetchWorkProgress(requestKey).catch((error) => {
     const maintenance = findMaintenance(error);
     if (maintenance) throw maintenance;

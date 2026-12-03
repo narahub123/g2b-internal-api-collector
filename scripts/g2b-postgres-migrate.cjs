@@ -28,6 +28,8 @@ const migrations = [
   { version: 9, files: ["009-consolidate-attachment-result-units.sql"] },
   // 새 이력은 기존 목록의 표시 데이터를 다시 만들지 않고 최신 이력만 연결한다.
   { version: 10, files: ["010-attempt-list-fast-path.sql"] },
+  // 공고 관계 저장의 두 SQL과 실패 격리를 하나의 서버 호출에 묶는다.
+  { version: 11, files: ["011-notice-work-relations.sql"] },
 ];
 
 /** 비밀값 없이 운영자가 확인할 수 있는 접속 대상 검증 오류다. */

@@ -125,8 +125,8 @@ test("002 마이그레이션 실패는 해당 버전 전체를 롤백하고 재�
     assert.ifError(retried.error);
     assert.equal(retried.status, 0, retried.stderr);
     const after = await readSchema();
-    // 재시도 후 목록 갱신 최적화인 10번까지 이력이 기록됐는지 확인한다.
-    assert.deepEqual(after.versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((version) => ({ version })));
+    // 재시도 후 공고 관계 저장을 포함한 11번까지 이력이 기록됐는지 확인한다.
+    assert.deepEqual(after.versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((version) => ({ version })));
     // 앞서 롤백한 객체와 후속 버전의 대표 트리거가 다시 설치되었는지 확인한다.
     assert.ok(after.functions.some(({ signature }) => signature === "g2b_projection_array(jsonb)"));
     for (const name of ["g2b_notice_list_refresh_key", "g2b_notice_list_number_grams_insert", "g2b_prior_spec_unavailable_notice"]) {
@@ -157,7 +157,7 @@ test("로컬 PostgreSQL 초기 설치와 큐 집계가 일관된다", { skip: !l
   try {
     const { rows: versions } = await db.execute("SELECT version FROM g2b_schema_migrations ORDER BY version");
     // 빈 DB의 초기 설치와 재실행을 거쳐도 각 버전이 한 번씩만 기록되어야 한다.
-    assert.deepEqual(versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((version) => ({ version })));
+    assert.deepEqual(versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((version) => ({ version })));
     /** 목록의 기준 조회와 후속 페이지가 하나의 읽기 스냅샷을 유지하는지 확인한다. */
     await db.transaction(async () => {
       // 읽기 트랜잭션의 첫 조회 이후 독립 연결에서 같은 집계 행을 갱신한다.

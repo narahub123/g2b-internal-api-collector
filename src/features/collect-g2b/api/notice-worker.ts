@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { getG2bDatabase, getG2bRepository } from "@/server/g2b/repository";
+import { getG2bDatabase, getG2bRepository, withNoticeConnectionWarmup } from "@/server/g2b/repository";
 import { acquireNoticeWorkerLease } from "@/server/g2b/repository/notice-worker-lease";
 import { NoticeWorkerLeaseLostError, withNoticeWorkerToken } from "@/server/g2b/repository/database";
 import { noticeRetryDelayMs } from "@/server/g2b/repository/notice-queue-types";
@@ -92,7 +92,10 @@ export async function runNoticeWorker(
   })();
 
   try {
-    await withNoticeWorkerToken(lease.token, () => drainQueue(stopped, execute, discover, once, notifyCollected));
+    // 실행권을 가진 워커 안에서만 보조 풀 연결을 준비할 수 있게 한다.
+    await withNoticeWorkerToken(lease.token, () => withNoticeConnectionWarmup(
+      () => drainQueue(stopped, execute, discover, once, notifyCollected),
+    ));
   } catch (error) {
     if (once || !(error instanceof NoticeWorkerLeaseLostError)) throw error;
   } finally {

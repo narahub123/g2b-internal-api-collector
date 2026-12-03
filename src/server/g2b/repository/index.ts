@@ -1,4 +1,5 @@
 import { Pool } from "pg";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { G2bDatabase } from "./database";
 import { openG2bRepository } from "./collection-repository";
 import { PostgresDatabase } from "./postgres-database";
@@ -7,6 +8,60 @@ import { PostgresDatabase } from "./postgres-database";
 let pool: Pool | undefined;
 let database: G2bDatabase | undefined;
 let repository: ReturnType<typeof openG2bRepository> | undefined;
+// 실행권을 얻은 공고 워커마다 보조 연결을 한 번만 준비한다.
+const noticeConnectionWarmup = new AsyncLocalStorage<{ attempted: boolean; pending?: Promise<void> }>();
+
+/**
+ * 공고 워커 실행에만 보조 연결 준비 범위를 부여한다.
+ * @param run 실행권 아래 큐를 처리할 함수.
+ * @returns 워커의 처리 결과.
+ * @throws 워커가 전달한 오류를 그대로 전달한다.
+ */
+export function withNoticeConnectionWarmup<T>(run: () => Promise<T>): Promise<T> {
+  return noticeConnectionWarmup.run({ attempted: false }, run);
+}
+
+/**
+ * 유휴 연결 하나만 있는 워커 풀에 개찰 조회용 보조 연결을 미리 만든다.
+ * 준비 실패 시 일반 DB 호출의 연결 획득 경로에 맡긴다.
+ */
+export function prepareNoticeLookupConnection(): void {
+  // 워커 외부, 다른 대기 요청이 있는 풀, 이미 여유 연결이 있는 풀은 건드리지 않는다.
+  const state = noticeConnectionWarmup.getStore();
+  const current = pool;
+  if (!state || state.attempted || !current || current.totalCount !== 1 ||
+      current.idleCount !== 1 || current.waitingCount !== 0 || current.options.max <= 1) return;
+  state.attempted = true;
+  // 기존 연결이 대여된 짧은 동안에만 두 번째 체크아웃을 요청해 물리 연결 생성을 시작한다.
+  state.pending = current.connect().then((first) => {
+    try {
+      // 다른 요청이 앞서 보조 연결을 만들었다면 중복 준비하지 않는다.
+      if (current.totalCount === 1 && current.waitingCount === 0) {
+        return current.connect().then((extra) => { extra.release(); });
+      }
+    } finally {
+      // 신규 연결이 열릴 때까지 기존 연결을 점유하지 않는다.
+      first.release();
+    }
+  }).catch(() => {}).finally(() => { state.pending = undefined; });
+}
+
+/**
+ * 개찰 조회가 필요한 시점에만 진행 중인 보조 연결의 남은 준비 시간을 기다린다.
+ * 풀에 즉시 쓸 수 있는 연결이 있거나 준비가 실패한 경우에는 일반 조회 경로를 사용한다.
+ */
+export async function waitForNoticeLookupConnection(): Promise<void> {
+  // 보조 연결 생성 직전에 시작한 별도 조회로 풀이 불필요하게 늘어나는 것을 막는다.
+  const state = noticeConnectionWarmup.getStore();
+  if (!pool || pool.idleCount !== 0 || pool.totalCount !== 2 || !state?.pending) return;
+  // 지연이 길면 기존 풀 획득 경로가 대응할 수 있도록 기다리는 시간에 상한을 둔다.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([state.pending, new Promise<void>((resolve) => { timer = setTimeout(resolve, 100); })]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 /**
  * 첫 요청 때 PostgreSQL 풀을 준비하고 같은 프로세스에서 재사용한다.
