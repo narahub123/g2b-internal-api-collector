@@ -7,6 +7,10 @@ on:
         description: 자동 호출 예약 토큰 (직접 실행 시 비워 둠)
         type: string
         required: false
+      diagnose:
+        description: 운영 첨부 처리 상세 계측 1회
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -39,8 +43,11 @@ jobs:
         run: >-
           docker run --rm --init --memory "$ATTACHMENT_DOCKER_MEMORY" --cpus "$ATTACHMENT_DOCKER_CPUS"
           -e DATABASE_URL -e ATTACHMENT_RESERVATION_TOKEN
-          g2b-attachment-worker:run node scripts/attachment-worker.cjs --once
+          -e ATTACHMENT_DIAGNOSTIC
+          --mount "type=bind,source=$PWD/.github/diagnostics/attachment.cjs,target=/app/attachment-diagnostic.cjs,readonly"
+          g2b-attachment-worker:run node --require /app/attachment-diagnostic.cjs scripts/attachment-worker.cjs --once
         env:
+          ATTACHMENT_DIAGNOSTIC: ${{ inputs.diagnose }}
           ATTACHMENT_RESERVATION_TOKEN: ${{ inputs.reservation_token }}
           # 컨테이너 한도는 상시 워커의 compose.attachments.yaml에도 정의한다.
           ATTACHMENT_DOCKER_MEMORY: "1g"
