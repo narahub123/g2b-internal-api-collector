@@ -155,11 +155,28 @@ test('일회 워커가 수동 호출 실패를 복구하고 선점 기한 이후
       await db.prepare("INSERT INTO g2b_notice_jobs(number,revision,input,force,status) VALUES (?,'000','{}',0,'pending')")
         .run(number);
     }
-    await db.prepare("UPDATE g2b_notice_jobs SET status = 'succeeded'").run();
     // 공고서와 PDF·HWP만 허용해 두 조건과 기존의 PDF 우선 규칙을 함께 검증한다.
     const { writeAttachmentExtractionSettings } = require('../../src/server/g2b/repository/attachment-extraction-settings');
     await writeAttachmentExtractionSettings(db, { enabled: true, documentKinds: ['첨020297'], fileFormats: ['pdf', 'hwp'] });
     const owner = { section: 'notices', number: 'R26BK01830378', revision: '000' };
+    const { buildAttachmentRegistrationCandidates } = require('../../src/features/download-g2b-attachment/server/attachment-catalog');
+    const { registerAutomaticAttachments } = require('../../src/server/g2b/repository/attachment-auto-registration');
+    /**
+     * PostgreSQL은 저장된 픽스처 원본에서 후보를 구성해 직접 등록한다.
+     * @param {string} number 자동 등록을 시험할 공고 번호.
+     */
+    async function registerFixture(number) {
+      const row = await db.prepare("SELECT data FROM notices WHERE number = ? AND revision = '000'").get(number);
+      const record = { ...JSON.parse(row.data), number, revision: '000' };
+      const candidates = buildAttachmentRegistrationCandidates({ section: 'notices', record });
+      await db.transaction(() => registerAutomaticAttachments(db, candidates));
+    }
+    // SQLite는 완료 트리거를 통해 등록하고 PostgreSQL은 직접 등록 경로를 실행한다.
+    await db.prepare("UPDATE g2b_notice_jobs SET status = 'succeeded'").run();
+    if (localUrl) {
+      await registerFixture('R26BK01830377');
+      await registerFixture(owner.number);
+    }
     const [manualFile] = await listAttachmentJobs(owner);
     process.env.ATTACHMENT_WORKER_MODE = 'github-actions';
     process.env.ATTACHMENT_MANUAL_TOKEN = 'test-admin';
@@ -192,7 +209,8 @@ test('일회 워커가 수동 호출 실패를 복구하고 선점 기한 이후
     assert.equal(Number((await db.prepare("SELECT COUNT(*) AS count FROM g2b_attachment_jobs WHERE status = 'pending'").get()).count), 1);
     // 기존 대기 작업은 계속 실행하되, 다음 자동 이벤트는 비활성 설정으로 빈 목록을 등록한다.
     await writeAttachmentExtractionSettings(db, { enabled: false, documentKinds: ['첨020297'], fileFormats: ['pdf', 'hwp'] });
-    await db.prepare("INSERT INTO g2b_attachment_events(section,number,revision,completion_id) VALUES ('notices',?,'000',1)")
+    if (localUrl) await registerFixture(owner.number);
+    else await db.prepare("INSERT INTO g2b_attachment_events(section,number,revision,completion_id) VALUES ('notices',?,'000',1)")
       .run(owner.number);
     global.fetch = async (url) => {
       assert.match(String(url), /R26BK01830377/);
@@ -201,7 +219,7 @@ test('일회 워커가 수동 호출 실패를 복구하고 선점 기한 이후
     await runAttachmentWorker(stop.signal, { once: true });
     // 제외 파일을 받거나 해시만 남긴 작업이 없고 이벤트는 정상 소비됐다.
     assert.equal(Number((await db.prepare("SELECT COUNT(*) AS count FROM g2b_attachment_jobs").get()).count), 2);
-    assert.equal(Number((await db.prepare("SELECT COUNT(*) AS count FROM g2b_attachment_events").get()).count), 0);
+    if (!localUrl) assert.equal(Number((await db.prepare("SELECT COUNT(*) AS count FROM g2b_attachment_events").get()).count), 0);
     assert.equal(await requestAttachment(owner, manualFile.id, '', form), '추출 완료');
     assert.equal(dispatches, 1);
     const jobs = await db.prepare("SELECT status, hash, result_id FROM g2b_attachment_jobs WHERE status = 'succeeded'").all();
@@ -281,14 +299,16 @@ test('일회 워커가 수동 호출 실패를 복구하고 선점 기한 이후
         }
         // 빈 목록으로 한 이벤트를 소비한 뒤 DOCX를 선택한 다음 이벤트만 접수한다.
         await writeAttachmentExtractionSettings(db, { enabled: true, documentKinds: [], fileFormats: ['docx'] });
-        await db.prepare("INSERT INTO g2b_attachment_events(section,number,revision,completion_id) VALUES ('notices',?,'000',1)")
+        if (localUrl) await registerFixture(numbers[0]);
+        else await db.prepare("INSERT INTO g2b_attachment_events(section,number,revision,completion_id) VALUES ('notices',?,'000',1)")
           .run(numbers[0]);
         global.fetch = async () => assert.fail('빈 선택의 파일을 다운로드했다');
         await runAttachmentWorker(stop.signal, { once: true, resolveExtractor });
         const [autoFile] = await listAttachmentJobs({ ...owner, number: numbers[0] });
         assert.ok(!(await testQueue.status(autoFile.id)));
         await writeAttachmentExtractionSettings(db, { enabled: true, documentKinds: ['첨020297'], fileFormats: ['docx'] });
-        await db.prepare("INSERT INTO g2b_attachment_events(section,number,revision,completion_id) VALUES ('notices',?,'000',2)")
+        if (localUrl) await registerFixture(numbers[0]);
+        else await db.prepare("INSERT INTO g2b_attachment_events(section,number,revision,completion_id) VALUES ('notices',?,'000',2)")
           .run(numbers[0]);
         const manualOwner = { ...owner, number: numbers[1] };
         const [testFile] = await listAttachmentJobs(manualOwner);

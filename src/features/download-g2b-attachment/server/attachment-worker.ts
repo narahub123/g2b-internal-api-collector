@@ -195,7 +195,8 @@ async function drainAttachmentQueue(queue: Queue, stopping: AbortSignal, once: b
   const canStart = () => !stopping.aborted && performance.now() < deadline;
   while (canStart()) {
     try {
-      const event = await queue.event();
+      // PostgreSQL은 수집 완료 시 파일을 직접 등록한다. SQLite의 기존 경로만 이벤트를 처리한다.
+      const event = db.dialect === "postgres" ? undefined : await queue.event();
       let eventAdvanced = Boolean(event);
       if (event) {
         try {

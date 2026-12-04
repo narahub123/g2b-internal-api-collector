@@ -1,3 +1,4 @@
+import { registerAutomaticAttachments, type AttachmentRegistrationCandidate } from "./attachment-auto-registration";
 import { randomUUID } from "node:crypto";
 import { noticeRetryDelayMs } from "./notice-queue-types";
 import type { G2bDatabase } from "./database";
@@ -595,6 +596,8 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
         if (!current || (expectedExecution !== undefined && Number(current.executions) !== expectedExecution)) return;
         // 종료 갱신에 성공한 공고와 부가 수집만 후속 정리 대상에 넣는다.
         const targets: AttemptRetentionKey[] = [];
+        // 같은 완료 트랜잭션에서 처리할 첨부 후보를 모은다.
+        const attachmentCandidates: AttachmentRegistrationCandidate[] = [];
         if (postgres && attempts.length) {
           // 같은 시도는 순차 갱신과 같이 먼저 전달된 결과만 채택한다.
           const unique = new Map<number, NoticeAttemptCompletion>();
@@ -614,8 +617,14 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
               diagnostics = v.diagnostics, attachment_number = v.attachment_number
             FROM jsonb_to_recordset(?::jsonb) AS v(id bigint, status text, finished_at text, error text, diagnostics text, attachment_number text)
             WHERE a.id = v.id AND a.job_id = ? AND a.status = 'pending'
-            RETURNING a.section, a.number, a.revision, a.opening_revision`).run(payload, id);
+            RETURNING a.id, a.status, a.section, a.number, a.revision, a.opening_revision`).run(payload, id);
           targets.push(...rows as AttemptRetentionKey[]);
+          // 실제 성공 전환된 시도에 한해 메모리의 첨부 후보를 추가한다.
+          for (const row of rows) {
+            if (row.status !== "succeeded") continue;
+            const candidates = unique.get(Number(row.id))?.attachmentCandidates;
+            if (candidates) attachmentCandidates.push(...candidates);
+          }
         } else if (attempts.length) {
           const finishAttempt = db.prepare(`UPDATE g2b_collection_attempts
             SET status = ?, finished_at = ?, error = ?, diagnostics = ?, attachment_number = ?
@@ -661,6 +670,12 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
           .run(status, failures, status === "retry_wait" ? now + noticeRetryDelayMs : 0,
             outcome.kind === "success" ? null : outcome.error,
             JSON.stringify(("result" in outcome ? outcome.result : null) ?? null), Number(outcome.kind !== "maintenance"), id);
+        // 성공한 공고 본문과 성공한 부가 시도의 후보를 함께 등록한다.
+        if (outcome.kind === "success" && outcome.attachmentCandidates) {
+          attachmentCandidates.push(...outcome.attachmentCandidates);
+        }
+        // 후보가 없으면 설정 조회 없이 완료한다. 등록 실패 시 상태도 롤백한다.
+        if (attachmentCandidates.length) await registerAutomaticAttachments(db, attachmentCandidates);
         if (outcome.kind !== "maintenance") {
           // 최초 대상이 들어 있는 기간 전체를 작업의 최신 상태를 기준으로 평가한다.
           await recordCoverage(id, now, true);

@@ -6,9 +6,12 @@ import type { G2bDatabase } from "./database";
 export function openAttachmentDispatch(db: G2bDatabase) {
   // 조회와 예약의 준비·만료 조건을 동일한 DB 시각 기준으로 계산한다.
   const now = db.dialect === "postgres" ? "floor(extract(epoch FROM statement_timestamp()))::bigint" : "unixepoch()";
+  // 기존 SQLite 수집 경로만 이벤트 단독 기동을 지원한다.
+  const legacyEvent = db.dialect === "postgres" ? ""
+    : `EXISTS (SELECT 1 FROM g2b_attachment_events WHERE failed_at IS NULL AND available_at <= ${now}) OR`;
   // 준비·재시도·만료 인덱스로 실행 가능한 작업만 확인한다.
   const dispatchable = `
-    EXISTS (SELECT 1 FROM g2b_attachment_events WHERE failed_at IS NULL AND available_at <= ${now}) OR
+    ${legacyEvent}
     EXISTS (SELECT 1 FROM g2b_attachment_jobs WHERE status = 'pending') OR
     EXISTS (SELECT 1 FROM g2b_attachment_jobs WHERE status = 'retry_wait' AND available_at <= ${now}) OR
     EXISTS (SELECT 1 FROM g2b_attachment_jobs WHERE status = 'running' AND expires_at <= ${now})

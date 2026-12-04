@@ -7,6 +7,7 @@ import { attachmentGroup } from "@/shared/model/g2b/g2b-attachments";
 import { priorSpecUnavailableStatus } from "@/shared/config/g2b-prior-spec";
 import { postG2b } from "./request";
 import { collectAttachments } from "./attachments";
+import { buildAttachmentRegistrationCandidates } from "@/features/download-g2b-attachment/server/attachment-catalog";
 import { collectOnce } from "./collect-once";
 import { trackCollectionAttempt, trackCollectionLookup } from "./collection-attempt";
 
@@ -38,7 +39,7 @@ export async function collectPriorSpec(number: string, force = false): Promise<P
         !attachmentGroup(spec.payload.dlBfSpecM.untyAtchFileNo))
     )
       return;
-    return trackCollectionAttempt({ section: "prior-specs", number }, async (recordFailure, recordSave) => {
+    return trackCollectionAttempt({ section: "prior-specs", number }, async (recordFailure, recordSave, recordAttachments) => {
       const request = await createG2bSession();
       if (!spec) {
         const collectedAt = new Date().toISOString();
@@ -85,13 +86,20 @@ export async function collectPriorSpec(number: string, force = false): Promise<P
             throw error;
           })
         : undefined;
+      // 방금 저장할 원본을 첨부 판별에도 사용한다.
+      const record = { ...spec, attachments };
+      let persisted: PriorSpec | null = spec;
       // 실제 원본을 갱신한 경우에만 성공 이력 정리 근거를 남긴다.
       if (force || needsDetail || attachments) {
         // 원본과 이번에 확인한 첨부 정보를 함께 저장한다.
-        const written = await collectionAsyncStep("저장소 사전규격 저장", () => repository.savePriorSpec({ ...spec, attachments }));
+        const written = await collectionAsyncStep("저장소 사전규격 저장", () => repository.savePriorSpec(record));
         // 저장에 사용한 사전규격 번호와 수집 시각을 전달한다.
         if (written) recordSave({ number: spec.number, collectedAt: spec.collectedAt });
+        // 더 최신 수집본으로 저장이 생략된 경우에만 그 원본을 읽는다.
+        persisted = written ? record : await repository.findPriorSpec(spec.number);
       }
+      // 수집한 사전규격 원본에서 구성한 후보를 완료 처리로 넘긴다.
+      if (persisted) recordAttachments(buildAttachmentRegistrationCandidates({ section: "prior-specs", record: persisted }));
     });
   });
 }

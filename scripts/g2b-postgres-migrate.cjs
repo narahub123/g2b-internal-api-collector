@@ -32,6 +32,10 @@ const migrations = [
   { version: 11, files: ["011-notice-work-relations.sql"] },
   // 공고 목록은 대상 키와 표시값만 유지하고 최신 이력은 관리자 조회로 옮긴다.
   { version: 12, files: ["012-notice-list-membership.sql"] },
+  // 수집 성공 시 첨부 파일 작업을 직접 등록하도록 이벤트 생성을 중단한다.
+  { version: 13, files: ["013-stop-attachment-events.sql"] },
+  // 전환 검증 후 명시적으로 요청할 때에만 빈 이벤트 테이블을 삭제한다.
+  { version: 14, files: ["014-drop-attachment-events.sql"] },
 ];
 
 /** 비밀값 없이 운영자가 확인할 수 있는 접속 대상 검증 오류다. */
@@ -104,8 +108,10 @@ function migrationTarget(connectionString, env) {
  * @throws 대상 확인 또는 연결·스키마 적용에 실패한 경우.
  */
 async function main() {
-  // 이전 명령줄 설정을 조용히 무시하지 않도록 인자를 받으면 종료한다.
-  if (process.argv.length > 2) {
+  // 단계별 전환을 위해 정리 옵션을 단독으로 지정한 경우만 허용한다.
+  const dropAttachmentEvents = process.argv.length === 3 && process.argv[2] === "--drop-attachment-events";
+  // 알 수 없는 옵션은 기존 대상 확인 규칙에 따라 거부한다.
+  if (process.argv.length > 2 && !dropAttachmentEvents) {
     throw new MigrationTargetError("Neon 대상 확인값은 환경 변수로 설정하세요.");
   }
   // 정상 연결에만 풀을 생성하고 실패 시 대상 검사 단계에서 종료한다.
@@ -118,6 +124,8 @@ async function main() {
   try {
     // 각 버전을 독립적으로 완료해 실패 시 해당 버전부터 다시 적용할 수 있게 한다.
     for (const { version, files } of migrations) {
+      // 기본 실행에서는 검증과 보관이 필요한 테이블 삭제를 보류한다.
+      if (version === 14 && !dropAttachmentEvents) continue;
       /** 동시 실행을 직렬화하고 한 버전의 SQL과 기록을 함께 반영한다. */
       await db.transaction(async () => {
         // 잠금 안에서 적용 이력을 조회해 같은 파일의 중복 적용을 막는다.

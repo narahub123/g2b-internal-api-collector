@@ -2,11 +2,14 @@ import type { CollectNoticeInput } from "@/features/collect-g2b/model/input";
 import type { CollectionDiagnostic } from "@/shared/api/g2b/collection-diagnostic";
 import type { openNoticeAutomatic } from "./notice-automatic";
 import type { CollectionSaveEvidence } from "./collection-attempt-retention";
+import type { AttachmentRegistrationCandidate } from "./attachment-auto-registration";
 
 /** 실패 시각부터 다음 공고 재시도까지의 간격. 단발 워커의 대기 범위에도 사용한다. */
 export const noticeRetryDelayMs = 60_000;
 
 export type NoticeAttemptCompletion = {
+  /** 성공 확정과 함께 등록할 발주계획·사전규격 후보의 메모리 목록이다. */
+  attachmentCandidates?: readonly AttachmentRegistrationCandidate[];
   /** 성공한 시도에서 실제 저장한 원본을 정리 전에 확인하는 근거다. */
   saved?: CollectionSaveEvidence;
   attachmentNumber?: string;
@@ -87,7 +90,9 @@ export type NoticeJob = {
 };
 
 export type NoticeJobOutcome =
-  | { kind: "success"; related: NoticeQueueInput[]; result: NoticeJobResult }
+  | { kind: "success"; related: NoticeQueueInput[]; result: NoticeJobResult;
+    /** 공고 작업 성공 시에만 등록할 첨부 후보이며 작업 결과 JSON에는 저장하지 않는다. */
+    attachmentCandidates?: readonly AttachmentRegistrationCandidate[] }
   | { kind: "failure"; error: string; result?: NoticeJobResult; related?: NoticeQueueInput[] }
   | { kind: "internal_error"; error: string }
   | { kind: "maintenance"; error: string; result?: NoticeJobResult };

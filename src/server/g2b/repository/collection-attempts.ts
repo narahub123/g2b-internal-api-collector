@@ -1,3 +1,4 @@
+import { registerAutomaticAttachments, type AttachmentRegistrationCandidate } from "./attachment-auto-registration";
 import { noticeWorkerLeaseForUpdateSql, type G2bDatabase } from "./database";
 import type { OpeningResultQuery } from "@/entities/opening-result/model/opening-result";
 import {
@@ -427,14 +428,24 @@ export function openCollectionAttempts(db: G2bDatabase) {
      * @param diagnostics 실패 원인을 표시하는 구조화된 정보.
      * @param attachmentNumber 발주계획 요청 번호와 실제 저장 번호가 다를 때 첨부를 조회할 저장 번호.
      * @param saved 성공 시 실제로 저장한 원본의 확인 근거.
-     * @throws 종료 상태와 첨부 이벤트를 커밋할 수 없는 경우.
+     * @param attachmentCandidates 성공한 원본에서 구성한 자동 등록 후보.
+     * @throws 종료 상태와 첨부 작업을 커밋할 수 없는 경우.
      */
     async finish(id: number, status: FinishedStatus, error: string | null = null, diagnostics?: CollectionDiagnostic,
-      attachmentNumber?: string, saved?: CollectionSaveEvidence): Promise<void> {
-      // 종료 상태와 이벤트를 먼저 커밋하고 실제로 변경된 대상 키를 받는다.
-      const { rows: [key] } = await db.transaction(() => finish.run(new Date().toISOString(), status, error,
-        status === "succeeded" ? serializeRetentionEvidence(saved) : diagnostics ? JSON.stringify(diagnostics) : null,
-        attachmentNumber ?? null, id));
+      attachmentNumber?: string, saved?: CollectionSaveEvidence, attachmentCandidates?: readonly AttachmentRegistrationCandidate[]): Promise<void> {
+      // 종료 상태와 첨부 작업을 같이 확정하고 실제 변경된 대상 키를 받는다.
+      const key = await db.transaction(async () => {
+        // 미종료 시도만 갱신해 이미 처리된 실행에서 중복 등록을 막는다.
+        const { rows: [completed] } = await finish.run(new Date().toISOString(), status, error,
+          status === "succeeded" ? serializeRetentionEvidence(saved) : diagnostics ? JSON.stringify(diagnostics) : null,
+          attachmentNumber ?? null, id);
+        // 실제 성공 전환에서만 후보를 등록한다. 쓰기 실패 시 상태도 롤백한다.
+        if (completed && status === "succeeded" && attachmentCandidates?.length) {
+          await registerAutomaticAttachments(db, attachmentCandidates);
+        }
+        // 커밋 후 이력 정리에 사용할 대상 키를 반환한다.
+        return completed;
+      });
       // 이미 종료된 시도에는 정리 작업을 시작하지 않는다.
       if (!key) return;
       // 정리용 잠금을 얻은 후 커밋 사이에 바뀐 최신 시도와 미확정 상태를 다시 판정한다.

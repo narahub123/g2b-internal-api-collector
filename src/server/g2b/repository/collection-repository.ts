@@ -270,23 +270,34 @@ export function openG2bRepository(db: G2bDatabase): G2bRepository {
         () => saveOrderPlan.run(plan.number, plan.collectedAt, JSON.stringify(plan), collectionQueryData("order-plans", plan)),
         () => orderPlanRelations(plan));
     },
+    /**
+     * 첨부 그룹을 확인한 원본에 최초 첨부 목록을 추가한다.
+     * @param number 첨부를 채울 발주계획 번호.
+     * @param collectedAt 첨부 그룹을 확인한 원본 수집 시각.
+     * @param attachments 해당 그룹의 원본 첨부 응답.
+     * @returns 이번 호출로 첨부 목록을 저장했으면 true.
+     * @throws 저장소 조회 또는 갱신 오류를 전달한다.
+     */
     async saveOrderPlanAttachments(number, collectedAt, attachments) {
       // PostgreSQL에서는 원본 JSON을 조회용 표현으로 변환하지 않고 원래 값을 그대로 유지한다.
       if (postgres) {
-        await db.transaction(async () => {
+        return db.transaction(async () => {
           // 같은 수집본의 첨부를 두 번 채우거나 새 수집본을 덮어쓰지 않도록 원본을 먼저 잠근다.
           const row = await db.prepare("SELECT data FROM order_plans WHERE number = ? AND collected_at = ? FOR UPDATE")
             .get(number, collectedAt);
-          if (!row) return;
+          // 다른 응답으로 본문이 바뀌었으면 기존 요청의 첨부를 쓰지 않는다.
+          if (!row) return false;
           // JSON 문자열의 제어 문자도 파싱·재직렬화 과정에서 원래 값으로 보존된다.
           const original = JSON.parse(String(row.data)) as OrderPlan;
-          if (Object.hasOwn(original, "attachments")) return;
-          await db.prepare("UPDATE order_plans SET data = ? WHERE number = ? AND collected_at = ?")
-            .run(JSON.stringify({ ...original, attachments }), number, collectedAt);
+          // 이미 채운 목록의 중복 쓰기를 건너뛴다.
+          if (Object.hasOwn(original, "attachments")) return false;
+          // 갱신 결과를 반환해 호출자가 판별에 사용할 원본을 선택하게 한다.
+          return Boolean((await db.prepare("UPDATE order_plans SET data = ? WHERE number = ? AND collected_at = ?")
+            .run(JSON.stringify({ ...original, attachments }), number, collectedAt)).rowsAffected);
         });
-        return;
       }
-      await saveOrderPlanAttachments.run(JSON.stringify(attachments), number, collectedAt);
+      // 기존 SQLite 저장에서도 갱신한 행이 있는지 같은 계약으로 알려 준다.
+      return Boolean((await saveOrderPlanAttachments.run(JSON.stringify(attachments), number, collectedAt)).rowsAffected);
     },
     async findNoticesForOrderPlan(number) {
       return await findNoticesForOrderPlan.all(number) as NoticeKey[];

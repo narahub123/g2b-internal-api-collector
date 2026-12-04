@@ -60,12 +60,20 @@ test("002 마이그레이션 실패는 해당 버전 전체를 롤백하고 재�
 
     // 중복 함수만 제거하고 같은 실행기로 002부터 끝까지 적용한다.
     await client.query("DROP FUNCTION apply_g2b_order_plan_list_refresh_key()");
+    // 아직 처리하지 않은 재시도 이벤트가 있으면 013에서 전환을 멈춘다.
+    await client.query("INSERT INTO g2b_attachment_events(section, number, revision, completion_id, available_at) VALUES ('notices', 'WAIT', '000', 1, 9999999999)");
+    const blocked = spawnSync(process.execPath, [script], { env, encoding: "utf8" });
+    assert.equal(blocked.status, 1, blocked.stderr);
+    assert.match(blocked.stderr, /P0001/);
+    assert.ok((await readSchema()).triggers.some(({ trigger }) => trigger === "g2b_attachment_notice_completed"));
+    // 테스트 이벤트를 소진한 뒤 트리거 제거를 다시 적용한다.
+    await client.query("DELETE FROM g2b_attachment_events WHERE number = 'WAIT'");
     const retried = spawnSync(process.execPath, [script], { env, encoding: "utf8" });
     assert.ifError(retried.error);
     assert.equal(retried.status, 0, retried.stderr);
     const after = await readSchema();
-    // 재시도 후 공고 목록 분리까지 모든 버전이 기록됐는지 확인한다.
-    assert.deepEqual(after.versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((version) => ({ version })));
+    // 재시도 후 이벤트 생성 중단까지의 버전만 기록됐는지 확인한다.
+    assert.deepEqual(after.versions, Array.from({ length: 13 }, (_, index) => ({ version: index + 1 })));
     // 앞서 롤백한 객체와 후속 버전의 대표 트리거가 다시 설치되었는지 확인한다.
     assert.ok(after.functions.some(({ signature }) => signature === "g2b_projection_array(jsonb)"));
     for (const name of ["g2b_notice_list_refresh_key", "g2b_notice_list_number_grams_insert", "g2b_prior_spec_unavailable_notice"]) {
@@ -93,7 +101,7 @@ test("로컬 PostgreSQL 초기 설치와 큐 집계가 일관된다", { skip: !t
   try {
     const { rows: versions } = await db.execute("SELECT version FROM g2b_schema_migrations ORDER BY version");
     // 빈 DB의 초기 설치와 재실행을 거쳐도 각 버전이 한 번씩만 기록되어야 한다.
-    assert.deepEqual(versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((version) => ({ version })));
+    assert.deepEqual(versions, Array.from({ length: 13 }, (_, index) => ({ version: index + 1 })));
     /** 목록의 기준 조회와 후속 페이지가 하나의 읽기 스냅샷을 유지하는지 확인한다. */
     await db.transaction(async () => {
       // 읽기 트랜잭션의 첫 조회 이후 독립 연결에서 같은 집계 행을 갱신한다.
@@ -113,12 +121,11 @@ test("로컬 PostgreSQL 초기 설치와 큐 집계가 일관된다", { skip: !t
         ["FOUNDATION-TEST"],
       );
       assert.equal(rowsAffected, 1);
-      // 완료 처리로 집계와 후속 첨부 이벤트가 같은 트랜잭션에서 갱신된다.
+      // 완료 처리로 집계는 갱신되며 이전 이벤트 생성 트리거는 제거되어 있다.
       await db.execute("UPDATE g2b_notice_jobs SET status = 'succeeded' WHERE id = $1", [job.id]);
       const { rows: [counts] } = await db.execute("SELECT pending, completed FROM g2b_notice_queue_counts");
       assert.deepEqual(counts, { pending: "0", completed: "1" });
-      const { rows: [attachment] } = await db.execute("SELECT completion_id FROM g2b_attachment_events WHERE number = $1", ["FOUNDATION-TEST"]);
-      assert.equal(attachment.completion_id, job.id);
+      assert.equal((await db.execute("SELECT 1 FROM g2b_attachment_events WHERE number = $1", ["FOUNDATION-TEST"])).rowsAffected, 0);
       // 목록 행의 날짜와 수집 상태가 바뀌면 전체 집계와 날짜별 집계도 이동한다.
       await db.execute("INSERT INTO g2b_notice_list (number, revision, opening_revision, is_mock, posted) VALUES ($1, '000', '', 0, '2026-01-01 09:00')", ["FOUNDATION-TEST"]);
       await db.execute("UPDATE g2b_notice_list SET posted = '2026-01-01 10:00', collected_at = '2026-01-01' WHERE number = $1", ["FOUNDATION-TEST"]);

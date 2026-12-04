@@ -59,8 +59,10 @@ export interface G2bRepository {
    * @param number 이미 저장된 발주계획번호.
    * @param collectedAt 첨부 그룹을 확인한 발주계획 본문의 수집 시각.
    * @param attachments 첨부 목록 API 원본 응답.
+   * @returns 이번 호출에서 원본에 첨부 목록을 추가했으면 true.
+   * @throws 원본 조회나 첨부 저장에 실패한 경우.
    */
-  saveOrderPlanAttachments(number: string, collectedAt: string, attachments: Record<string, unknown>): Promise<void>;
+  saveOrderPlanAttachments(number: string, collectedAt: string, attachments: Record<string, unknown>): Promise<boolean>;
   /**
    * 발주계획을 참조하는 로컬 공고를 조회한다.
    * @param number 발주계획번호.

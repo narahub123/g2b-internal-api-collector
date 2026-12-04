@@ -6,6 +6,7 @@ import { findMaintenance } from "@/shared/api/g2b/g2b-maintenance";
 import { orderPlanUnprocessableStatus } from "@/shared/config/g2b-order-plan";
 import { postG2b } from "./request";
 import { collectAttachments } from "./attachments";
+import { buildAttachmentRegistrationCandidates } from "@/features/download-g2b-attachment/server/attachment-catalog";
 import { collectOnce } from "./collect-once";
 import { trackCollectionAttempt, trackCollectionLookup } from "./collection-attempt";
 
@@ -47,7 +48,7 @@ export async function collectOrderPlan(
     let needsSave = !plan;
     // 저장된 본문이 있고 첨부 수집이 끝났거나 첨부 그룹이 없으면 중복 요청을 피한다.
     if (plan && (plan.attachments || !orderPlanAttachmentGroup(plan))) return { number: plan.number };
-    return trackCollectionAttempt({ section: "order-plans", number }, async (recordFailure, recordSave) => {
+    return trackCollectionAttempt({ section: "order-plans", number }, async (recordFailure, recordSave, recordAttachments) => {
       const request = await createG2bSession();
       if (!plan) {
         const collectedAt = new Date().toISOString();
@@ -81,7 +82,11 @@ export async function collectOrderPlan(
       }
       const savedNumber = plan.number;
       const group = orderPlanAttachmentGroup(plan);
-      if (!needsSave && (plan.attachments || !group)) return { number: savedNumber };
+      // 응답 번호로 찾은 원본을 재사용하는 성공 시도도 같은 후보 규칙을 적용한다.
+      if (!needsSave && (plan.attachments || !group)) {
+        recordAttachments(buildAttachmentRegistrationCandidates({ section: "order-plans", record: plan }));
+        return { number: savedNumber };
+      }
       let attachments;
       if (group) {
         try {
@@ -105,21 +110,28 @@ export async function collectOrderPlan(
           throw error;
         }
       }
+      // 후속 판별에 사용할 저장 여부와 최종 원본을 같은 분기에서 결정한다.
+      const record = { ...plan, attachments };
+      let written = false;
       // 강제 수집은 기존 원본을 교체하고 신규 수집은 처음 확인한 원본을 삽입한다.
       if (force || needsSave) {
         // 경합으로 저장이 생략될 수 있으므로 실제 변경 결과를 확인한다.
-        const written = await collectionAsyncStep("저장소 발주계획 저장", () =>
-          force ? repository.replaceOrderPlan({ ...plan, attachments }) : repository.saveOrderPlan({ ...plan, attachments }));
+        written = await collectionAsyncStep("저장소 발주계획 저장", () =>
+          force ? repository.replaceOrderPlan(record) : repository.saveOrderPlan(record));
         // 실제 원본을 쓴 시도만 성공 정리 근거를 남긴다.
         if (written) recordSave({ number: savedNumber, collectedAt: plan.collectedAt });
       } else if (attachments) {
         // 첨부만 보완하는 경우에는 기존 원본의 저장 시각을 유지한다.
-        await collectionAsyncStep("저장소 발주계획 첨부 저장", () => repository.saveOrderPlanAttachments(
+        written = await collectionAsyncStep("저장소 발주계획 첨부 저장", () => repository.saveOrderPlanAttachments(
           savedNumber,
           plan.collectedAt,
           attachments,
         ));
       }
+      // 다른 수집이 먼저 저장한 경우에만 실제 저장본을 조회해 오래된 목록을 등록하지 않는다.
+      const persisted = written ? record : await repository.findOrderPlan(savedNumber);
+      // 저장본에서 판별한 후보를 완료 처리로 넘긴다.
+      if (persisted) recordAttachments(buildAttachmentRegistrationCandidates({ section: "order-plans", record: persisted }));
       return { number: savedNumber };
     });
   });

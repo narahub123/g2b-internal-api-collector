@@ -6,6 +6,7 @@ import { getRelatedNoticeKeys } from "@/entities/notice/model/notice-display";
 import type { Notice } from "@/entities/notice/model/types";
 import { getNoticeOrderPlanNumber, orderPlanNoticeReferences } from "@/entities/order-plan/model/order-plan";
 import { attachmentGroup } from "@/shared/model/g2b/g2b-attachments";
+import { buildAttachmentRegistrationCandidates } from "@/features/download-g2b-attachment/server/attachment-catalog";
 import { trackCollectionAttempt, trackCollectionLookup } from "./collection-attempt";
 import type { NoticeJob, NoticeJobOutcome, NoticeQueueInput } from "@/server/g2b/repository/notice-queue-types";
 import { collectNotice, NoticeCollectionDeferred } from "./notices";
@@ -103,7 +104,8 @@ function saveCollectedNotice(input: NoticeQueueInput, jobId: number, onPartialFa
     if (input.opening && !openingReport.targetRevisions.length) {
       recordFailure(new Error("조회할 개찰결과 상세를 찾을 수 없습니다."));
     }
-    return { notice, openingReport };
+    // 저장 경합 여부를 전달해 첨부를 실제 저장된 원본 기준으로 고른다.
+    return { notice, openingReport, written };
   }, { id: jobId, onPartialFailure });
 }
 
@@ -149,7 +151,13 @@ export async function executeNoticeJob({ id, input, force, executions }: NoticeJ
       const error = partial || openingFailure ? describeCollectionError(partial ?? openingFailure).message : "조회할 개찰결과 상세를 찾을 수 없습니다.";
       return { kind: "failure", error, result, related };
     }
-    return { kind: "success", result, related };
+    // 이미 확보한 저장본을 사용하고 최신 저장 경합으로 갱신을 건너뛴 경우에만 다시 읽는다.
+    const attachmentSource = saved || collected?.written ? notice : await repository.find(input);
+    // 성공할 공고의 저장된 원본으로 후보를 구성한다.
+    const attachmentCandidates = attachmentSource
+      ? buildAttachmentRegistrationCandidates({ section: "notices", record: attachmentSource }) : [];
+    // 후보는 결과 JSON과 별도로 완료 트랜잭션에 전달한다.
+    return { kind: "success", result, related, attachmentCandidates };
   } catch (error) {
     const maintenance = findMaintenance(error);
     const report = error instanceof NoticeCollectionDeferred ? error.openingReport : undefined;

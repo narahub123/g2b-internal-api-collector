@@ -83,9 +83,9 @@ GitHub Actions의 `dictionary-collection` 환경에 운영과 동일한 `DATABAS
 2. `docker compose -f compose.attachments.yaml up -d --build`로 첨부 워커를 시작합니다. 로컬 프로세스로 실행할 때는 `npm run worker:attachments`를 사용합니다.
 3. 관리자 상세 화면에서 수동 우선 처리 요청을 허용하려면 웹 서버에 `ATTACHMENT_MANUAL_TOKEN`을 설정합니다. 공고·발주계획·사전규격 상세의 첨부 처리 영역에서 파일 상태와 해시를 볼 수 있습니다.
 
-첨부 워커를 중지한 동안에는 수집 완료 이벤트가 DB에 남고 재시작 뒤 이어서 처리됩니다. 새 작업은 확장자에 등록된 추출기로 처리하며, 미등록 형식은 다운로드와 해시 확인으로 완료합니다. 기존 해시 작업은 관리자 상세의 **추출 요청**으로 추출 작업으로 전환할 수 있습니다. 같은 수집 건에 확장자만 다른 PDF가 있으면 PDF를 우선합니다.
+PostgreSQL에서는 수집 완료 시 저장된 첨부 목록에서 추출 대상을 판별해 파일 작업을 직접 등록합니다. 첨부 워커를 중지한 동안에는 등록된 파일 작업이 DB에 남고 재시작 뒤 이어서 처리됩니다. 기존 해시 작업은 관리자 상세의 **추출 요청**으로 추출 작업으로 전환할 수 있습니다. 같은 수집 건에 확장자만 다른 PDF가 있으면 PDF를 우선합니다.
 
-추출용 원본은 임시 파일로만 사용합니다. 동일한 SHA-256, 형식, 추출기 버전으로 완료된 결과는 재사용합니다. PDF 스캔본은 OCR 없이 **텍스트 없음**으로 표시합니다. 운영 반영 후 추출 실패율과 처리 시간, `pg_stat_statements`에서 첨부 이벤트 조회와 선점 쿼리의 실행 횟수·시간·블록 접근량를 확인합니다.
+추출용 원본은 임시 파일로만 사용합니다. 동일한 SHA-256, 형식, 추출기 버전으로 완료된 결과는 재사용합니다. PDF 스캔본은 OCR 없이 **텍스트 없음**으로 표시합니다. 운영 반영 후 추출 실패율과 처리 시간, `pg_stat_statements`에서 파일 등록과 선점 쿼리의 실행 횟수·시간·블록 접근량을 확인합니다.
 
 공통 추출 구조를 배포할 때는 첨부 요청 접수와 워커·첨부 Actions의 신규 실행을 중지하고 진행 중인 작업이 끝날 때까지 기다립니다. 새 운영 DB에 승인된 스키마를 적용한 후 웹과 워커를 함께 전환합니다. 접수를 재개한 뒤 신규 PDF 추출과 미리보기 링크 재발급을 확인합니다. 원복할 때는 이전 배포 버전과 이전 DB 연결 설정을 함께 복원합니다.
 
@@ -96,18 +96,22 @@ GitHub Actions의 `dictionary-collection` 환경에 운영과 동일한 `DATABAS
 3. cron-job.org에 기존 공고 수집 작업과 별도로 **매분** 실행하는 HTTPS `POST /api/g2b/attachment-queue/tick`을 등록합니다. 요청 헤더는 기존 공고 수집 작업과 같은 `Authorization: Bearer <NOTICE_CRON_TOKEN>`입니다. 응답은 실행 접수 202, 빈 큐 또는 예약 중 204, 인증 실패 401, 설정이나 호출 오류 503입니다. GitHub 자체 예약 실행은 사용하지 않습니다.
 4. 여러 공고를 수집하면서 첫 성공 뒤 별도 첨부 Actions가 시작되는지 확인합니다. 관리자 수동 요청과 외부 복구도 각각 확인합니다. 초기 운영에서 시작 지연, 실패율, Actions 사용량과 PostgreSQL 쿼리 실행 횟수 및 블록 접근량를 비교합니다.
 
-로컬에서 같은 일회 모드를 실행하려면 `npm run worker:attachments -- --once`를 사용합니다. 큐가 비면 즉시 종료하고, 실행 시작 2분 뒤에는 신규 작업을 가져오지 않습니다. 이미 선점한 다운로드와 추출은 각 작업 제한 내에서 완료합니다.
+로컬에서 같은 일회 모드를 실행하려면 `npm run worker:attachments -- --once`를 사용합니다. 큐가 비면 즉시 종료하고, 파일 큐 처리 시작 5분 뒤에는 신규 작업을 가져오지 않습니다. 이미 선점한 다운로드와 추출은 각 작업 제한 내에서 완료합니다.
 
-첨부 자동 등록에 실패하면 30초, 60초, 120초 후 재시도합니다. 모두 실패하면 이벤트와 마지막 오류가 DB에 남습니다. 원인을 해결한 뒤 PostgreSQL SQL 콘솔에서 실패 이벤트 ID를 확인하고, 아래 예시의 `123`을 복구할 ID로 바꿔 실행합니다. 워커는 대상 이벤트를 다시 읽습니다.
+#### 기존 이벤트 큐 전환
+
+1. 수집 진입점을 일시 중지하고 실행 중인 수집을 마칩니다. 기존 버전 첨부 워커로 대기·재시도 이벤트를 처리한 뒤 구버전 워커와 신규 호출을 중지합니다.
+2. 기존 이벤트 테이블에서 최종 실패 행의 식별 정보와 오류를 접근이 제한된 운영 기록에 보관합니다. 대기·재시도 이벤트가 남아 있으면 마이그레이션 013이 롤백됩니다.
+3. `npm run db:migrate`로 이벤트 생성 트리거를 제거한 뒤 웹·수집·추출 워커를 함께 전환합니다. 수집을 재개해 파일 작업 직접 등록과 추출을 확인합니다. 자동 등록 SQL에 실패하면 해당 수집 완료 트랜잭션이 롤백됩니다. 이미 등록된 파일의 추출 실패는 파일 작업에 기록됩니다.
+4. 전환을 검증하고 구버전 실행이 없는지 확인합니다. 보관이 확인된 최종 실패 행만 이벤트 테이블에서 정리한 뒤 `npm run db:migrate -- --drop-attachment-events`를 실행합니다. 마이그레이션 014는 이벤트가 한 행이라도 남아 있으면 중단합니다.
+
+014 적용 전에 복귀할 경우 수집과 첨부 워커를 중지하고, 초기 PostgreSQL 마이그레이션의 이벤트 생성 함수 두 개와 트리거 두 개를 복원한 뒤 이전 버전으로 전환합니다. 다음 전환에서 013을 재적용할 수 있도록 복원 트랜잭션에서 스키마 이력의 013 기록도 함께 되돌립니다.
 
 ```sql
-SELECT id, section, number, revision, failures, error
-FROM g2b_attachment_events WHERE failed_at IS NOT NULL ORDER BY id;
-
-UPDATE g2b_attachment_events
-SET failures = 0, available_at = 0, failed_at = NULL, error = NULL,
-    generation = generation + 1
-WHERE id = 123 AND failed_at IS NOT NULL;
+SELECT id, section, number, revision, completion_id, failures, error, failed_at
+FROM g2b_attachment_events
+WHERE failed_at IS NOT NULL
+ORDER BY id;
 ```
 
 ```powershell

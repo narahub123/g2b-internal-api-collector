@@ -3,6 +3,7 @@ import { getG2bRepository } from "@/server/g2b/repository";
 import type { CollectionTarget } from "@/server/g2b/repository/collection-attempts";
 import type { NoticeAttemptCompletion } from "@/server/g2b/repository/notice-queue-types";
 import type { CollectionSaveEvidence } from "@/server/g2b/repository/collection-attempt-retention";
+import type { AttachmentRegistrationCandidate } from "@/server/g2b/repository/attachment-auto-registration";
 import { reportCollectionMaintenance } from "./notice-queue-diagnostics";
 import { findMaintenance } from "@/shared/api/g2b/g2b-maintenance";
 import { collectionError, collectionAsyncStep, collectionStep, describeCollectionError } from "@/shared/api/g2b/collection-diagnostic";
@@ -18,13 +19,15 @@ export function withNoticeAttemptCompletions<T>(id: number, attempts: NoticeAtte
 
 /**
  * 실제 외부 조회부터 저장까지 한 번의 시도로 기록한다.
- * @param collect 저장까지 수행한다. 부가 조회 실패와 성공 저장 근거를 각각 콜백으로 전달한다.
+ * @param target 수집 시도를 기록할 업무와 번호.
+ * @param collect 원본을 저장하고 부가 조회 실패, 성공 저장 근거, 첨부 후보를 콜백으로 전달한다.
  * @param job 공고 워커의 작업 ID와 부분 실패 통지. 내부에서 실행하는 업무별 시도에도 ID를 전달한다.
  * @throws 수집 작업의 원래 오류 또는 수집 이력을 기록하지 못한 경우.
  */
 export async function trackCollectionAttempt<Result>(
   target: CollectionTarget,
-  collect: (recordFailure: (error: unknown) => void, recordSave: (evidence: CollectionSaveEvidence) => void) => Promise<Result>,
+  collect: (recordFailure: (error: unknown) => void, recordSave: (evidence: CollectionSaveEvidence) => void,
+    recordAttachments: (candidates: readonly AttachmentRegistrationCandidate[]) => void) => Promise<Result>,
   job?: { id: number; onPartialFailure: (error: unknown) => void },
 ) {
   let history: ReturnType<typeof getG2bRepository>["collectionAttempts"];
@@ -42,6 +45,16 @@ export async function trackCollectionAttempt<Result>(
   const partial: unknown[] = [];
   // 실제 저장을 마친 수집 경로에서만 성공 정리 근거를 전달한다.
   let saved: CollectionSaveEvidence | undefined;
+  // 성공 시도에서만 완료 처리로 전달할 첨부 후보를 보관한다.
+  let attachmentCandidates: readonly AttachmentRegistrationCandidate[] | undefined;
+  /**
+   * 확정된 첨부 후보를 시도 종료까지 메모리에 보관한다.
+   * @param candidates 수집 원본에서 구성한 자동 등록 후보.
+   */
+  const recordAttachments = (candidates: readonly AttachmentRegistrationCandidate[]) => {
+    // 한 시도의 최종 원본에서 만든 목록을 사용한다.
+    attachmentCandidates = candidates;
+  };
   /**
    * 저장 호출이 성공했을 때 원본 키와 수집 시각을 종료 처리에 전달한다.
    * @param evidence 저장에 실제로 사용한 키와 시각.
@@ -58,17 +71,20 @@ export async function trackCollectionAttempt<Result>(
    * @param status 시도에서 확정한 종료 상태.
    * @param error 사용자에게 표시할 실패 또는 보류 사유.
    * @param diagnostics 실패 분석에 필요한 구조화된 정보.
-   * @param attachmentNumber 발주계획 첨부 이벤트에서 사용할 실제 원본 번호.
+   * @param attachmentNumber 발주계획의 요청 번호와 실제 저장 번호가 다를 때 사용하는 원본 번호.
    * @throws 일반 종료 경로에서 상태 기록이나 정리가 실패한 경우.
    */
   const finish = async (status: NoticeAttemptCompletion["status"], error: string | null = null,
     diagnostics?: NoticeAttemptCompletion["diagnostics"], attachmentNumber?: string) => {
+    // 부분 실패와 보류는 파일 등록으로 이어지지 않는다.
+    const candidates = status === "succeeded" ? attachmentCandidates : undefined;
     if (context) {
       // 워커는 완료 트랜잭션에서 시도의 저장 근거를 함께 기록한다.
-      context.attempts.push({ id, status, finishedAt: new Date().toISOString(), error, diagnostics, attachmentNumber, saved });
+      context.attempts.push({ id, status, finishedAt: new Date().toISOString(), error, diagnostics, attachmentNumber, saved,
+        attachmentCandidates: candidates });
     } else {
       // 일반 수집은 현재 종료 경로에서 원본과 시도 결과를 대조한다.
-      await history.finish(id, status, error, diagnostics, attachmentNumber, saved);
+      await history.finish(id, status, error, diagnostics, attachmentNumber, saved, candidates);
     }
   };
   const finishFailure = async (error: unknown, errors: unknown[], status: "failed" | "deferred") => {
@@ -87,7 +103,7 @@ export async function trackCollectionAttempt<Result>(
     let result: Result;
     try {
       // 저장 결과를 수집 결과와 별도로 받아 기존 호출자 반환 형식을 유지한다.
-      result = await collect(recordFailure, recordSave);
+      result = await collect(recordFailure, recordSave, recordAttachments);
     } catch (error) {
       await finishFailure(error, partial, findMaintenance(error) ? "deferred" : "failed");
       throw error;
