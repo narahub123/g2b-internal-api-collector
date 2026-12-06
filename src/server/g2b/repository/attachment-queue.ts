@@ -13,9 +13,21 @@ import type { G2bDatabase } from "./database";
 export type AttachmentOwner = { section: "notices" | "order-plans" | "prior-specs"; number: string; revision: string };
 
 /** 공개 목록의 행과 기존 다운로드 경로를 재현하는 데 필요한 정보다. */
+export type AttachmentDownload =
+  // 일반·기타 공고의 기존 링크 생성기가 반환한 다운로드 주소다.
+  | { kind: "direct"; href: string }
+  // 공통 메타데이터를 재조회할 때 사용할 공개 목록의 해당 행과 출처다.
+  | { kind: "public"; scope: "order-plan" | "prior-spec" | "notice-post" | "private-notice" |
+      "base-amount-adjustment" | "construction-specification"; row: Record<string, unknown> }
+  // 제안요청서의 다운로드 해석에는 파일 작업의 그룹·순번·이름·경로를 사용한다.
+  | { kind: "proposal" };
+
+/** 파일 식별자와 원본이 저장되기 전에 사용할 수 있는 선택 다운로드 정보다. */
 export type AttachmentJobFile = {
   id: string; filename: string; owner: AttachmentOwner; source: string;
   group: string; seq: string; path?: string; bytes?: number;
+  /** 조기 등록 시 저장하며 구형 작업은 수집 원본에서 다시 조회한다. */
+  download?: AttachmentDownload;
 };
 
 type Mode = "hash_only" | "extract";

@@ -25,6 +25,8 @@ import { findNoticeLookup } from "./notice-period";
 import { prepareNoticeLookupConnection } from "@/server/g2b/repository";
 import { constructionBusinessCode, constructionSpecificationKinds } from "@/entities/notice/model/construction-specifications";
 import type { NoticeLookup } from "../model/input";
+import { createNoticeAttachmentProgress, type NoticeAttachmentPart, type NoticeAttachmentProgress } from "./notice-attachment-progress";
+import type { AttachmentRegistrationCandidate } from "@/server/g2b/repository/attachment-auto-registration";
 
 // 공고 상세 화면의 submission 식별자 접두사.
 const submissionPrefix = "FIUA027_01_wframe_popupCnts_bidPbancWfrm_mainWframe_";
@@ -94,9 +96,15 @@ async function collectNoticeContractLinks(key: NoticeKey, rows: Record<string, u
 /**
  * 공고의 공지 목록과 각 게시글의 상세·본문·첨부 응답을 수집한다.
  * 게시글의 일반 오류는 허용하되 점검을 확인하면 다음 게시글을 조회하지 않는다.
+ * @param key 공지 목록과 게시글 조회에 사용할 공고 키.
+ * @param recordFailure 수집을 계속할 수 있는 공지 오류 기록 함수.
+ * @param baseAmount 기초금액 전용 게시판을 조회할지 여부.
+ * @param progress 게시글별 목록이 확보될 때 조기 등록에 전달하는 상태.
+ * @returns 공지 목록과 기존 순서대로 상세·본문·첨부를 보존한 게시글.
  * @throws 공지 목록 조회가 실패하거나 목록 또는 개별 게시글 조회에서 점검을 확인한 경우.
  */
-async function collectNoticePosts(key: NoticeKey, recordFailure?: (error: unknown) => void, baseAmount = false): Promise<NonNullable<Notice["posts"]>> {
+async function collectNoticePosts(key: NoticeKey, recordFailure?: (error: unknown) => void, baseAmount = false,
+  progress?: NoticeAttachmentProgress): Promise<NonNullable<Notice["posts"]>> {
   const prefix = "FIUA027_01_wframe_popupCnts_bidPbancWfrm_";
   const popupPrefix = prefix + "PNPE031_01_wframe_popupCnts_";
   const popupMenu = '{"menuNo":"12568","menuCangVal":"PNPE031_01","bsneClsfCd":"%EC%97%85130026","scrnNo":"07883"}';
@@ -117,9 +125,20 @@ async function collectNoticePosts(key: NoticeKey, recordFailure?: (error: unknow
   }
   // 목록은 공개 요청으로 조회되지만 게시글 상세 API는 익명 세션을 요구한다.
   const request = rows.length ? createG2bSession() : undefined;
+  // 본문이 남아 있어도 마지막 첨부 목록이 확보되면 출처를 완료한다.
+  const part = baseAmount ? "base-posts" : "posts";
+  let remaining = rows.length;
+  let attachmentsComplete = true;
+  /** @param complete 해당 게시글의 첨부 목록을 확인했는지 여부. */
+  function finishEntry(complete: boolean) {
+    attachmentsComplete &&= complete;
+    if (--remaining === 0) progress?.finish(part, attachmentsComplete);
+  }
   for (const { bbsNo, pstNo } of rows) {
     const entry: NoticePost = { bbsNo, pstNo };
     entries.push(entry);
+    // 본문 오류 처리와 첨부 목록 실패를 따로 기록한다.
+    let attachmentReported = false;
     try {
       const session = await request;
       const detail = await postG2b(
@@ -149,7 +168,21 @@ async function collectNoticePosts(key: NoticeKey, recordFailure?: (error: unknow
               { number: bbsNo, revision: pstNo }, { number: data.bbsNo, revision: data.pstNo });
           return response;
         }),
-        group ? collectAttachments(group, "notice-post") : undefined,
+        Promise.resolve(group ? collectAttachments(group, "notice-post") : undefined).then((value) => {
+          // 현재 게시글 한 건을 기존 원본 구조로 전달해 PDF를 바로 등록한다.
+          if (value && progress) {
+            const data = { list, entries: [{ ...entry, attachments: value }] };
+            progress.report(baseAmount ? { baseAmount: { posts: data } } : { posts: data });
+          }
+          attachmentReported = true;
+          finishEntry(true);
+          return value;
+        }, (error: unknown) => {
+          // 목록 실패는 비PDF 판정에 영향을 주고 기존 수집 오류 처리도 유지한다.
+          attachmentReported = true;
+          finishEntry(false);
+          throw error;
+        }),
       ]);
       throwIfMaintenance(body, attachments);
       if (body.status === "fulfilled") entry.body = body.value;
@@ -157,6 +190,8 @@ async function collectNoticePosts(key: NoticeKey, recordFailure?: (error: unknow
       if (attachments.status === "fulfilled") entry.attachments = attachments.value;
       else recordFailure?.(attachments.reason);
     } catch (error) {
+      // 상세 조회부터 실패하면 해당 게시글의 첨부 존재 여부도 알 수 없다.
+      if (!attachmentReported) finishEntry(false);
       const maintenance = findMaintenance(error);
       if (maintenance) throw maintenance;
       // 일반 상세 오류에서는 목록의 게시글 식별자를 보존하고 다음 게시글을 조회한다.
@@ -168,11 +203,16 @@ async function collectNoticePosts(key: NoticeKey, recordFailure?: (error: unknow
 
 /**
  * 기초금액 원본과 전용 공지는 독립적으로 수집한다. 파일 목록은 상세에 공개 대상이 있을 때 조회한다.
+ * @param key 기초금액 상세와 전용 공지의 공고 키.
+ * @param recordFailure 원본 저장을 계속할 수 있는 부가 자료 실패를 기록하는 함수.
+ * @param progress 조정근거와 기초금액 전용 공지의 조기 등록 진행 상태.
+ * @returns 기초금액 상세, 공개 조정근거와 전용 공지의 수집 결과.
  * @throws 개별 조회가 점검으로 중단된 경우.
  */
 async function collectNoticeBaseAmount(
   key: NoticeKey,
   recordFailure?: (error: unknown) => void,
+  progress?: NoticeAttachmentProgress,
 ): Promise<NoticeBaseAmount> {
   const detailAndFile = async (): Promise<NoticeBaseAmount> => {
     const request = await createG2bSession();
@@ -188,9 +228,20 @@ async function collectNoticeBaseAmount(
       return { detail, unavailable: ["adjustment"] };
     }
   };
+  // 조정근거와 전용 공지는 서로를 기다리지 않고 첨부 목록을 게시한다.
+  const detailRequest = detailAndFile();
+  const postsRequest = collectNoticePosts(key, recordFailure, true, progress);
+  const trackedDetail = progress ? detailRequest.then((value) => {
+    if (value.adjustment) progress.report({ baseAmount: value });
+    progress.finish("adjustment", !value.unavailable?.length);
+    return value;
+  }, (error: unknown) => {
+    progress.finish("adjustment", false);
+    throw error;
+  }) : detailRequest;
   const [detail, posts] = await Promise.allSettled([
-    detailAndFile(),
-    collectNoticePosts(key, recordFailure, true),
+    trackedDetail,
+    progress ? progress.observe("base-posts", postsRequest) : postsRequest,
   ]);
   throwIfMaintenance(detail, posts);
   const baseAmount: NoticeBaseAmount = {
@@ -216,6 +267,7 @@ async function collectNoticeBaseAmount(
  * @param methodCode 상세 조회에 전달하는 낙찰방법 코드.
  * @param recordFailure 본문 저장을 계속할 수 있는 부가 조회 실패를 이력에 남기는 콜백.
  * @param lookup 기간 목록에서 확보한 원본 차수와 상세 경로 선택 정보.
+ * @param publishAttachments 현재 공고 워커 실행권으로 조기 후보를 등록하는 선택 함수.
  * @returns 저장할 공고 원본과 이번 요청에서 처리한 개찰차수별 결과.
  * @throws 공고 상세 조회 또는 식별자 검증에 실패하거나 상세·부가 조회에서 점검을 확인한 경우.
  */
@@ -224,6 +276,7 @@ export async function collectNotice(
   methodCode: string,
   recordFailure?: (error: unknown) => void,
   lookup?: NoticeLookup,
+  publishAttachments?: (files: readonly AttachmentRegistrationCandidate[]) => Promise<void>,
 ): Promise<{ notice: Notice; openingReport: OpeningCollectionReport }> {
   const collectedAt = new Date().toISOString();
   // 이전 큐에 저장된 연계 행은 전용 요청에 필요한 통합번호를 목록에서 한 번 복원한다.
@@ -372,25 +425,39 @@ export async function collectNotice(
     }
     return row;
   }) : workProgress;
-  // 일반 부가 조회 오류는 공고 저장을 허용하지만, 점검이 하나라도 확인되면 공고 저장을 보류한다.
-  const outcomes = await Promise.allSettled([
-    group
-      ? collectAttachments(group, privateSource ? "private-notice" : isEtc ? "etc-notice" : "notice", privateSource?.request)
-      : undefined,
-    !isEtc && !privateSource && detail.scsbdMthdCd === "낙030005" &&
+  // 기존 큐 후보에 참여하는 출처만 기다리고 규격서 전용 다운로드와 개찰·계약 조회는 별도로 진행한다.
+  const baseAmountApplies = !isEtc && !privateSource && noticeBaseAmountRows(payload).length > 0;
+  const parts: NoticeAttachmentPart[] = ["body", "proposal", "posts", "private-posts"];
+  if (baseAmountApplies) parts.push("base-posts", "adjustment");
+  const progress = publishAttachments ? createNoticeAttachmentProgress({
+    ...key, title: detail.bidPbancNm, collectedAt, payload,
+    documents: { linkedInstitution: linkedInstitutionKey ? true : undefined },
+  }, parts, publishAttachments) : undefined;
+  // 본문 첨부와 제안요청을 각각 시작하고 성공한 원본을 즉시 넘긴다.
+  const attachmentRequest = group
+    ? collectAttachments(group, privateSource ? "private-notice" : isEtc ? "etc-notice" : "notice", privateSource?.request)
+    : undefined;
+  const proposalRequest = !isEtc && !privateSource && detail.scsbdMthdCd === "낙030005" &&
     detail.rfpNo?.trim() &&
     /^\d{1,3}$/.test(String(detail.rfpOrd))
-      ? collectProposal(detail.rfpNo, detail.rfpOrd, detail.prcmBsneSeCd)
-      : undefined,
+    ? collectProposal(detail.rfpNo, detail.rfpOrd, detail.prcmBsneSeCd)
+    : undefined;
+  // 일반·민간 게시글은 각각 해당하는 공고 유형에서만 조회한다.
+  const postsRequest = isEtc || privateSource ? undefined : collectNoticePosts(key, recordFailure, false, progress);
+  const privatePostsRequest = privateSource
+    ? fetchPrivateNoticePosts(key, detail.pbancSttsCd, privateSource.request, recordFailure, progress) : undefined;
+  // 일반 부가 조회 오류는 공고 저장을 허용하지만 점검이 있으면 공고 저장을 보류한다.
+  const outcomes = await Promise.allSettled([
+    progress ? progress.observe("body", attachmentRequest, (attachments) => ({ documents: { attachments } })) : attachmentRequest,
+    progress ? progress.observe("proposal", proposalRequest, (proposal) => ({ documents: { proposal } })) : proposalRequest,
     linkedRows ? collectNoticeContractLinks(key, linkedRows, recordFailure) : undefined,
     isEtc ? { targetRevisions: [], succeededRevisions: [], failures: [] } : collectNoticeOpeningResults(payload),
-    isEtc || privateSource ? undefined : collectNoticePosts(key, recordFailure),
+    progress ? progress.observe("posts", postsRequest) : postsRequest,
     orderPlanLookupNumber ? collectOrderPlan(orderPlanLookupNumber, false, { fromNotice: true }) : undefined,
     priorSpecNumber ? collectPriorSpec(priorSpecNumber) : undefined,
-    privateSource ? fetchPrivateNoticePosts(key, detail.pbancSttsCd, privateSource.request, recordFailure) : undefined,
+    progress ? progress.observe("private-posts", privatePostsRequest) : privatePostsRequest,
     privateSource ? fetchPrivateNoticeCodeNames(privateSource.request) : undefined,
-    !isEtc && !privateSource && noticeBaseAmountRows(payload).length
-      ? collectNoticeBaseAmount(key, recordFailure) : undefined,
+    baseAmountApplies ? collectNoticeBaseAmount(key, recordFailure, progress) : undefined,
     // 원본 공사 화면이 조회하는 문서 종류만 요청하고 규격서 목록을 원본 키로 보존한다.
     specificationGroup ? collectDocumentList(
       "/pn/pnp/pnpg/bidInfoChg/selectPbancSpecUntyAtchFileList.do",
@@ -406,6 +473,8 @@ export async function collectNotice(
       { dmParam: { bidPbancNo: key.number, bidPbancOrd: key.revision, ctrtCd: "PNPE221", pritmVal: "0001" } },
     ) : undefined,
   ]);
+  // 모든 분기가 종료되면 시작된 등록을 마쳐 실행권 밖에 쓰기를 남기지 않는다.
+  await progress?.flush();
   // 부가 조회별 결과를 분리해 기존 저장 항목과 규격서 목록에 반영한다.
   const [attachments, proposal, contractLinks, openingResults, posts, orderPlan, priorSpec, privatePosts, privateCodeNames, baseAmount, specifications, mainTradeRate] = outcomes;
   const collectedOrderPlan = orderPlan.status === "fulfilled" ? orderPlan.value : undefined;

@@ -13,7 +13,7 @@ import {
   ATTACHMENT_IDLE_POLL_MS,
   ATTACHMENT_LEASE_RENEWAL_MS,
 } from "@/shared/config/g2b-attachment-worker";
-import { listAttachmentJobs, preferredPdfFiles } from "./attachment-catalog";
+import { listAttachmentJobs, preferredPdfFiles, resolveAttachmentJobDownload } from "./attachment-catalog";
 import { findAttachmentExtractor, type AttachmentExtractor } from "@/shared/model/g2b/attachment-extraction";
 import { cleanAbandonedAttachments, runExtractionProcess, PermanentExtractionError, removeTemporaryAttachment, temporaryAttachmentPath } from "./extraction-process";
 
@@ -89,9 +89,12 @@ async function processClaim(queue: Queue, claim: Claim, stopping: AbortSignal, r
   try {
     let outcome: Parameters<Queue["finish"]>[1];
     try {
-      const files = await listAttachmentJobs(claim.file.owner);
-      const file = files.find(({ id }) => id === claim.file.id);
-      if (!file || preferredPdfFiles(file, files).length) throw new PermanentDownloadError("현재 처리 가능한 첨부가 아닙니다.");
+      // 조기 등록 작업은 아직 공고 원본이 없을 수 있어 확정된 공개 목록 정보를 사용한다.
+      const files = claim.file.download ? undefined : await listAttachmentJobs(claim.file.owner);
+      const original = files?.find(({ id }) => id === claim.file.id);
+      const file = files ? original : claim.file;
+      if (!file || (files && preferredPdfFiles(file, files).length))
+        throw new PermanentDownloadError("현재 처리 가능한 첨부가 아닙니다.");
       const extractor = claim.mode === "extract" ? resolveExtractor(file.filename) : undefined;
       if (claim.mode === "extract" && !extractor) throw new PermanentExtractionError("등록된 첨부 추출기가 없습니다.");
       if (extractor) {
@@ -99,7 +102,8 @@ async function processClaim(queue: Queue, claim: Claim, stopping: AbortSignal, r
         temporaryPath = temporaryAttachmentPath();
       }
       signal.throwIfAborted();
-      const url = await file.resolve(signal);
+      // 기존 작업은 조회한 최신 원본의 다운로드 함수를 그대로 실행한다.
+      const url = original ? await original.resolve(signal) : await resolveAttachmentJobDownload(file, signal);
       signal.throwIfAborted();
       if (!url || url.origin !== "https://www.g2b.go.kr") throw new PermanentDownloadError("다운로드 주소를 확인할 수 없습니다.");
       const response = await fetch(url, { signal, redirect: "error", cache: "no-store" });

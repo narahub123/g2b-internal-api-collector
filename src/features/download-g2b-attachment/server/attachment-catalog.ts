@@ -7,19 +7,37 @@ import { baseAmountAdjustmentFile } from "@/entities/notice/model/base-amount";
 import { orderPlanAttachmentGroup } from "@/entities/order-plan/model/order-plan";
 import { attachmentGroup, publicAttachmentFiles } from "@/shared/model/g2b/g2b-attachments";
 import { getG2bRepository } from "@/server/g2b/repository";
-import type { AttachmentJobFile, AttachmentOwner } from "@/server/g2b/repository/attachment-queue";
+import type { AttachmentDownload, AttachmentJobFile, AttachmentOwner } from "@/server/g2b/repository/attachment-queue";
 import type { AttachmentRegistrationCandidate } from "@/server/g2b/repository/attachment-auto-registration";
 import { resolvePublicAttachmentDownload } from "./public-attachment-download";
 import { resolveProposalDownload } from "./proposal-download";
 
 type Scope = Parameters<typeof resolvePublicAttachmentDownload>[3];
 /** 기존 큐 식별 정보에 자동 등록 분류와 다운로드 해석을 더한 후보 첨부다. */
-type ListedFile = AttachmentJobFile & {
+export type ListedFile = AttachmentJobFile & {
   /** 자동 등록에서만 사용하는 원본 문서 코드다. */
   documentKind?: string;
   /** 워커가 파일을 선점한 뒤 다운로드 주소를 확인한다. */
   resolve: (signal: AbortSignal) => Promise<URL | null>;
 };
+
+/**
+ * 큐에 저장된 공개 정보로 기존 출처별 다운로드 주소 확인을 실행한다.
+ * @param file 파일 식별 정보와 다운로드 확인에 필요한 메타데이터.
+ * @param signal 작업이 취소되면 메타데이터 요청을 중단하는 신호.
+ * @returns 확인한 다운로드 주소 또는 다운로드 정보가 없으면 null.
+ * @throws 메타데이터 요청이나 URL 해석 중 오류가 발생한 경우.
+ */
+export async function resolveAttachmentJobDownload(file: AttachmentJobFile, signal: AbortSignal) {
+  // 같은 파일 ID에 사용한 그룹과 경로를 기존 다운로드 해석기에 전달한다.
+  const { download, group, seq, filename, path } = file;
+  if (download?.kind === "direct") return new URL(download.href);
+  if (download?.kind === "proposal") return resolveProposalDownload(group, seq, filename, path, signal);
+  if (download?.kind === "public") {
+    return resolvePublicAttachmentDownload(group, { dlUntyAtchFileL: [download.row] }, seq, download.scope, path, signal);
+  }
+  return null;
+}
 
 /** 같은 수집 건에서 확장자만 다른 비 PDF에 대응하는 모든 PDF를 찾는다. */
 export function preferredPdfFiles<T extends { filename: string }>(file: T, files: readonly T[]) {
@@ -51,17 +69,28 @@ export async function listAttachmentJobs(owner: AttachmentOwner, repository = ge
   // 발주계획 원본을 번호로 조회하고 메모리에서 후보를 구성한다.
   if (owner.section === "order-plans") {
     const record = await repository.findOrderPlan(owner.number);
-    return record ? buildAttachmentJobs({ section: owner.section, record }, owner) : [];
+    return record ? listedOriginalFiles({ section: owner.section, record }, owner) : [];
   }
   // 사전규격 원본을 번호로 조회하고 메모리에서 후보를 구성한다.
   if (owner.section === "prior-specs") {
     const record = await repository.findPriorSpec(owner.number);
-    return record ? buildAttachmentJobs({ section: owner.section, record }, owner) : [];
+    return record ? listedOriginalFiles({ section: owner.section, record }, owner) : [];
   }
   // 공고는 차수를 포함해 원본을 조회한다.
   const record = await repository.find(owner);
   // 원본이 존재하는 경우에만 첨부 목록을 구성한다.
-  return record ? buildAttachmentJobs({ section: owner.section, record }, owner) : [];
+  return record ? listedOriginalFiles({ section: owner.section, record }, owner) : [];
+}
+
+/**
+ * 저장된 원본을 조회하는 기존 호출에 파일과 주소 해석 함수만 전달한다.
+ * @param source 저장된 수집 원본.
+ * @param owner 업무별 원본 식별자.
+ * @returns 수동 등록과 기존 워커가 사용하던 파일 목록.
+ */
+function listedOriginalFiles(source: AttachmentSource, owner: AttachmentOwner) {
+  // 조기 등록 메타데이터가 수동 등록이나 기존 큐에 추가되지 않도록 한다.
+  return buildAttachmentJobs(source, owner).map(({ download, ...file }) => file);
 }
 
 /**
@@ -75,13 +104,36 @@ export function buildAttachmentRegistrationCandidates(source: AttachmentSource):
     revision: source.section === "notices" ? source.record.revision : "" };
   // PDF 우선 판별에는 분류를 적용하기 전의 첨부 전체가 필요하다.
   const files = buildAttachmentJobs(source, owner);
-  // 다운로드 처리 함수와 문서 분류는 작업 파일 데이터에서 제외한다.
-  return files.flatMap(({ documentKind, resolve, ...file }) => {
+  return selectAttachmentRegistrationCandidates(files);
+}
+
+/**
+ * 공고의 이미 확보된 원본 일부에 최종 저장본과 동일한 후보 구성 규칙을 적용한다.
+ * @param notice 첨부 조회가 완료된 출처를 담은 공고 원본 일부.
+ * @returns 공개 다운로드 후보. PDF 비교에 필요한 분류 없는 파일도 포함한다.
+ */
+export function listNoticeAttachmentCandidates(notice: NoticeAttachmentSource) {
+  // 완성된 공고 원본과 같은 업무·번호·차수로 파일 ID를 생성한다.
+  return buildAttachmentJobs({ section: "notices", record: notice }, { section: "notices", number: notice.number, revision: notice.revision });
+}
+
+/** 첨부 후보 생성이 참조하는 공고 원본 필드다. */
+type NoticeAttachmentSource = Extract<AttachmentSource, { section: "notices" }>["record"];
+
+/**
+ * 공개 후보에 추출 가능 여부와 PDF 우선 규칙을 적용한다.
+ * @param files 판별할 첨부 파일과 같은 공고의 PDF 비교 대상.
+ * @param early 조기 등록이면 공고 저장 전 다운로드에 필요한 정보를 포함한다.
+ * @returns 자동 등록 설정에 넘길 파일 목록.
+ */
+export function selectAttachmentRegistrationCandidates(files: readonly ListedFile[], early = false): AttachmentRegistrationCandidate[] {
+  // 조기 등록만 원본 저장 전 확인 정보를 보존한다.
+  return files.flatMap(({ documentKind, resolve, download, ...file }) => {
     // 지원하지 않는 파일은 설정을 읽기 전에 제외한다.
     const extractor = findAttachmentExtractor(file.filename);
     // 같은 이름의 PDF 대체 후보까지 반영해 등록에 필요한 정보만 반환한다.
     return documentKind && extractor && !preferredPdfFiles(file, files).length
-      ? [{ documentKind, format: extractor.format, file }] : [];
+      ? [{ documentKind, format: extractor.format, file: early ? { ...file, download } : file }] : [];
   });
 }
 
@@ -100,10 +152,10 @@ function buildAttachmentJobs(source: AttachmentSource, owner: AttachmentOwner) {
    * @param seq 그룹 안의 파일 순번.
    * @param filename 원본 파일명.
    * @param raw 분류와 크기 등을 제공하는 원본 행.
-   * @param resolve 선점 이후 다운로드 주소를 해석하는 함수.
+   * @param download 선점 이후 다운로드 주소를 해석하기 위한 공개 정보.
    */
   function add(source: string, group: string, seq: string, filename: string, raw: Record<string, unknown>,
-    resolve: ListedFile["resolve"]) {
+    download: AttachmentDownload) {
     const path = typeof raw.atchFilePathNm === "string" ? raw.atchFilePathNm : undefined;
     const length = raw.fileSz == null || raw.fileSz === "" ? undefined : Number(raw.fileSz);
     const bytes = length !== undefined && Number.isSafeInteger(length) && length >= 0 ? length : undefined;
@@ -112,9 +164,20 @@ function buildAttachmentJobs(source: AttachmentSource, owner: AttachmentOwner) {
     // 제안요청 목록과 공통 첨부 목록은 원본 문서 코드 필드가 다르다.
     const documentKind = source === "proposal" ? raw.rfpAtchFileKndCd : raw.atchFileKndCd;
     // 분류는 후보에만 추가하고 기존 첨부 식별 정보를 유지한다.
-    files.set(id, { id, owner, source, group, seq, filename, path, bytes, resolve,
+    const job = { id, owner, source, group, seq, filename, path, bytes, download };
+    /** @param signal 취소될 수 있는 다운로드 메타데이터 요청 신호. */
+    const resolve = (signal: AbortSignal) => resolveAttachmentJobDownload(job, signal);
+    files.set(id, { ...job, resolve,
       documentKind: typeof documentKind === "string" ? documentKind : undefined });
   }
+  /**
+   * 공개 목록의 표시·다운로드 조건을 충족한 파일만 해당 출처 후보에 추가한다.
+   * @param source 파일 ID에 포함할 원본 출처.
+   * @param group 예상 첨부 그룹 번호.
+   * @param response 나라장터에서 확보한 원본 목록.
+   * @param scope 공개 여부와 메타데이터 요청 규칙에 적용할 업무 유형.
+   * @param onlySeq 한 파일만 포함하는 출처에서 확인할 순번.
+   */
   function append(source: string, group: string | undefined, response: Record<string, unknown> | undefined,
     scope: Scope, onlySeq?: string) {
     if (!group) return;
@@ -125,8 +188,11 @@ function buildAttachmentJobs(source: AttachmentSource, owner: AttachmentOwner) {
       const matches = rows.filter((row) => row?.untyAtchFileNo === group && String(row.atchFileSqno) === file.seq);
       if (matches.length !== 1) continue;
       const row = record(matches[0]);
-      add(source, group, file.seq, file.filename, row, (signal) => resolvePublicAttachmentDownload(
-        group, response, file.seq, scope, typeof row.atchFilePathNm === "string" ? row.atchFilePathNm : undefined, signal));
+      // 기존 공개 파일 확인에 필요한 단일 행만 사용하고 목록 전체는 큐에 복제하지 않는다.
+      add(source, group, file.seq, file.filename, row, { kind: "public", scope, row: {
+        untyAtchFileNo: row.untyAtchFileNo, atchFileSqno: row.atchFileSqno, orgnlAtchFileNm: row.orgnlAtchFileNm,
+        scrnIndtYn: row.scrnIndtYn, dwnldPrmsYn: row.dwnldPrmsYn, bsneClsfCd: row.bsneClsfCd,
+      } });
     }
   }
 
@@ -154,7 +220,7 @@ function buildAttachmentJobs(source: AttachmentSource, owner: AttachmentOwner) {
         const row = record(matches[0]);
         const fileGroup = attachmentGroup(row.untyAtchFileNo) ?? group;
         if (fileGroup) add(etcNoticeDetail(notice.payload) ? "etc-notice" : "notice", fileGroup,
-          file.seq, file.filename, row, async () => new URL(file.href!));
+          file.seq, file.filename, row, { kind: "direct", href: file.href });
       }
     }
     for (const [source, posts] of [["notice-post", notice.posts], ["base-amount-post", notice.baseAmount?.posts]] as const) {
@@ -184,8 +250,7 @@ function buildAttachmentJobs(source: AttachmentSource, owner: AttachmentOwner) {
       const raw = Array.isArray(proposals) ? proposals.find((item) => item?.rfpUntyAtchFileNo === fileGroup &&
         String(item.rfpAtchFileSqno) === seq) : undefined;
       if (raw?.dwnldPrmsYn === "N") continue;
-      add("proposal", fileGroup, seq, filename, record(raw), (signal) => resolveProposalDownload(fileGroup, seq, filename,
-        typeof raw?.atchFilePathNm === "string" ? raw.atchFilePathNm : undefined, signal));
+      add("proposal", fileGroup, seq, filename, record(raw), { kind: "proposal" });
     }
   }
   return [...files.values()];

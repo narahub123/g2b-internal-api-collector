@@ -101,7 +101,7 @@ export async function runNoticeWorker(
     }
     // 실행권을 가진 워커 안에서만 보조 풀 연결을 준비할 수 있게 한다.
     await withNoticeWorkerToken(lease.token, () => withNoticeConnectionWarmup(
-      () => drainQueue(stopped, execute, discover, once, notifyCollected),
+      () => drainQueue(stopped, execute, discover, once, notifyCollected, lease.token),
     ));
   } catch (error) {
     if (once || !(error instanceof NoticeWorkerLeaseLostError)) throw error;
@@ -118,8 +118,18 @@ export async function runNoticeWorker(
   if (once && lost.signal.aborted) throw new NoticeWorkerLeaseLostError();
 }
 
+/**
+ * 공고 큐를 선점하고 수집 결과를 저장한다. 첨부 조기 등록은 동일한 공고 실행권을 사용한다.
+ * @param signal 실행권 상실 또는 작업 중단을 전달하는 신호.
+ * @param execute 선점한 공고의 실행 함수.
+ * @param discover 기간 공고 대상 조회 함수.
+ * @param once 현재 작업을 마친 뒤 종료하는 모드.
+ * @param notifyCollected 성공한 공고 커밋 뒤 호출할 후속 처리.
+ * @param attachmentToken 조기 등록 시 검증할 현재 공고 실행권 토큰.
+ * @throws 큐 조회나 저장을 계속할 수 없거나 실행권이 만료된 경우.
+ */
 async function drainQueue(signal: AbortSignal, execute: typeof executeNoticeJob, discover: typeof listNoticePeriodTargets,
-  once: boolean, notifyCollected: () => void) {
+  once: boolean, notifyCollected: () => void, attachmentToken: string) {
   const queue = getG2bRepository().noticeQueue;
   // 단발 워커의 예약 해제를 최초 복구와 같은 트랜잭션에서 처리한다.
   await queue.recover(once);
@@ -181,7 +191,8 @@ async function drainQueue(signal: AbortSignal, execute: typeof executeNoticeJob,
     let outcome: NoticeJobOutcome;
     const attempts: NoticeAttemptCompletion[] = [];
     try {
-      outcome = await withNoticeAttemptCompletions(job.id, attempts, () => execute(job));
+      /** 현재 공고 이력과 조기 등록에 같은 워커 실행권을 전달한다. */
+      outcome = await withNoticeAttemptCompletions(job.id, attempts, () => execute(job, attachmentToken));
     } catch (error) {
       const maintenance = findMaintenance(error);
       if (maintenance) {
