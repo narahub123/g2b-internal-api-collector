@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { getG2bDatabase, getG2bRepository, withNoticeConnectionWarmup } from "@/server/g2b/repository";
 import { acquireNoticeWorkerLease } from "@/server/g2b/repository/notice-worker-lease";
+import { openNoticeAttachmentRuns, type NoticeAttachmentRun } from "@/server/g2b/repository/notice-attachment-runs";
 import { NoticeWorkerLeaseLostError, withNoticeWorkerToken } from "@/server/g2b/repository/database";
 import { noticeRetryDelayMs } from "@/server/g2b/repository/notice-queue-types";
 import type { NoticeAttemptCompletion, NoticeJobOutcome, NoticeQueue, NoticeRunOutcome } from "@/server/g2b/repository/notice-queue-types";
@@ -49,11 +50,13 @@ async function discoverRun(
  * @throws 실행권 획득·갱신이나 큐 DB 접근을 계속할 수 없는 경우.
  * @param execute 선점한 공고의 단건 실행기. 기본값은 실제 수집을 수행한다.
  * @param discover 기간 실행의 최초 대상 탐색기. 기본값은 나라장터 목록을 조회한다.
- * @param options once 모드는 한 재시도 간격까지 대기한다. onCollected는 성공 커밋 뒤 큐와 별도로 실행한다.
+ * @param options once 모드는 한 재시도 간격까지 대기한다. attachmentRun은 실행권을 공동 등록 상태에 연결한다. onCollected는 성공 커밋 뒤 실행한다.
  */
 export async function runNoticeWorker(
   signal: AbortSignal, execute = executeNoticeJob, discover = listNoticePeriodTargets,
-  { once = false, onCollected }: { once?: boolean; onCollected?: () => Promise<unknown> } = {},
+  { once = false, onCollected, attachmentRun }: {
+    once?: boolean; onCollected?: () => Promise<unknown>; attachmentRun?: NoticeAttachmentRun;
+  } = {},
 ) {
   if (signal.aborted) return;
   const lease = await acquireNoticeWorkerLease(getG2bDatabase());
@@ -92,6 +95,10 @@ export async function runNoticeWorker(
   })();
 
   try {
+    // 초기화가 완료된 Actions 실행만 등록 생산자로 시작한다.
+    if (attachmentRun && !await openNoticeAttachmentRuns(getG2bDatabase()).start(attachmentRun, lease.token)) {
+      throw new Error("공고 수집 실행 초기화를 확인할 수 없습니다.");
+    }
     // 실행권을 가진 워커 안에서만 보조 풀 연결을 준비할 수 있게 한다.
     await withNoticeWorkerToken(lease.token, () => withNoticeConnectionWarmup(
       () => drainQueue(stopped, execute, discover, once, notifyCollected),

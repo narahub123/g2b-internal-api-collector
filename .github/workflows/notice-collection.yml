@@ -7,13 +7,16 @@ permissions:
   contents: read
 
 jobs:
-  collect:
+  prepare:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: notice-collection
     permissions:
       contents: read
-      actions: write
-    timeout-minutes: 330
-    environment: notice-collection
+      actions: read
+    outputs:
+      prepared_at: ${{ steps.prepare.outputs.prepared_at }}
+      prepared_attempt: ${{ steps.prepare.outputs.prepared_attempt }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -23,8 +26,112 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npm run worker:notices -- --once
+      - name: 공고 등록 대기 상태 기록
+        id: prepare
+        run: |
+          node scripts/notice-attachment-run.cjs prepare
+          # 현재 시도의 DB 초기화가 성공한 뒤에만 하위 Job에 시도 번호를 전달한다.
+          echo "prepared_attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          echo "prepared_at=$(date +%s)" >> "$GITHUB_OUTPUT"
         env:
-          # 공고 성공 커밋 후 같은 저장소의 첨부 워크플로를 실행한다.
-          ATTACHMENT_PROGRESS_GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+  collect:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    environment: notice-collection
+    steps:
+      - name: 전체 재실행 확인
+        env:
+          PREPARED_ATTEMPT: ${{ needs.prepare.outputs.prepared_attempt }}
+        run: |
+          # 이전 시도의 초기화 결과로 DB 또는 이미지를 준비하지 않도록 한다.
+          if [[ "$PREPARED_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]]; then
+            echo "::error::공고 수집을 다시 실행하려면 Re-run all jobs를 선택하세요."
+            exit 1
+          fi
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run worker:notices -- --once --parallel-attachments
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+  extract:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    environment: attachment-processing
+    steps:
+      - name: 전체 재실행 확인
+        env:
+          PREPARED_ATTEMPT: ${{ needs.prepare.outputs.prepared_attempt }}
+        run: |
+          # 이전 시도의 초기화 결과로 DB 또는 이미지를 준비하지 않도록 한다.
+          if [[ "$PREPARED_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]]; then
+            echo "::error::공고 수집을 다시 실행하려면 Re-run all jobs를 선택하세요."
+            exit 1
+          fi
+      - name: 추출 Job 시작 시각 기록
+        run: |
+          # Job 설정과 같은 360분에 이미지 준비 시간도 포함한다.
+          now=$(date +%s)
+          echo "ATTACHMENT_ACTIONS_DEADLINE_MS=$(( (now + 360 * 60) * 1000 ))" >> "$GITHUB_ENV"
+          echo "ATTACHMENT_IMAGE_STARTED=$now" >> "$GITHUB_ENV"
+          echo "초기화 완료부터 추출 Job 첫 단계까지 $((now - PREPARED_AT))초"
+        env:
+          PREPARED_AT: ${{ needs.prepare.outputs.prepared_at }}
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.attachments
+          tags: g2b-attachment-worker:run
+          load: true
+          cache-from: type=gha,scope=attachment-worker
+          cache-to: type=gha,mode=max,scope=attachment-worker
+      - name: 공용 첨부 큐 처리
+        run: |
+          echo "추출 Job 첫 단계부터 이미지 준비까지 $(($(date +%s) - ATTACHMENT_IMAGE_STARTED))초"
+          docker run --rm --init --memory 1g --cpus 0.5 \
+            -e DATABASE_URL \
+            -e GITHUB_ACTIONS -e GITHUB_REPOSITORY -e GITHUB_RUN_ID -e GITHUB_RUN_ATTEMPT \
+            g2b-attachment-worker:run node scripts/attachment-worker.cjs --actions-deadline-ms "$ATTACHMENT_ACTIONS_DEADLINE_MS"
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+  close:
+    # 공고 Job이 시작하지 못했어도 추출 Job과 독립적으로 등록 대기를 종료한다.
+    needs: [prepare, collect]
+    if: ${{ always() && needs.prepare.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: notice-collection
+    steps:
+      - name: 전체 재실행 확인
+        env:
+          PREPARED_ATTEMPT: ${{ needs.prepare.outputs.prepared_attempt }}
+        run: |
+          # 이전 시도의 초기화 결과로 DB 또는 이미지를 준비하지 않도록 한다.
+          if [[ "$PREPARED_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]]; then
+            echo "::error::공고 수집을 다시 실행하려면 Re-run all jobs를 선택하세요."
+            exit 1
+          fi
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: node scripts/notice-attachment-run.cjs close
+        env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}

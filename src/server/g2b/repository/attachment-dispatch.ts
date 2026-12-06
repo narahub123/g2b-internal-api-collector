@@ -19,15 +19,27 @@ export function openAttachmentDispatch(db: G2bDatabase) {
   // 실행 중인 워커와 유효한 예약이 모두 없을 때만 새로 호출한다.
   const canDispatch = `id = 1 AND expires_at <= ${now} AND worker_expires_at <= ${now} AND (${dispatchable})`;
   return {
-    /** 실행 가능 작업이 있을 때만 다른 워커와 경쟁해 예약 토큰을 발급한다. */
-    async reserve() {
+    /**
+     * 실행 가능 작업이 있을 때만 다른 워커와 경쟁해 예약 토큰을 발급한다.
+     * @param activeCycle GitHub가 대기 또는 실행 중이라고 확인한 공고 연동 추출 실행.
+     * @returns 새 워크플로의 예약 토큰 또는 이미 담당자가 있으면 undefined.
+     * @throws DB가 예약 조회나 갱신을 처리하지 못한 경우.
+     */
+    async reserve(activeCycle?: NoticeAttachmentRun) {
+      // 확인한 실행의 DB 행이 여전히 열려 있을 때만 별도 복구 호출을 보류한다.
+      const cycle = db.dialect === "postgres" ? activeCycle : undefined;
+      const available = cycle ? `${canDispatch} AND NOT EXISTS (
+        SELECT 1 FROM g2b_notice_attachment_runs WHERE repository = ? AND run_id = ? AND run_attempt = ?
+          AND NOT extraction_closed)` : canDispatch;
+      // 읽기와 조건부 예약 갱신에서 같은 실행 키를 확인한다.
+      const key = cycle ? [cycle.repository, cycle.runId, cycle.attempt] : [];
       const ready = await db.prepare(`SELECT 1 FROM g2b_attachment_dispatch
-        WHERE ${canDispatch}`).get();
+        WHERE ${available}`).get(...key);
       if (!ready) return;
       const token = randomUUID();
       const reserved = await db.prepare(`UPDATE g2b_attachment_dispatch SET token = ?, expires_at = ${now} + ?
-        WHERE ${canDispatch} RETURNING token`)
-        .get(token, ATTACHMENT_DISPATCH_WINDOW_SECONDS);
+        WHERE ${available} RETURNING token`)
+        .get(token, ATTACHMENT_DISPATCH_WINDOW_SECONDS, ...key);
       if (reserved) return token;
     },
     /** 호출에 실패한 요청의 예약만 해제한다. 접수된 예약은 워커 시작 또는 만료까지 남는다. */
@@ -62,3 +74,4 @@ export function openAttachmentDispatch(db: G2bDatabase) {
     },
   };
 }
+import type { NoticeAttachmentRun } from "./notice-attachment-runs";

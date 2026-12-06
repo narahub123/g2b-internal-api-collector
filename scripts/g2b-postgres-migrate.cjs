@@ -36,6 +36,8 @@ const migrations = [
   { version: 13, files: ["013-stop-attachment-events.sql"] },
   // 전환 검증 후 명시적으로 요청할 때에만 빈 이벤트 테이블을 삭제한다.
   { version: 14, files: ["014-drop-attachment-events.sql"] },
+  // 공고와 첨부 Job이 공유하는 등록 진행 상태를 설치한다.
+  { version: 15, files: ["015-notice-attachment-runs.sql"] },
 ];
 
 /** 비밀값 없이 운영자가 확인할 수 있는 접속 대상 검증 오류다. */
