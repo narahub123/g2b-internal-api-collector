@@ -152,9 +152,19 @@ export async function executeNoticeJob({ id, input, force, executions }: NoticeJ
     const saved = !force && executions === 1 ? await trackCollectionLookup(target, "관련공고", () => repository.findUsableNotice(input), id) : null;
     // PostgreSQL에서 공고 실행권을 넘긴 경우에만 조기 등록하며 기존 저장본 재사용은 최종 등록을 사용한다.
     const db = attachmentToken && !saved ? getG2bDatabase() : undefined;
-    /** @param files 수집 도중 다운로드 조건을 확정한 파일 후보. */
+    // 이번 수집 시도에서 DB가 실제 삽입하거나 보완한 파일만 기억한다.
+    const confirmedAttachmentIds = new Set<string>();
+    /**
+     * 조기 등록을 마친 파일을 최종 등록 대상에서 제외할 수 있도록 기록한다.
+     * @param files 수집 도중 다운로드 조건을 확정한 파일 후보.
+     * @throws 등록에 실패하면 조기 수집 오류 처리로 전달한다.
+     */
     const publish = db?.dialect === "postgres" && attachmentToken
-      ? (files: readonly AttachmentRegistrationCandidate[]) => registerEarlyNoticeAttachments(db, attachmentToken, files)
+      ? async (files: readonly AttachmentRegistrationCandidate[]) => {
+        // 응답 오류나 미확정 후보는 완료 등록에서 다시 평가된다.
+        const ids = await registerEarlyNoticeAttachments(db, attachmentToken, files);
+        for (const id of ids) confirmedAttachmentIds.add(id);
+      }
       : undefined;
     const collected = saved ? undefined : await saveCollectedNotice(input, id, (error) => { partial = error; }, publish);
     const notice = saved ?? collected.notice;
@@ -174,9 +184,10 @@ export async function executeNoticeJob({ id, input, force, executions }: NoticeJ
     }
     // 이미 확보한 저장본을 사용하고 최신 저장 경합으로 갱신을 건너뛴 경우에만 다시 읽는다.
     const attachmentSource = saved || collected?.written ? notice : await repository.find(input);
-    // 성공할 공고의 저장된 원본으로 후보를 구성한다.
+    // 최종 원본 기준으로 아직 이번 수집에서 조기 등록을 확정하지 않은 파일만 다시 평가한다.
     const attachmentCandidates = attachmentSource
-      ? buildAttachmentRegistrationCandidates({ section: "notices", record: attachmentSource }) : [];
+      ? buildAttachmentRegistrationCandidates({ section: "notices", record: attachmentSource })
+        .filter(({ file }) => !confirmedAttachmentIds.has(file.id)) : [];
     // 후보는 결과 JSON과 별도로 완료 트랜잭션에 전달한다.
     return { kind: "success", result, related, attachmentCandidates };
   } catch (error) {
