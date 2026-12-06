@@ -25,7 +25,8 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - run: npm ci
+      # 실행 상태를 초기화하는 스크립트에는 운영 의존성만 설치한다.
+      - run: npm ci --omit=dev
       - name: 공고 등록 대기 상태 기록
         id: prepare
         run: |
@@ -58,7 +59,8 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - run: npm ci
+      # 공고 워커를 실행하는 데 필요한 운영 의존성만 설치한다.
+      - run: npm ci --omit=dev
       - run: npm run worker:notices -- --once --parallel-attachments
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
@@ -130,7 +132,8 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - run: npm ci
+      # 등록 대기 상태를 종료하는 스크립트에는 운영 의존성만 설치한다.
+      - run: npm ci --omit=dev
       - run: node scripts/notice-attachment-run.cjs close
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
