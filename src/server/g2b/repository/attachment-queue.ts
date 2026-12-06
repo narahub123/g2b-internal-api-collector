@@ -178,6 +178,7 @@ export function openAttachmentQueue(db: G2bDatabase, workerToken?: string, resol
     },
     /**
      * 현재 실행권을 확인하고 구조화 추출 결과를 저장하거나 기존 결과를 재사용한 뒤 같은 트랜잭션에서 작업 상태를 확정한다.
+     * PostgreSQL에서 새 결과를 저장할 때 메타데이터와 첫 본문 배치를 한 문장으로 기록하고 남은 배치를 이어서 저장한다.
      * @param claim 워커가 선점한 작업과 실행권.
      * @param outcome 다운로드 해시와 선택적 구조화 결과 또는 실패 및 재시도 정보.
      * @returns 작업 상태를 확정하면 true, 실행권을 이미 잃었으면 false.
@@ -202,12 +203,13 @@ export function openAttachmentQueue(db: G2bDatabase, workerToken?: string, resol
             // 검증된 문서 단위의 블록에서 결과 요약에 사용할 전체 글자 수를 계산한다.
             const { document } = result;
             const characterCount = document.units.reduce((count, unit) => count + countDocumentCharacters(unit.blocks), 0);
-            // 재사용 키와 단위 수를 저장하고 본문이 참조할 결과 ID를 받는다.
-            saved = await db.prepare(`INSERT INTO g2b_attachment_results(hash,format,extractor_version,unit_count,character_count)
-              VALUES (?,?,?,?,?) RETURNING id`).get(outcome.hash, format, version, document.units.length, characterCount);
-            // 새 결과의 단위는 기존 배치 규칙으로 순번을 유지해 저장한다.
-            const insertDocument = db.prepare(`INSERT INTO g2b_attachment_document_units(result_id,unit_number,payload)
-              ${unitRows}`);
+            // 재사용 키와 문서 요약을 기록하고 본문이 참조할 결과 ID를 반환하는 문장이다.
+            const insertResult = `INSERT INTO g2b_attachment_results(hash,format,extractor_version,unit_count,character_count)
+              VALUES (?,?,?,?,?) RETURNING id`;
+            // 두 DB에서 동일한 추출 키와 문서 요약을 바인딩한다.
+            const metadata = [outcome.hash, format, version, document.units.length, characterCount] as const;
+            // SQLite는 메타데이터를 먼저 저장해 기존 본문 INSERT에서 사용할 결과 ID를 확보한다.
+            if (!postgres) saved = await db.prepare(insertResult).get(...metadata);
             // 저장한 JSON의 전체 크기를 기록하기 위한 바이트 누적값이다.
             let bytes = 0;
             /**
@@ -223,8 +225,27 @@ export function openAttachmentQueue(db: G2bDatabase, workerToken?: string, resol
               // 배치 저장에 사용할 문자열을 전달한다.
               return payload;
             });
-            // 모든 배치가 완료될 때까지 결과와 본문을 같은 트랜잭션에 둔다.
-            for (const batch of unitBatches(units)) await insertDocument.run(saved!.id, batch);
+            // 기존 크기 기준과 문서 순서를 유지하면서 배치를 하나씩 생성한다.
+            const batches = unitBatches(units);
+            // PostgreSQL은 반환된 결과 ID로 첫 배치를 즉시 저장해 SQL 왕복을 줄인다.
+            if (postgres) {
+              // 첫 배치만 소비하고 본문이 없으면 본문 행을 만들지 않는 빈 배열을 사용한다.
+              const firstBatch = batches.next().value;
+              const firstPayload = typeof firstBatch === "string" ? firstBatch : "[]";
+              // 첫 배치에 메타데이터의 ID를 연결하고 이후 배치와 작업 상태 갱신에 사용할 ID를 반환한다.
+              saved = await db.prepare(`WITH saved_result AS (${insertResult}),
+                inserted_units AS (
+                  INSERT INTO g2b_attachment_document_units(result_id,unit_number,payload)
+                  SELECT saved_result.id, (value ->> 0)::bigint, value ->> 1
+                  FROM saved_result CROSS JOIN jsonb_array_elements(?::jsonb)
+                )
+                SELECT id FROM saved_result`).get(...metadata, firstPayload);
+            }
+            // 같은 결과 ID에 순번과 본문을 추가하는 배치 문장을 준비한다.
+            const insertDocument = db.prepare(`INSERT INTO g2b_attachment_document_units(result_id,unit_number,payload)
+              ${unitRows}`);
+            // PostgreSQL은 남은 배치를, SQLite는 전체 배치를 같은 트랜잭션에서 순서대로 저장한다.
+            for (const batch of batches) await insertDocument.run(saved!.id, batch);
             // 문서 형식과 저장량을 기존 운영 로그에 기록한다.
             console.info("[첨부 추출 JSON 크기]", { format, bytes });
           }
