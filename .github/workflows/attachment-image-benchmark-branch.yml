@@ -4,11 +4,6 @@ name: 작업 브랜치 첨부 이미지 비교
 on:
   push:
     branches: [perf/docker-image-preparation]
-    paths:
-      - '.github/workflows/attachment-image-benchmark*.yml'
-      - 'Dockerfile.attachments'
-      - 'Dockerfile.attachments.dockerignore'
-      - 'package-lock.json'
 
 permissions:
   contents: read
@@ -23,14 +18,20 @@ jobs:
     timeout-minutes: 5
     outputs:
       base_digest: ${{ steps.config.outputs.base_digest }}
+      confirmation_candidate: ${{ steps.config.outputs.confirmation_candidate }}
     steps:
       - name: 비교 입력 확정
         id: config
+        env:
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           # 하나의 베이스 다이제스트를 구한 뒤 모든 비교 잡에 동일하게 전달한다.
           digest="$(docker buildx imagetools inspect node:24-bookworm-slim --format '{{.Manifest.Digest}}')"
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           echo "base_digest=$digest" >> "$GITHUB_OUTPUT"
+          # 커밋 본문에서 확인 측정을 요청한 경우에는 허용한 후보만 전달한다.
+          candidate="$(sed -nE 's/^Benchmark-Confirm: (pull|min-warm)$/\1/p' <<< "$COMMIT_MESSAGE" | tail -1)"
+          echo "confirmation_candidate=$candidate" >> "$GITHUB_OUTPUT"
 
   publish:
     needs: prepare
@@ -43,7 +44,7 @@ jobs:
       base_digest: ${{ needs.prepare.outputs.base_digest }}
 
   cache_budget:
-    needs: publish
+    needs: [prepare, publish]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -58,10 +59,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           IMAGE_DIGEST: ${{ needs.publish.outputs.image_digest }}
+          CONFIRMATION_CANDIDATE: ${{ needs.prepare.outputs.confirmation_candidate }}
         run: |
           # 원격 정보가 부족하거나 여유가 부족하면 캐시 쓰기 없이 비교한다.
           allowed=false
-          scenarios='["build-no-cache-export","pull"]'
+          scenarios='[{"scenario":"build-no-cache-export","sample":1},{"scenario":"pull","sample":1}]'
           # 이미지 압축 크기를 구해 시드 두 개와 콜드 캐시 두 개의 저장량을 추정한다.
           image="ghcr.io/${GITHUB_REPOSITORY,,}-attachment-benchmark"
           if printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin &&
@@ -79,16 +81,32 @@ jobs:
               limit_gb=10
             fi
             usage_bytes="$(gh api "repos/$GITHUB_REPOSITORY/actions/cache/usage" --jq .active_caches_size_in_bytes || true)"
-            # 압축 크기의 다섯 배와 여유 1 GB를 잡아 공유 캐시의 퇴거 가능성을 낮춘다.
+            # 선별에는 시드와 콜드 범위를 모두, 확인에는 재사용할 웜 범위만 확보한다.
+            copies=5
+            if [[ "$CONFIRMATION_CANDIDATE" = pull ]]; then
+              copies=2
+            elif [[ "$CONFIRMATION_CANDIDATE" = min-warm ]]; then
+              copies=3
+            fi
+            # 추가 여유 1 GB를 잡아 공유 캐시의 퇴거 가능성을 낮춘다.
             if [[ "$usage_bytes" =~ ^[0-9]+$ && "$limit_gb" =~ ^[0-9]+$ && "$layer_bytes" =~ ^[1-9][0-9]*$ ]]; then
-              projected="$(( usage_bytes + layer_bytes * 5 + 1000000000 ))"
+              projected="$(( usage_bytes + layer_bytes * copies + 1000000000 ))"
               printf 'cache usage_bytes=%s image_layer_bytes=%s reserved_total_bytes=%s limit_gb=%s\n' \
                 "$usage_bytes" "$layer_bytes" "$projected" "$limit_gb"
               if (( projected < limit_gb * 1000000000 )); then
                 allowed=true
-                scenarios='["max-cold","max-warm","min-cold","min-warm","pull"]'
+                scenarios='[{"scenario":"max-cold","sample":1},{"scenario":"max-warm","sample":1},{"scenario":"min-cold","sample":1},{"scenario":"min-warm","sample":1},{"scenario":"pull","sample":1}]'
               fi
             fi
+          fi
+          # 확인 측정은 캐시 여유를 검증한 뒤 기준선과 후보 순서를 번갈아 다섯 쌍으로 구성한다.
+          if [[ -n "$CONFIRMATION_CANDIDATE" ]]; then
+            if [[ "$allowed" != true ]]; then
+              echo "::error::캐시 여유를 확인할 수 없어 확인 측정을 시작하지 않습니다."
+              exit 1
+            fi
+            scenarios="$(jq -cn --arg candidate "$CONFIRMATION_CANDIDATE" \
+              '[range(1; 6) as $sample | (if $sample % 2 == 1 then ["max-warm", $candidate] else [$candidate, "max-warm"] end)[] | {scenario: ., sample: $sample}]')"
           fi
           # 캐시 여유 확인 결과와 실행할 조건을 후속 잡으로 전달한다.
           printf 'allowed=%s\nscenarios=%s\n' "$allowed" "$scenarios" >> "$GITHUB_OUTPUT"
@@ -109,6 +127,8 @@ jobs:
 
   seed_min:
     needs: [prepare, seed_max]
+    # pull 확인에서는 기존 방식의 max 캐시만 예열한다.
+    if: needs.prepare.outputs.confirmation_candidate != 'pull'
     permissions:
       contents: read
       packages: write
@@ -120,14 +140,14 @@ jobs:
       cache_budget_checked: true
 
   measure:
-    needs: [prepare, publish, cache_budget, seed_min]
+    needs: [prepare, publish, cache_budget, seed_max, seed_min]
     # 캐시 실험을 신청하지 않았으면 준비 잡을 건너뛰고 캐시 쓰기 없는 비교를 실행한다.
-    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.cache_budget.result == 'success' && (needs.cache_budget.outputs.allowed == 'false' || needs.seed_min.result == 'success') }}
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.cache_budget.result == 'success' && (needs.cache_budget.outputs.allowed == 'false' || needs.seed_min.result == 'success' || (needs.prepare.outputs.confirmation_candidate == 'pull' && needs.seed_max.result == 'success')) }}
     strategy:
       fail-fast: false
       max-parallel: 1
       matrix:
-        scenario: ${{ fromJSON(needs.cache_budget.outputs.scenarios) }}
+        include: ${{ fromJSON(needs.cache_budget.outputs.scenarios) }}
     permissions:
       contents: read
       packages: write

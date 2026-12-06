@@ -95,7 +95,9 @@ PostgreSQL에서는 수집 완료 시 저장된 첨부 목록에서 추출 대�
 
 #### 첨부 이미지 준비 시간 비교
 
-`perf/docker-image-preparation` 브랜치에서 벤치마크 워크플로 또는 이미지 빌드 입력을 push하면 **작업 브랜치 첨부 이미지 비교**가 실행됩니다. 같은 커밋에서 베이스 다이제스트를 한 번 정하고 사전 게시, 캐시 여유 확인, 선별 측정을 순서대로 진행합니다. 캐시 한도와 사용량 또는 예상 저장량을 확인할 수 없거나 여유가 부족하면 캐시 내보내기 없는 build/load와 pull만 비교합니다. GHCR의 `<저장소>-attachment-benchmark` 패키지는 비공개로 관리합니다.
+`perf/docker-image-preparation` 브랜치에 push하면 **작업 브랜치 첨부 이미지 비교**가 실행됩니다. 같은 커밋에서 베이스 다이제스트를 한 번 정하고 사전 게시, 캐시 여유 확인, 선별 측정을 순서대로 진행합니다. 캐시 한도와 사용량 또는 예상 저장량을 확인할 수 없거나 여유가 부족하면 캐시 내보내기 없는 build/load와 pull만 비교합니다. GHCR의 `<저장소>-attachment-benchmark` 패키지는 비공개로 관리합니다.
+
+선별 결과를 바탕으로 `max-warm`과 pull을 다섯 쌍 비교하려면 커밋 본문에 `Benchmark-Confirm: pull`을 넣고 같은 브랜치에 push합니다. `min-warm`을 확인하려면 `Benchmark-Confirm: min-warm`을 사용합니다. 소스 변경 없이 확인하려면 `git commit --allow-empty -m "chore: 첨부 이미지 준비 시간 확인" -m "Benchmark-Confirm: pull"`로 실행용 커밋을 만들 수 있습니다.
 
 기본 브랜치에 벤치마크가 등록된 경우 개별 조건은 **첨부 이미지 준비 벤치마크**에서 수동 실행할 수 있습니다. 비교 실행마다 같은 Git ref의 커밋과 같은 `base_digest`를 사용합니다. 기준 커밋이 이동하면 해당 실행은 비교에서 제외합니다.
 
