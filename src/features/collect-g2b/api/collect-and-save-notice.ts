@@ -1,4 +1,5 @@
-import { getG2bRepository } from "@/server/g2b/repository";
+import { getG2bDatabase, getG2bRepository } from "@/server/g2b/repository";
+import { registerEarlyNoticeAttachments, type AttachmentRegistrationCandidate } from "@/server/g2b/repository/attachment-auto-registration";
 import { mergeNoticeBaseAmount } from "@/entities/notice/model/base-amount";
 import { mergeNoticePosts, noticePostRecord } from "@/entities/notice/model/notice-posts";
 import { etcNoticeDetail, noticeAttachmentGroup, noticeDetail, privateNoticeResult } from "@/entities/notice/model/notice-detail";
@@ -13,10 +14,21 @@ import { collectNotice, NoticeCollectionDeferred } from "./notices";
 import { collectionError, collectionAsyncStep, collectionStep, describeCollectionError } from "@/shared/api/g2b/collection-diagnostic";
 import { findMaintenance } from "@/shared/api/g2b/g2b-maintenance";
 
-function saveCollectedNotice(input: NoticeQueueInput, jobId: number, onPartialFailure: (error: unknown) => void) {
+/**
+ * 공고를 수집하면서 확인된 첨부를 전달하고 부분 실패 자료를 기존 원본과 병합해 저장한다.
+ * @param input 수집할 공고 식별 정보.
+ * @param jobId 수집 이력을 연결할 큐 작업 번호.
+ * @param onPartialFailure 재시도 판단에 사용할 부분 실패 기록 함수.
+ * @param publishAttachments 공고 원본 저장 전 확정한 첨부를 등록하는 선택 함수.
+ * @returns 저장한 공고 원본, 개찰 결과 및 원본 갱신 여부.
+ * @throws 필수 상세 조회나 공고 저장에 실패한 경우.
+ */
+function saveCollectedNotice(input: NoticeQueueInput, jobId: number, onPartialFailure: (error: unknown) => void,
+  publishAttachments?: (files: readonly AttachmentRegistrationCandidate[]) => Promise<void>) {
   const { number, revision, methodCode } = input;
   return trackCollectionAttempt({ section: "notices", number, revision, methodCode }, async (recordFailure, recordSave) => {
-    const { notice, openingReport } = await collectNotice({ number, revision }, methodCode, recordFailure, input.lookup);
+    // 첨부 등록을 수집 과정에 연결하고 원본 병합은 전체 조회가 끝난 뒤 수행한다.
+    const { notice, openingReport } = await collectNotice({ number, revision }, methodCode, recordFailure, input.lookup, publishAttachments);
     const repository = getG2bRepository();
     const documents = notice.documents;
     const isEtc = Boolean(etcNoticeDetail(notice.payload));
@@ -128,14 +140,33 @@ async function relatedInputs(notice: Notice): Promise<NoticeQueueInput[]> {
 /**
  * 선점된 공고 하나를 처리한다. 일반 탐색의 첫 시도는 저장된 정상 상세를 재사용한다.
  * 부분 실패에도 저장된 자료와 개찰차수 보고서를 보존하여 같은 작업에서 다시 시도할 수 있게 한다.
+ * @param job 선점된 공고 큐 작업.
+ * @param attachmentToken 조기 등록 시 검증할 공고 워커 실행권 토큰.
+ * @returns 수집 성공, 부분 실패 또는 점검에 따른 큐 결과.
  */
-export async function executeNoticeJob({ id, input, force, executions }: NoticeJob): Promise<NoticeJobOutcome> {
+export async function executeNoticeJob({ id, input, force, executions }: NoticeJob, attachmentToken?: string): Promise<NoticeJobOutcome> {
   const repository = getG2bRepository();
   let partial: unknown;
   try {
     const target = { section: "notices" as const, number: input.number, revision: input.revision, methodCode: input.methodCode };
     const saved = !force && executions === 1 ? await trackCollectionLookup(target, "관련공고", () => repository.findUsableNotice(input), id) : null;
-    const collected = saved ? undefined : await saveCollectedNotice(input, id, (error) => { partial = error; });
+    // PostgreSQL에서 공고 실행권을 넘긴 경우에만 조기 등록하며 기존 저장본 재사용은 최종 등록을 사용한다.
+    const db = attachmentToken && !saved ? getG2bDatabase() : undefined;
+    // 이번 수집 시도에서 DB가 실제 삽입하거나 보완한 파일만 기억한다.
+    const confirmedAttachmentIds = new Set<string>();
+    /**
+     * 조기 등록을 마친 파일을 최종 등록 대상에서 제외할 수 있도록 기록한다.
+     * @param files 수집 도중 다운로드 조건을 확정한 파일 후보.
+     * @throws 등록에 실패하면 조기 수집 오류 처리로 전달한다.
+     */
+    const publish = db?.dialect === "postgres" && attachmentToken
+      ? async (files: readonly AttachmentRegistrationCandidate[]) => {
+        // 응답 오류나 미확정 후보는 완료 등록에서 다시 평가된다.
+        const ids = await registerEarlyNoticeAttachments(db, attachmentToken, files);
+        for (const id of ids) confirmedAttachmentIds.add(id);
+      }
+      : undefined;
+    const collected = saved ? undefined : await saveCollectedNotice(input, id, (error) => { partial = error; }, publish);
     const notice = saved ?? collected.notice;
     const report = collected?.openingReport;
     const result = {
@@ -153,9 +184,10 @@ export async function executeNoticeJob({ id, input, force, executions }: NoticeJ
     }
     // 이미 확보한 저장본을 사용하고 최신 저장 경합으로 갱신을 건너뛴 경우에만 다시 읽는다.
     const attachmentSource = saved || collected?.written ? notice : await repository.find(input);
-    // 성공할 공고의 저장된 원본으로 후보를 구성한다.
+    // 최종 원본 기준으로 아직 이번 수집에서 조기 등록을 확정하지 않은 파일만 다시 평가한다.
     const attachmentCandidates = attachmentSource
-      ? buildAttachmentRegistrationCandidates({ section: "notices", record: attachmentSource }) : [];
+      ? buildAttachmentRegistrationCandidates({ section: "notices", record: attachmentSource })
+        .filter(({ file }) => !confirmedAttachmentIds.has(file.id)) : [];
     // 후보는 결과 JSON과 별도로 완료 트랜잭션에 전달한다.
     return { kind: "success", result, related, attachmentCandidates };
   } catch (error) {

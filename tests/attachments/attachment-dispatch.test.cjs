@@ -32,6 +32,15 @@ test('복구 호출은 실행 가능 이벤트만 예약하고 중복 호출과 
   try {
     await migrateG2bDatabase(db.client);
     assert.equal((await POST(request('wrong'))).status, 401);
+    // 인증된 요청은 설정이 빠지면 예약 조회를 하기 전에 실패해야 한다.
+    for (const name of ['NOTICE_GITHUB_REPOSITORY', 'NOTICE_GITHUB_REF', 'NOTICE_GITHUB_TOKEN']) {
+      const previous = process.env[name];
+      delete process.env[name];
+      const before = queries.length;
+      assert.equal((await POST(request())).status, 503);
+      assert.equal(queries.length, before);
+      process.env[name] = previous;
+    }
     assert.equal((await POST(request())).status, 204);
     await db.client.execute(`INSERT INTO g2b_attachment_events(section,number,revision,completion_id,available_at)
       VALUES ('notices','A','000',1,unixepoch() + 60)`);

@@ -91,10 +91,12 @@ PostgreSQL에서는 수집 완료 시 저장된 첨부 목록에서 추출 대�
 
 #### GitHub Actions로 원격 실행
 
-1. 위 첨부 추출 배포 순서에 따라 운영 PostgreSQL 스키마 적용과 웹·워크플로 전환을 진행합니다. GitHub Environment `attachment-processing`의 `DATABASE_URL` 시크릿이 웹·공고 수집과 같은 DB를 가리키고, 기본 브랜치의 실행을 승인 대기 없이 허용하는지 확인합니다.
-2. 기본 브랜치의 공고 수집 Actions는 공고 한 건의 성공을 기록하면 내장 GitHub 토큰으로 첨부 처리 Actions를 호출합니다. Vercel의 관리자 수동 요청과 복구 호출은 `ATTACHMENT_WORKER_MODE=github-actions` 및 기존 `NOTICE_GITHUB_REPOSITORY`, `NOTICE_GITHUB_REF`, `NOTICE_GITHUB_TOKEN`을 사용합니다.
-3. cron-job.org에 기존 공고 수집 작업과 별도로 **매분** 실행하는 HTTPS `POST /api/g2b/attachment-queue/tick`을 등록합니다. 요청 헤더는 기존 공고 수집 작업과 같은 `Authorization: Bearer <NOTICE_CRON_TOKEN>`입니다. 응답은 실행 접수 202, 빈 큐 또는 예약 중 204, 인증 실패 401, 설정이나 호출 오류 503입니다. GitHub 자체 예약 실행은 사용하지 않습니다.
-4. 여러 공고를 수집하면서 첫 성공 뒤 별도 첨부 Actions가 시작되는지 확인합니다. 관리자 수동 요청과 외부 복구도 각각 확인합니다. 초기 운영에서 시작 지연, 실패율, Actions 사용량과 PostgreSQL 쿼리 실행 횟수 및 블록 접근량를 비교합니다.
+공고 수집을 다시 해야 하면 GitHub Actions에서 **Re-run all jobs**를 선택합니다. 실패한 Job만 재실행하면 현재 시도의 초기화가 없어 수집·추출·정리 Job의 첫 단계에서 실패합니다. 공고 수집은 이미 끝났고 첨부만 남았다면 다음 복구 tick을 기다리거나 독립 워크플로 **첨부 처리**를 직접 실행합니다.
+
+1. 웹과 워크플로를 전환하기 전에 승인된 운영 PostgreSQL에 마이그레이션 015를 적용합니다. GitHub Environment `notice-collection`과 `attachment-processing`의 `DATABASE_URL` 시크릿이 웹과 같은 DB를 가리키는지 확인합니다.
+2. 공고 수집 Actions는 등록 대기 상태를 기록한 뒤 공고 수집과 추출 이미지 준비를 병렬로 실행합니다. PDF는 해당 첨부 목록을 확보하면 등록하고, 비PDF는 PDF 우선 판단에 필요한 목록을 모두 확인한 뒤 등록합니다. 목록이 누락됐거나 조기 등록에 실패하면 기존 수집 완료 경로를 사용합니다. 전환 시 조기 작업의 다운로드 정보를 읽는 수동·복구 워커를 먼저 배포합니다. 추출 Job은 공고 등록이 끝나고 지연 재시도까지 처리하면 종료합니다. Vercel의 관리자 수동 요청과 복구 호출은 `ATTACHMENT_WORKER_MODE=github-actions`와 기존 `NOTICE_GITHUB_REPOSITORY`, `NOTICE_GITHUB_REF`, `NOTICE_GITHUB_TOKEN`을 사용합니다. 이 토큰에는 해당 저장소의 Actions 조회와 호출 권한이 필요합니다.
+3. cron-job.org에 기존 공고 수집 작업과 별도로 **매분** 실행하는 HTTPS `POST /api/g2b/attachment-queue/tick`을 등록합니다. 요청 헤더는 기존 공고 수집 작업과 같은 `Authorization: Bearer <NOTICE_CRON_TOKEN>`입니다. 응답은 실행 접수 202, 빈 큐 또는 다른 Job 처리 중 204, 인증 실패 401, 필수 설정 누락이나 호출 오류 503입니다. GitHub 자체 예약 실행은 사용하지 않습니다.
+4. 격리 환경에서 하나의 공고 워크플로에 수집 Job과 추출 Job이 함께 생기는지 확인합니다. 추출 Job 로그에서 초기화 완료부터 첫 단계까지, 이미지 준비까지, 첫 파일 선점까지의 시간을 확인합니다. 관리자 수동 요청과 외부 복구도 각각 검증합니다. 운영 전환 후 실패율, Actions 사용량, PostgreSQL 쿼리 실행 횟수와 블록 접근량을 비교합니다.
 
 로컬에서 같은 일회 모드를 실행하려면 `npm run worker:attachments -- --once`를 사용합니다. 큐가 비면 즉시 종료하고, 파일 큐 처리 시작 5분 뒤에는 신규 작업을 가져오지 않습니다. 이미 선점한 다운로드와 추출은 각 작업 제한 내에서 완료합니다.
 
