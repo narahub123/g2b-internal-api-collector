@@ -23,28 +23,14 @@ jobs:
     timeout-minutes: 5
     outputs:
       base_digest: ${{ steps.config.outputs.base_digest }}
-      cache_allowed: ${{ steps.config.outputs.cache_allowed }}
-      scenarios: ${{ steps.config.outputs.scenarios }}
     steps:
       - name: 비교 입력 확정
         id: config
-        env:
-          CACHE_ALLOWED: ${{ vars.ATTACHMENT_BENCHMARK_CACHE_BUDGET_CHECKED }}
         run: |
           # 하나의 베이스 다이제스트를 구한 뒤 모든 비교 잡에 동일하게 전달한다.
           digest="$(docker buildx imagetools inspect node:24-bookworm-slim --format '{{.Manifest.Digest}}')"
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           echo "base_digest=$digest" >> "$GITHUB_OUTPUT"
-          # 저장소 캐시 여유가 확인되면 계획의 다섯 조건을 실행한다.
-          if [[ "$CACHE_ALLOWED" = true ]]; then
-            echo 'cache_allowed=true' >> "$GITHUB_OUTPUT"
-            echo 'scenarios=["max-cold","max-warm","min-cold","min-warm","pull"]' >> "$GITHUB_OUTPUT"
-          else
-            # 운영 캐시 보호를 위해 GHA 캐시를 쓰지 않는 조건부터 자동으로 비교한다.
-            echo 'cache_allowed=false' >> "$GITHUB_OUTPUT"
-            echo 'scenarios=["build-no-cache-export","pull"]' >> "$GITHUB_OUTPUT"
-            echo 'GHA 캐시 여유 확인 전에는 캐시 내보내기 없는 build/load와 pull만 비교합니다.' >> "$GITHUB_STEP_SUMMARY"
-          fi
 
   publish:
     needs: prepare
@@ -56,9 +42,61 @@ jobs:
       scenario: publish
       base_digest: ${{ needs.prepare.outputs.base_digest }}
 
+  cache_budget:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      packages: read
+    outputs:
+      allowed: ${{ steps.check.outputs.allowed }}
+      scenarios: ${{ steps.check.outputs.scenarios }}
+    steps:
+      - name: 캐시 저장 여유 확인
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_DIGEST: ${{ needs.publish.outputs.image_digest }}
+        run: |
+          # 원격 정보가 부족하거나 여유가 부족하면 캐시 쓰기 없이 비교한다.
+          allowed=false
+          scenarios='["build-no-cache-export","pull"]'
+          # 이미지 압축 크기를 구해 시드 두 개와 콜드 캐시 두 개의 저장량을 추정한다.
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-attachment-benchmark"
+          if printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin &&
+             manifest="$(docker buildx imagetools inspect --raw "$image@$IMAGE_DIGEST")" &&
+             platform="$(jq -r 'if .manifests then first(.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64")).digest else empty end' <<< "$manifest")"; then
+            # 인덱스가 반환되면 실제 amd64 이미지의 레이어만 집계한다.
+            if [[ -n "$platform" ]]; then
+              manifest="$(docker buildx imagetools inspect --raw "$image@$platform")"
+            fi
+            layer_bytes="$(jq -r '[.layers[]?.size] | add // 0' <<< "$manifest")"
+            # 한도 API가 결제수단 미등록을 반환하면 GitHub 기본 10 GB를 적용한다.
+            limit_response="$(gh api --include "repos/$GITHUB_REPOSITORY/actions/cache/storage-limit" 2>/dev/null || true)"
+            limit_gb="$(sed -n '/^{/,$p' <<< "$limit_response" | jq -r '.max_cache_size_gb // empty' || true)"
+            if grep -q '402' <<< "${limit_response%%$'\n'*}"; then
+              limit_gb=10
+            fi
+            usage_bytes="$(gh api "repos/$GITHUB_REPOSITORY/actions/cache/usage" --jq .active_caches_size_in_bytes || true)"
+            # 압축 크기의 다섯 배와 여유 1 GB를 잡아 공유 캐시의 퇴거 가능성을 낮춘다.
+            if [[ "$usage_bytes" =~ ^[0-9]+$ && "$limit_gb" =~ ^[0-9]+$ && "$layer_bytes" =~ ^[1-9][0-9]*$ ]]; then
+              projected="$(( usage_bytes + layer_bytes * 5 + 1000000000 ))"
+              printf 'cache usage_bytes=%s image_layer_bytes=%s reserved_total_bytes=%s limit_gb=%s\n' \
+                "$usage_bytes" "$layer_bytes" "$projected" "$limit_gb"
+              if (( projected < limit_gb * 1000000000 )); then
+                allowed=true
+                scenarios='["max-cold","max-warm","min-cold","min-warm","pull"]'
+              fi
+            fi
+          fi
+          # 캐시 여유 확인 결과와 실행할 조건을 후속 잡으로 전달한다.
+          printf 'allowed=%s\nscenarios=%s\n' "$allowed" "$scenarios" >> "$GITHUB_OUTPUT"
+          printf 'GHA cache writes allowed: %s\n' "$allowed"
+
   seed_max:
-    needs: [prepare, publish]
-    if: needs.prepare.outputs.cache_allowed == 'true'
+    needs: [prepare, cache_budget]
+    if: needs.cache_budget.outputs.allowed == 'true'
     permissions:
       contents: read
       packages: write
@@ -82,14 +120,14 @@ jobs:
       cache_budget_checked: true
 
   measure:
-    needs: [prepare, publish, seed_min]
+    needs: [prepare, publish, cache_budget, seed_min]
     # 캐시 실험을 신청하지 않았으면 준비 잡을 건너뛰고 캐시 쓰기 없는 비교를 실행한다.
-    if: ${{ !cancelled() && needs.publish.result == 'success' && (needs.prepare.outputs.cache_allowed == 'false' || needs.seed_min.result == 'success') }}
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.cache_budget.result == 'success' && (needs.cache_budget.outputs.allowed == 'false' || needs.seed_min.result == 'success') }}
     strategy:
       fail-fast: false
       max-parallel: 1
       matrix:
-        scenario: ${{ fromJSON(needs.prepare.outputs.scenarios) }}
+        scenario: ${{ fromJSON(needs.cache_budget.outputs.scenarios) }}
     permissions:
       contents: read
       packages: write
@@ -98,5 +136,5 @@ jobs:
       scenario: ${{ matrix.scenario }}
       base_digest: ${{ needs.prepare.outputs.base_digest }}
       cache_series: branch-${{ github.run_id }}-${{ github.run_attempt }}
-      cache_budget_checked: ${{ needs.prepare.outputs.cache_allowed == 'true' }}
+      cache_budget_checked: ${{ needs.cache_budget.outputs.allowed == 'true' }}
       image_digest: ${{ needs.publish.outputs.image_digest }}

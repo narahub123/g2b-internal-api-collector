@@ -179,6 +179,7 @@ jobs:
           # 게시 비용을 실행 준비 시간과 별도로 계산하고 pull에 필요한 다이제스트를 남긴다.
           elapsed="$(( $(date +%s%3N) - BENCHMARK_STARTED_MS ))"
           echo "elapsed_ms=$elapsed" >> "$GITHUB_OUTPUT"
+          printf 'benchmark scenario=publish elapsed_ms=%s digest=%s\n' "$elapsed" "$PUBLISHED_DIGEST"
           printf -- '- 게시 준비 및 완료 %s ms\n- 게시 이미지 `%s@%s`\n' \
             "$elapsed" "$BENCHMARK_IMAGE" "$PUBLISHED_DIGEST" >> "$GITHUB_STEP_SUMMARY"
       - name: 준비 시간 및 격리 검증
@@ -210,7 +211,8 @@ jobs:
           # 검증 시간은 준비 시간에 포함하지 않고 이미지 크기는 로컬 기준으로 따로 남긴다.
           elapsed="$(( prepared - BENCHMARK_STARTED_MS ))"
           printf -- '- 준비 경과 %s ms\n' "$elapsed" >> "$GITHUB_STEP_SUMMARY"
-          docker image inspect --format '로컬 이미지 {{.Size}} bytes' "$image" >> "$GITHUB_STEP_SUMMARY"
+          image_bytes="$(docker image inspect --format '{{.Size}}' "$image")"
+          printf -- '- 로컬 이미지 %s bytes\n' "$image_bytes" >> "$GITHUB_STEP_SUMMARY"
           # 사전 게시 이미지와 현재 실행의 커밋 및 베이스 입력이 같아야 결과를 비교한다.
           [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$GITHUB_SHA" ]]
           [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.base.digest"}}' "$image")" = "$BASE_DIGEST" ]]
@@ -236,6 +238,7 @@ jobs:
           '
           # 준비와 오프라인 검증을 완료한 실행만 성공으로 표시한다.
           echo "elapsed_ms=$elapsed" >> "$GITHUB_OUTPUT"
+          printf 'benchmark scenario=%s elapsed_ms=%s image_bytes=%s validation=passed\n' "$SCENARIO" "$elapsed" "$image_bytes"
           printf '\n- 오프라인 검증 통과\n' >> "$GITHUB_STEP_SUMMARY"
       - name: 실패 기록
         if: failure()
