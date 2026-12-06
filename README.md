@@ -135,6 +135,26 @@ npm exec -- postman --version
 
 ### GitHub Actions 연동 검증
 
+#### 첨부 이미지 pull 전환
+
+- GitHub 저장소 변수 `ATTACHMENT_IMAGE_PULL_ENABLED`는 게시 이미지 사용을 제어합니다. 미설정 또는 `false`이면 두 첨부 Job이 기존 방식으로 빌드합니다. `true`일 때 현재 커밋의 이미지를 다이제스트로 가져오고, 준비에 실패하면 기존 빌드로 진행합니다. Job Summary의 **첨부 이미지 준비 방식**에서 동작과 대체 사유를 확인합니다.
+- **첨부 워커 이미지 게시**는 `main`의 커밋을 비공개 GHCR 패키지 `<저장소>-attachment-worker`에 게시합니다. 패키지에서 해당 저장소의 Actions 접근을 허용합니다. 첫 게시에서 레지스트리가 아직 없는 패키지의 조회를 거부하거나 현재 커밋의 이미지를 다시 만들어야 하면 **Run workflow → main → force_rebuild**로 게시합니다.
+
+운영 반영 전 검증은 운영 시크릿이 없는 별도 테스트 저장소에서 직접 실행합니다. 두 운영 워크플로의 환경 이름이 고정되어 있으므로 테스트 저장소의 `notice-collection`, `attachment-processing`에만 격리 PostgreSQL의 `DATABASE_URL`을 등록합니다.
+
+1. 검증할 변경을 `perf/attachment-image-pull`에 먼저 커밋한 뒤 테스트 저장소의 `main`으로 올립니다. 운영 저장소의 `main`은 이 단계에서 변경하지 않습니다. 아래 Git 명령의 `<검증용 Git URL>`은 테스트 저장소 주소로 바꿉니다.
+
+   ```powershell
+   git push <검증용 Git URL> perf/attachment-image-pull:main
+   ```
+
+2. 프로젝트 마이그레이션을 적용한 테스트 DB에 고정 공고와 첨부 입력을 준비하고 초기 상태를 복원할 수 있게 보관합니다. **Actions → 첨부 워커 이미지 게시**에서 현재 커밋의 게시 성공과 다이제스트를 확인합니다. 패키지는 테스트 저장소에 연결하고 비공개로 유지합니다.
+3. 변수 값을 `false`로 두고 **Actions → 공고 수집 → Run workflow → main**을 한 번 실행합니다. 초기 DB 상태와 입력을 복원하고 변수를 `true`로 바꾼 뒤 같은 커밋에서 한 번 더 실행합니다. 각각 Job Summary에 `build`와 `pull`이 표시되어야 합니다. `pull` 실행에서 `build`가 표시되면 대체 사유를 해결한 뒤 해당 실행만 다시 확인합니다.
+4. Actions에서 `collect`와 `extract`가 동시에 진행되고 `close`가 기존 의존성을 따르는지 확인합니다. DB에서 공고 저장 전 첨부 등록 시점과 최종 큐 상태·추출 결과를 두 실행 간 비교합니다. 독립 **첨부 처리**도 고정 입력을 격리 큐에 남긴 상태에서 **Run workflow**로 한 번 실행해 `pull`과 처리 완료를 확인합니다.
+5. 합격 후 운영 PR을 병합합니다. 운영 저장소에서 같은 커밋의 이미지 게시와 패키지 접근을 확인한 뒤에만 변수를 `true`로 설정합니다. 문제가 발생하면 `false`로 바꿔 다음 실행부터 기존 방식으로 복구합니다.
+
+#### 공고 수집과 첨부 처리 연결 확인
+
 1. 테스트 DB에 PostgreSQL 스키마를 적용합니다. 웹과 GitHub 환경 `notice-collection`에 같은 테스트 DB의 `DATABASE_URL`을 설정합니다. 수집 워크플로가 GitHub 기본 브랜치에 있어야 호출할 수 있습니다.
 2. 테스트 웹 서버에 `NOTICE_WORKER_MODE=github-actions`, `NOTICE_GITHUB_REPOSITORY`(소유자/저장소), `NOTICE_GITHUB_REF`(실행할 브랜치 또는 태그), `NOTICE_GITHUB_TOKEN`(대상 저장소 Actions 쓰기 권한), `NOTICE_CRON_TOKEN`(정기 호출 전용 비밀값)을 설정합니다. 로컬 상시 워커를 함께 실행할 경우 기존 워커가 실행권을 계속 사용하므로 Actions 경로를 검증할 때에는 테스트용 상시 워커를 종료합니다.
 3. 배포 환경에서 관리자 화면과 쓰기 API, PDF 페이지 조회 경로(`/api/g2b/attachment-results/*`)를 같은 인증 정책으로 보호합니다. HTTPS의 `POST /api/g2b/notice-queue/tick` 경로만 정기 호출에 허용하고 애플리케이션의 전용 토큰 검증을 사용합니다. cron-job.org에서 매분 POST와 `Authorization: Bearer <NOTICE_CRON_TOKEN>` 헤더를 설정합니다. 응답은 호출을 요청했으면 202, 실행할 작업이 없거나 이미 예약됐으면 204, 인증 실패 시 401, 호출 오류 시 503입니다.
