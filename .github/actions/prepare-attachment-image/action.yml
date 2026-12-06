@@ -1,0 +1,46 @@
+name: 첨부 워커 이미지 준비
+description: 현재 커밋의 게시 이미지를 확인하거나 같은 소스로 로컬 이미지를 빌드합니다.
+
+inputs:
+  pull-enabled:
+    description: 사전 게시 이미지 사용 여부
+    default: 'false'
+  registry-token:
+    description: 현재 저장소의 GHCR 패키지 읽기 토큰
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # 게시 이미지가 준비되지 않았으면 기존 build/load 경로로 넘어간다.
+    - name: 게시 이미지 확인
+      id: pull
+      shell: bash
+      env:
+        ATTACHMENT_IMAGE_PULL_ENABLED: ${{ inputs.pull-enabled }}
+        ATTACHMENT_REGISTRY_TOKEN: ${{ inputs.registry-token }}
+      run: bash "$GITHUB_ACTION_PATH/prepare.sh"
+    - uses: docker/setup-buildx-action@v3
+      if: steps.pull.outputs.mode == 'build'
+    - uses: docker/build-push-action@v6
+      id: build
+      if: steps.pull.outputs.mode == 'build'
+      with:
+        context: .
+        file: Dockerfile.attachments
+        tags: g2b-attachment-worker:run
+        load: true
+        cache-from: type=gha,scope=attachment-worker
+        cache-to: type=gha,mode=max,scope=attachment-worker
+    - name: 이미지 준비 결과 기록
+      if: always()
+      shell: bash
+      env:
+        MODE: ${{ steps.pull.outputs.mode }}
+        REASON: ${{ steps.pull.outputs.reason }}
+        DIGEST: ${{ steps.pull.outputs.digest }}
+        BUILD_OUTCOME: ${{ steps.build.outcome }}
+      run: |
+        # 실행 경로와 대체 사유를 잡 요약 및 텍스트 로그에서 확인할 수 있게 남긴다.
+        printf '첨부 이미지 준비 방식=%s, 사유=%s, 다이제스트=%s, 빌드 결과=%s\n' \
+          "$MODE" "$REASON" "$DIGEST" "$BUILD_OUTCOME" | tee -a "$GITHUB_STEP_SUMMARY"
