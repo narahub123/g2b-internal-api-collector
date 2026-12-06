@@ -1,0 +1,242 @@
+name: 첨부 이미지 준비 벤치마크
+
+# 운영 수집 및 배포 이벤트와 분리하고 측정 조건마다 새 러너를 사용한다.
+on:
+  # 브랜치 전용 워크플로가 같은 커밋에서 측정 잡을 호출할 수 있게 한다.
+  workflow_call:
+    inputs:
+      scenario:
+        type: string
+        required: true
+      base_digest:
+        type: string
+        required: true
+      cache_series:
+        type: string
+        default: comparison
+      cache_budget_checked:
+        type: boolean
+        default: false
+      image_digest:
+        type: string
+    outputs:
+      image_digest:
+        description: 사전 게시한 이미지의 다이제스트
+        value: ${{ jobs.benchmark.outputs.image_digest }}
+      elapsed_ms:
+        description: 이미지 준비 또는 게시에 걸린 시간
+        value: ${{ jobs.benchmark.outputs.elapsed_ms }}
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: 측정 조건 또는 사전 준비 작업
+        type: choice
+        required: true
+        options:
+          - max-cold
+          - max-warm
+          - min-cold
+          - min-warm
+          - build-no-cache-export
+          - pull
+          - seed-max
+          - seed-min
+          - publish
+      base_digest:
+        description: 비교 조건에 공통으로 사용할 Node 베이스의 sha256 다이제스트
+        type: string
+        required: true
+      cache_series:
+        description: 캐시 준비 및 적중 비교에서 공유할 벤치마크 식별자
+        type: string
+        default: comparison
+      cache_budget_checked:
+        description: 저장소 캐시 여유와 운영 캐시 퇴거 가능성을 확인했을 때만 선택
+        type: boolean
+        default: false
+      image_digest:
+        description: pull 시 사용할 publish 결과의 sha256 다이제스트
+        type: string
+
+# 측정 잡끼리 동시에 캐시를 내보내거나 전송 대역폭을 경쟁하지 않게 한다.
+concurrency:
+  group: attachment-image-benchmark
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      image_digest: ${{ steps.build.outputs.digest }}
+      elapsed_ms: ${{ steps.measure.outputs.elapsed_ms || steps.publish_result.outputs.elapsed_ms }}
+    # 운영 환경을 참조하지 않고 벤치마크 전용 패키지 게시에만 토큰을 사용한다.
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      # 준비 단계의 공통 시작점을 기록하고 캐시 및 이미지 참조를 검증한다.
+      - name: 측정 시작 및 입력 확인
+        id: config
+        shell: bash
+        env:
+          SCENARIO: ${{ inputs.scenario }}
+          BASE_DIGEST: ${{ inputs.base_digest }}
+          IMAGE_DIGEST: ${{ inputs.image_digest }}
+          CACHE_SERIES: ${{ inputs.cache_series }}
+          CACHE_BUDGET_CHECKED: ${{ inputs.cache_budget_checked }}
+        run: |
+          # 첫 단계부터 이미지 적재까지 같은 러너의 시계로 측정한다.
+          echo "BENCHMARK_STARTED_MS=$(date +%s%3N)" >> "$GITHUB_ENV"
+          # 베이스 다이제스트와 캐시 식별자를 검사해 설정값을 안전하게 기록한다.
+          digest_pattern='^sha256:[0-9a-f]{64}$'
+          [[ "$BASE_DIGEST" =~ $digest_pattern && "$CACHE_SERIES" =~ ^[a-z0-9-]{1,32}$ ]]
+          # 저장소마다 별도 GHCR 패키지를 만들어 운영 이미지와 구분한다.
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-attachment-benchmark"
+          echo "BENCHMARK_IMAGE=$image" >> "$GITHUB_ENV"
+          # 게시 이미지에는 빌드 입력을 확인할 수 있는 실행 단위 태그를 부여한다.
+          echo "tag=$image:bench-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          # 캐시 사용량을 확인하지 못한 경우 빌드와 캐시 쓰기를 시작하기 전에 중단한다.
+          case "$SCENARIO" in
+            pull)
+              [[ "$IMAGE_DIGEST" =~ $digest_pattern ]]
+              ;;
+            publish|build-no-cache-export)
+              ;;
+            *)
+              if [[ "$CACHE_BUDGET_CHECKED" != true ]]; then
+                echo "::error::저장소 캐시 여유를 확인한 뒤 cache_budget_checked를 선택하세요."
+                exit 1
+              fi
+              # 적중 측정과 준비 작업은 동일한 범위를 사용하고 미적중 측정은 새 범위를 사용한다.
+              mode=max
+              [[ "$SCENARIO" = min-* || "$SCENARIO" = seed-min ]] && mode=min
+              scope="attachment-benchmark-$CACHE_SERIES-$mode"
+              if [[ "$SCENARIO" = *-cold ]]; then
+                scope="$scope-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+              fi
+              # 콜드 빌드도 현행과 동일하게 캐시 내보내기를 수행한다.
+              echo "cache_to=type=gha,scope=$scope,mode=$mode" >> "$GITHUB_OUTPUT"
+              if [[ "$SCENARIO" = *-warm ]]; then
+                echo "cache_from=type=gha,scope=$scope" >> "$GITHUB_OUTPUT"
+              fi
+              ;;
+          esac
+          # 준비 단계 실패도 Actions 요약에서 확인할 수 있게 조건을 남긴다.
+          printf '### 첨부 이미지 준비 벤치마크\n\n- 조건 `%s`\n- 커밋 `%s`\n- 베이스 `%s`\n' \
+            "$SCENARIO" "$GITHUB_SHA" "$BASE_DIGEST" >> "$GITHUB_STEP_SUMMARY"
+      # pull 조건은 이미지 안에 있는 기준 커밋을 검사하므로 체크아웃이 필요 없다.
+      - uses: actions/checkout@v5
+        if: inputs.scenario != 'pull'
+        with:
+          persist-credentials: false
+      - name: 베이스 이미지 고정
+        if: inputs.scenario != 'pull'
+        shell: bash
+        env:
+          BASE_DIGEST: ${{ inputs.base_digest }}
+        run: |
+          # 러너의 작업 복사본에서만 베이스를 고정하고 기존 Dockerignore를 사용한다.
+          grep -Fxq 'FROM node:24-bookworm-slim' Dockerfile.attachments
+          sed -i "s/^FROM node:24-bookworm-slim$/FROM node:24-bookworm-slim@$BASE_DIGEST/" Dockerfile.attachments
+      - uses: docker/setup-buildx-action@v3
+        if: inputs.scenario != 'pull'
+      - name: 벤치마크 패키지 인증
+        if: inputs.scenario == 'publish' || inputs.scenario == 'pull'
+        shell: bash
+        env:
+          PACKAGE_TOKEN: ${{ github.token }}
+        run: |
+          # 게시와 pull 조건에만 Actions 토큰을 Docker 인증에 전달한다.
+          printf '%s' "$PACKAGE_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: 빌드 또는 게시
+        id: build
+        if: inputs.scenario != 'pull'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.attachments
+          platforms: linux/amd64
+          tags: ${{ inputs.scenario == 'publish' && steps.config.outputs.tag || 'g2b-attachment-benchmark:run' }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.base.digest=${{ inputs.base_digest }}
+          push: ${{ inputs.scenario == 'publish' }}
+          load: ${{ inputs.scenario != 'publish' }}
+          cache-from: ${{ steps.config.outputs.cache_from }}
+          cache-to: ${{ steps.config.outputs.cache_to }}
+      - name: 게시 결과 기록
+        id: publish_result
+        if: inputs.scenario == 'publish'
+        shell: bash
+        env:
+          PUBLISHED_DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          # 게시 비용을 실행 준비 시간과 별도로 계산하고 pull에 필요한 다이제스트를 남긴다.
+          elapsed="$(( $(date +%s%3N) - BENCHMARK_STARTED_MS ))"
+          echo "elapsed_ms=$elapsed" >> "$GITHUB_OUTPUT"
+          printf -- '- 게시 준비 및 완료 %s ms\n- 게시 이미지 `%s@%s`\n' \
+            "$elapsed" "$BENCHMARK_IMAGE" "$PUBLISHED_DIGEST" >> "$GITHUB_STEP_SUMMARY"
+      - name: 준비 시간 및 격리 검증
+        id: measure
+        if: inputs.scenario != 'publish'
+        shell: bash
+        env:
+          SCENARIO: ${{ inputs.scenario }}
+          IMAGE_DIGEST: ${{ inputs.image_digest }}
+          BASE_DIGEST: ${{ inputs.base_digest }}
+        run: |
+          # 빌드 조건은 로컬 태그를 사용하고 pull 조건은 정확한 게시 이미지를 받는다.
+          image=g2b-attachment-benchmark:run
+          if [[ "$SCENARIO" = pull ]]; then
+            image="$BENCHMARK_IMAGE@$IMAGE_DIGEST"
+            # 다운로드 전에 로컬 이미지가 없어야 새 러너의 pull 비용을 비교할 수 있다.
+            if docker image inspect "$image" >/dev/null 2>&1; then
+              echo "::error::측정 대상 이미지가 이미 로컬에 있습니다."
+              exit 1
+            fi
+            pull_started=$(date +%s%3N)
+            docker pull --platform linux/amd64 "$image"
+            prepared=$(date +%s%3N)
+            printf -- '- pull 및 로컬 적재 %s ms\n' "$(( prepared - pull_started ))" >> "$GITHUB_STEP_SUMMARY"
+          else
+            # 빌드 Action이 로컬 Docker에 적재한 뒤 준비 시간을 기록한다.
+            prepared=$(date +%s%3N)
+          fi
+          # 검증 시간은 준비 시간에 포함하지 않고 이미지 크기는 로컬 기준으로 따로 남긴다.
+          elapsed="$(( prepared - BENCHMARK_STARTED_MS ))"
+          printf -- '- 준비 경과 %s ms\n' "$elapsed" >> "$GITHUB_STEP_SUMMARY"
+          docker image inspect --format '로컬 이미지 {{.Size}} bytes' "$image" >> "$GITHUB_STEP_SUMMARY"
+          # 사전 게시 이미지와 현재 실행의 커밋 및 베이스 입력이 같아야 결과를 비교한다.
+          [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$GITHUB_SHA" ]]
+          [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.base.digest"}}' "$image")" = "$BASE_DIGEST" ]]
+          # 네트워크 없이 워커 모듈과 모델을 확인하며 큐 처리 진입점은 호출하지 않는다.
+          docker run --rm --pull never --network none --init --memory 1g --cpus 0.5 "$image" node -e '
+            // 실행 스크립트와 TypeScript 로더 및 워커 모듈이 이미지에 포함됐는지 검사한다.
+            require.resolve("./scripts/attachment-worker.cjs");
+            require("./scripts/register-project-typescript.cjs");
+            require("./src/features/download-g2b-attachment/server/attachment-worker.ts");
+            // 실제 워커와 같은 오프라인 검사로 모델 존재 여부와 체크섬을 검증한다.
+            const { assertAttachmentOcrReady } = require("./scripts/attachment-ocr-models.cjs");
+            /**
+             * 준비된 모델을 오프라인으로 검사하고 실패를 실행 결과에 반영한다.
+             * @param error 모델 누락, 체크섬 불일치 또는 검사 시간 초과 오류.
+             */
+            function reportModelFailure(error) {
+              // 모델 검사 실패가 Actions 실행 실패로 반영되도록 종료 코드를 설정한다.
+              console.error(error);
+              process.exitCode = 1;
+            }
+            // 제한 시간 안에 검사하고 실패하면 요약의 성공 표시를 남기지 않는다.
+            assertAttachmentOcrReady(AbortSignal.timeout(60000)).catch(reportModelFailure);
+          '
+          # 준비와 오프라인 검증을 완료한 실행만 성공으로 표시한다.
+          echo "elapsed_ms=$elapsed" >> "$GITHUB_OUTPUT"
+          printf '\n- 오프라인 검증 통과\n' >> "$GITHUB_STEP_SUMMARY"
+      - name: 실패 기록
+        if: failure()
+        run: echo '측정 또는 검증 실패. 해당 시도는 실패 및 비용 집계에 포함합니다.' >> "$GITHUB_STEP_SUMMARY"

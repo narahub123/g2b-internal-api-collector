@@ -1,0 +1,102 @@
+name: 작업 브랜치 첨부 이미지 비교
+
+# 기본 브랜치에 등록되지 않은 상태에서도 벤치마크 파일을 올리면 실행한다.
+on:
+  push:
+    branches: [perf/docker-image-preparation]
+    paths:
+      - '.github/workflows/attachment-image-benchmark*.yml'
+      - 'Dockerfile.attachments'
+      - 'Dockerfile.attachments.dockerignore'
+      - 'package-lock.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: attachment-image-benchmark-branch
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      base_digest: ${{ steps.config.outputs.base_digest }}
+      cache_allowed: ${{ steps.config.outputs.cache_allowed }}
+      scenarios: ${{ steps.config.outputs.scenarios }}
+    steps:
+      - name: 비교 입력 확정
+        id: config
+        env:
+          CACHE_ALLOWED: ${{ vars.ATTACHMENT_BENCHMARK_CACHE_BUDGET_CHECKED }}
+        run: |
+          # 하나의 베이스 다이제스트를 구한 뒤 모든 비교 잡에 동일하게 전달한다.
+          digest="$(docker buildx imagetools inspect node:24-bookworm-slim --format '{{.Manifest.Digest}}')"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "base_digest=$digest" >> "$GITHUB_OUTPUT"
+          # 저장소 캐시 여유가 확인되면 계획의 다섯 조건을 실행한다.
+          if [[ "$CACHE_ALLOWED" = true ]]; then
+            echo 'cache_allowed=true' >> "$GITHUB_OUTPUT"
+            echo 'scenarios=["max-cold","max-warm","min-cold","min-warm","pull"]' >> "$GITHUB_OUTPUT"
+          else
+            # 운영 캐시 보호를 위해 GHA 캐시를 쓰지 않는 조건부터 자동으로 비교한다.
+            echo 'cache_allowed=false' >> "$GITHUB_OUTPUT"
+            echo 'scenarios=["build-no-cache-export","pull"]' >> "$GITHUB_OUTPUT"
+            echo 'GHA 캐시 여유 확인 전에는 캐시 내보내기 없는 build/load와 pull만 비교합니다.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  publish:
+    needs: prepare
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/attachment-image-benchmark.yml
+    with:
+      scenario: publish
+      base_digest: ${{ needs.prepare.outputs.base_digest }}
+
+  seed_max:
+    needs: [prepare, publish]
+    if: needs.prepare.outputs.cache_allowed == 'true'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/attachment-image-benchmark.yml
+    with:
+      scenario: seed-max
+      base_digest: ${{ needs.prepare.outputs.base_digest }}
+      cache_series: branch-${{ github.run_id }}-${{ github.run_attempt }}
+      cache_budget_checked: true
+
+  seed_min:
+    needs: [prepare, seed_max]
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/attachment-image-benchmark.yml
+    with:
+      scenario: seed-min
+      base_digest: ${{ needs.prepare.outputs.base_digest }}
+      cache_series: branch-${{ github.run_id }}-${{ github.run_attempt }}
+      cache_budget_checked: true
+
+  measure:
+    needs: [prepare, publish, seed_min]
+    # 캐시 실험을 신청하지 않았으면 준비 잡을 건너뛰고 캐시 쓰기 없는 비교를 실행한다.
+    if: ${{ !cancelled() && needs.publish.result == 'success' && (needs.prepare.outputs.cache_allowed == 'false' || needs.seed_min.result == 'success') }}
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        scenario: ${{ fromJSON(needs.prepare.outputs.scenarios) }}
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/attachment-image-benchmark.yml
+    with:
+      scenario: ${{ matrix.scenario }}
+      base_digest: ${{ needs.prepare.outputs.base_digest }}
+      cache_series: branch-${{ github.run_id }}-${{ github.run_attempt }}
+      cache_budget_checked: ${{ needs.prepare.outputs.cache_allowed == 'true' }}
+      image_digest: ${{ needs.publish.outputs.image_digest }}
