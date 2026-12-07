@@ -346,7 +346,8 @@ test('공고의 호출 번호를 표시하고 저장된 발주계획 응답 번�
   await repository.save({ ...(await repository.find(noticeKey)), ...anotherKey });
   detail.oderPlanUntyNo = 'P81202600BB1-00';
   await recollect();
-  assert.equal(await history.retryTarget(failure.id), 'conflict');
+  // 정상 원본이 확인된 뒤 정리된 실패 이력은 재시도 대상으로 조회되지 않는다.
+  assert.equal(await history.retryTarget(failure.id), 'missing');
   assert.equal((await history.counts('order-plans')).uncollected, initialCounts.uncollected);
   const admin = await NoticeDetailPage({ params: Promise.resolve(noticeKey) });
   const user = await G2bDetailPage({
