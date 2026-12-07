@@ -4,7 +4,7 @@ import { DetailNavigation } from "@/shared/ui/g2b/DetailNavigation";
 import { loadAttachmentPreviewLookup } from "@/_pages/admin/g2b/ui/attachment-preview-data";
 import { AttachmentJobsSection } from "@/_pages/admin/g2b/ui/AttachmentJobsSection";
 import { CollectionDetailActions } from "@/_pages/admin/g2b/ui/CollectionDetailActions";
-import { ADMIN_G2B_PATH, orderPlanPath } from "@/_pages/admin/config/routes";
+import { orderPlanPath } from "@/_pages/admin/config/routes";
 import { notFound } from "next/navigation";
 import { getG2bRepository } from "@/server/g2b/repository";
 import { g2bNumber } from "@/shared/model/g2b/g2b-number";
@@ -62,8 +62,8 @@ export async function PriorSpecDetailPage({
   // 목록 이동 영역과 수집 여부에 따른 상세 화면 및 첨부파일 작업 현황을 반환한다.
   return (
     <div className="grid min-w-0 grid-cols-1 gap-6">
-      {/* 관리자 상세에서도 공통 이동 버튼으로 해당 관리자 업무 목록에 연결한다. */}
-      <DetailNavigation listHref={`${ADMIN_G2B_PATH}/prior-specs`} />
+      {/* 앱 내부의 직전 탐색 기록이 확인되면 이전 페이지 버튼을 제공한다. */}
+      <DetailNavigation />
       {/* 화면 낭독기에서 현재 업무의 페이지 제목을 확인할 수 있도록 제공한다. */}
       <h1 className="sr-only">사전규격</h1>
       {/* 저장된 상세 정보의 존재 여부에 따라 상세 화면 또는 최초 수집 안내를 표시한다. */}

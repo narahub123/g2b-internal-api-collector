@@ -1,6 +1,4 @@
-import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ADMIN_DICTIONARIES_PATH } from "../config/routes";
 import { dictionaries } from "./dictionaries";
 import { dictionaryServer, formatCount } from "./dictionary-server";
 import { dictionaryLists, dictionaryPage, type DictionarySearchParams } from "./dictionary-list";
@@ -28,7 +26,6 @@ export async function DictionaryDetailPage({ params, searchParams }: {
   return (
     <section className="space-y-6">
       <header className="space-y-2">
-        <Link href={ADMIN_DICTIONARIES_PATH} className="text-sm text-muted-foreground hover:underline">사전 목록 관리</Link>
         <h1 className="text-2xl font-semibold">{title}</h1>
       </header>
       {/* 조회 실패와 미수집을 구분하고 저장본이 있으면 조건을 제공한다. */}
