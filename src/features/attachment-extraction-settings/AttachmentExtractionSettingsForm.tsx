@@ -12,6 +12,7 @@ import { Checkbox } from "@/shared/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/shared/ui/select";
 import { DetailAccordionSection } from "@/shared/ui/g2b/DetailAccordionSection";
 import { saveAttachmentExtractionSettings } from "./save-settings";
+import { Separator } from "@/shared/ui/separator";
 
 // 공용 문서 코드의 정의는 유지하고 설정 화면의 표시 순서만 지정한다.
 const documentKindOrder = [
@@ -135,6 +136,7 @@ export function AttachmentExtractionSettingsForm({ settings }: { settings: Attac
               onCheckedChange={(checked) => setEnabled(checked === true)} disabled={pending} />
             자동 추출 사용
           </label>
+          <Separator />
           {/* 기존 공고·제안요청 문서 코드만 선택할 수 있다. */}
           <fieldset className="space-y-2">
             <legend className="text-sm font-medium">문서 종류</legend>
@@ -163,6 +165,29 @@ export function AttachmentExtractionSettingsForm({ settings }: { settings: Attac
               ))}
             </div>
           </fieldset>
+          <Separator />
+          {/* 한 쌍이 확인된 공고서에 사용할 정책을 기존 설정과 함께 저장한다. */}
+          <div className="space-y-2">
+            <div className="flex gap-4 items-center">
+              <label htmlFor={`${id}-notice-file-preference`} className="text-sm font-medium">공고서 추출 우선순위</label>
+              <Select value={noticeFilePreference} disabled={pending} onValueChange={(value) => {
+                // 지원되는 값만 편집 상태에 반영한다.
+                if (isNoticeFilePreference(value)) setNoticeFilePreference(value);
+              }}>
+                <SelectTrigger id={`${id}-notice-file-preference`} aria-describedby={`${id}-notice-file-preference-description`}>
+                  <SelectValue>{noticeFilePreferenceLabels[noticeFilePreference]}</SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  {Object.entries(noticeFilePreferenceLabels).map(([value, label]) =>
+                    <SelectItem key={value} value={value}>{label}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <p id={`${id}-notice-file-preference-description`} className="text-sm text-muted-foreground">
+              같은 이름의 공고서와 PDF 변환본이 함께 있을 때 적용합니다.
+            </p>
+          </div>
+          <Separator />
           {/* 기존 추출기가 지원하는 확장자를 독립적으로 선택한다. */}
           <fieldset className="space-y-2">
             <legend className="text-sm font-medium">파일 형식</legend>
@@ -191,25 +216,6 @@ export function AttachmentExtractionSettingsForm({ settings }: { settings: Attac
               ))}
             </div>
           </fieldset>
-          {/* 한 쌍이 확인된 공고서에 사용할 정책을 기존 설정과 함께 저장한다. */}
-          <div className="space-y-2">
-            <label htmlFor={`${id}-notice-file-preference`} className="text-sm font-medium">공고서 추출 우선순위</label>
-            <Select value={noticeFilePreference} disabled={pending} onValueChange={(value) => {
-              // 지원되는 값만 편집 상태에 반영한다.
-              if (isNoticeFilePreference(value)) setNoticeFilePreference(value);
-            }}>
-              <SelectTrigger id={`${id}-notice-file-preference`} aria-describedby={`${id}-notice-file-preference-description`}>
-                <SelectValue>{noticeFilePreferenceLabels[noticeFilePreference]}</SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                {Object.entries(noticeFilePreferenceLabels).map(([value, label]) =>
-                  <SelectItem key={value} value={value}>{label}</SelectItem>)}
-              </SelectContent>
-            </Select>
-            <p id={`${id}-notice-file-preference-description`} className="text-sm text-muted-foreground">
-              같은 이름의 공고서와 PDF 변환본이 함께 있을 때 적용합니다.
-            </p>
-          </div>
           {/* 변경 사항이 있을 때만 저장할 수 있으며 제출 중에는 중복 요청을 방지한다. */}
           <div className="flex justify-end">
             <Button type="submit" disabled={pending || !isDirty}>{pending ? "저장 중…" : "저장"}</Button>

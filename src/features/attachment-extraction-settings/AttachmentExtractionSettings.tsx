@@ -28,7 +28,7 @@ export async function AttachmentExtractionSettings() {
 
   // 같은 카드 안에 설정 편집 폼 또는 조회 실패를 표시한다.
   return (
-    <Card>
+    <Card className="gap-2">
       <CardHeader><CardTitle>첨부파일 추출</CardTitle></CardHeader>
       <CardContent>
         {settings ? <AttachmentExtractionSettingsForm settings={settings} />
