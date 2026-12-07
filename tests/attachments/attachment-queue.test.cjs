@@ -84,9 +84,9 @@ test('v17 preserves v16 PDF result IDs, text, and job scheduling state', async (
     const legacyUnits = await client.execute('SELECT unit_number, text FROM g2b_attachment_result_units WHERE result_id = 42 ORDER BY unit_number');
     assert.deepEqual(legacyUnits.rows.map(Object.values), [[1, 'abc'], [2, '']]);
     const queue = openAttachmentQueue(db);
-    assert.equal(await queue.hasExtraction('old', { format: 'pdf', version: 'v1' }), true);
-    assert.equal(await queue.hasExtraction('old', { format: 'hwpx', version: 'v1' }), false);
-    assert.equal(await queue.hasExtraction('old', { format: 'pdf', version: 'v2' }), false);
+    assert.equal(Boolean(await queue.findExtractionId('old', { format: 'pdf', version: 'v1' })), true);
+    assert.equal(await queue.findExtractionId('old', { format: 'hwpx', version: 'v1' }), undefined);
+    assert.equal(await queue.findExtractionId('old', { format: 'pdf', version: 'v2' }), undefined);
   } finally {
     client.close();
   }
@@ -116,13 +116,15 @@ test('기존 PDF는 자동 인계에서 처리 모드를 보존하고 실행 중
     assert.equal(await queue.finish(stale, { hash: 'stale', extraction: { format: registeredPdf.format,
       version: registeredPdf.version, result,
     } }), false);
-    assert.equal(await queue.hasExtraction('stale', registeredPdf), false);
+    assert.equal(await queue.findExtractionId('stale', registeredPdf), undefined);
     // 유효한 실행권의 결과만 저장되고 뒤따르는 자동 작업에서 재사용되어야 한다.
     await queue.finish(manual, { hash: 'same', extraction: { format: registeredPdf.format, version: registeredPdf.version, result } });
     const automatic = await queue.claim();
     assert.equal(automatic.mode, 'extract');
-    assert.equal(await queue.hasExtraction('same', registeredPdf), true);
-    assert.equal(await queue.finish(automatic, { hash: 'same', extraction: { format: registeredPdf.format, version: registeredPdf.version } }), true);
+    // 기존 결과 ID를 직접 연결하는 재사용 경로를 검증한다.
+    const resultId = await queue.findExtractionId('same', registeredPdf);
+    assert.ok(resultId);
+    assert.equal(await queue.finish(automatic, { hash: 'same', extraction: { format: registeredPdf.format, version: registeredPdf.version, resultId } }), true);
     assert.equal((await queue.status(old.id)).resultId, (await queue.status(fresh.id)).resultId);
     assert.ok((await queue.status(old.id)).resultId);
     const legacyDone = { id: 'done', filename: 'done.pdf' };
@@ -155,7 +157,7 @@ test('첨부 완료 갱신이 실패하면 같은 트랜잭션에서 쓴 결과�
         document: { schemaVersion: 1, units: [{ blocks: [{ id: '1', kind: 'paragraph', text: '본문' }] }] },
       },
     } }), /finish failed/);
-    assert.equal(await queue.hasExtraction('new', registeredPdf), false);
+    assert.equal(await queue.findExtractionId('new', registeredPdf), undefined);
     const { rows } = await client.execute('SELECT count(*) AS count FROM g2b_attachment_document_units');
     assert.equal(rows[0].count, 0);
     assert.equal((await queue.status('rollback')).status, 'running');
