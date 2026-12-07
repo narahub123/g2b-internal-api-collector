@@ -135,11 +135,14 @@ async function processClaim(queue: Queue, claim: Claim, stopping: AbortSignal, r
         lifecycle.throwIfAborted();
         // 원본 해시가 같아도 형식과 추출 버전이 일치할 때만 재사용한다.
         const { format, version } = temporary.extractor;
-        // 저장 결과가 없는 경우에만 워커의 자식으로 파일을 추출한다.
-        const result = await queue.hasExtraction(hash, temporary.extractor) ? undefined
-          : await extractionRunner.extract(temporary.extractor, temporary.path, lifecycle);
+        // 저장된 결과 ID를 조회해 완료 처리에서 같은 캐시 키를 다시 조회하는 왕복을 줄인다.
+        const resultId = await queue.findExtractionId(hash, temporary.extractor);
+        // 저장 결과가 있으면 ID를 전달하고, 없으면 워커의 자식 프로세스에서 문서를 추출한다.
+        outcome = resultId !== undefined
+          ? { hash, extraction: { format, version, resultId } }
+          : { hash, extraction: { format, version, result: await extractionRunner.extract(temporary.extractor, temporary.path, lifecycle) } };
+        // 조회나 추출이 끝나는 동안 작업 실행권을 잃었으면 저장을 중단한다.
         lifecycle.throwIfAborted();
-        outcome = { hash, extraction: { format, version, result } };
       } else {
         outcome = { hash };
       }

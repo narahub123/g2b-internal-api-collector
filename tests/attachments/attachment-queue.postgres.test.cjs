@@ -62,6 +62,10 @@ test("PostgreSQL 첨부 워커는 한 번만 선점하고 결과 단위를 저�
     const claim = claimsForFile.find(Boolean);
     assert.equal(claimsForFile.filter(Boolean).length, 1);
     assert.equal(claim.file.id, file.id);
+    // 트랜잭션 제어문을 포함해 작업 연장이 세 번의 DB 호출로 끝나는지 확인한다.
+    const beforeRenew = queryCount;
+    assert.equal(await attachments.renew(claim), true);
+    assert.equal(queryCount - beforeRenew, 3);
     // 첫 페이지에 본문과 두 번째에 빈 단위를 제공해 배치 저장을 검사한다.
     const firstUnit = { blocks: [{ id: "1", kind: "paragraph", text: "첫 페이지" }] };
     /**
@@ -74,12 +78,14 @@ test("PostgreSQL 첨부 워커는 한 번만 선점하고 결과 단위를 저�
      */
     async function finish(target, hash, units) {
       // 결과가 없는 재사용 요청과 신규 추출 요청에 맞춰 완료 데이터를 구성한다.
-      const result = units ? { document: { schemaVersion: 1, units } } : undefined;
+      const extraction = units
+        ? { format: "pdf", version: "local", result: { document: { schemaVersion: 1, units } } }
+        : { format: "pdf", version: "local", resultId: await attachments.findExtractionId(hash, { format: "pdf", version: "local" }) };
       // 선점과 검증 조회에서 발생한 호출을 저장 계측에서 제외한다.
       const before = queryCount;
       const started = performance.now();
       // 저장 완료 또는 오류 전파까지 대기한다.
-      const completed = await attachments.finish(target, { hash, extraction: { format: "pdf", version: "local", result } });
+      const completed = await attachments.finish(target, { hash, extraction });
       // 성공 경로별 SQL 횟수와 시간을 남긴다.
       measurements.push({ hash, sqlCalls: queryCount - before, elapsedMs: performance.now() - started });
       // 결과 및 상태 검증에 완료 여부를 전달한다.
@@ -127,6 +133,31 @@ test("PostgreSQL 첨부 워커는 한 번만 선점하고 결과 단위를 저�
     assert.equal(await finish(await claimFile("reuse"), "multi-hash"), true);
     assert.equal((await attachments.status("reuse")).resultId, multi.resultId);
     assert.equal((await pool.query("SELECT 1 FROM g2b_attachment_document_units WHERE result_id = $1", [multi.resultId])).rowCount, 2);
+    // 다른 버전의 결과 ID를 전달하면 작업을 완료하지 않고 기존 선점을 유지한다.
+    const wrongKey = await claimFile("wrong-key");
+    await assert.rejects(attachments.finish(wrongKey, {
+      hash: "multi-hash", extraction: { format: "pdf", version: "different", resultId: multi.resultId },
+    }), /재사용할 첨부 추출 결과/);
+    assert.equal((await attachments.status("wrong-key")).status, "running");
+    // 재시도 예정 시각에 도달한 수동 작업과 만료된 자동 작업을 같은 선점에서 복구한다.
+    await attachments.enqueue({ ...file, id: "due-retry" }, true);
+    await attachments.enqueue({ ...file, id: "expired-limit" }, false);
+    await attachments.enqueue({ ...file, id: "expired-retry" }, false);
+    await pool.query("UPDATE g2b_attachment_jobs SET status = 'retry_wait', available_at = 0, error = '재시도 원인' WHERE id = 'due-retry'");
+    await pool.query(`UPDATE g2b_attachment_jobs SET status = 'running', token = 'stale', expires_at = 1,
+      attempts = CASE WHEN id = 'expired-limit' THEN 4 ELSE 1 END WHERE id IN ('expired-limit', 'expired-retry')`);
+    // 수동 재시도가 먼저 선점되고 자동 작업은 시도 한도에 따라 대기와 실패로 나뉜다.
+    const dueRetry = await attachments.claim();
+    assert.equal(dueRetry.file.id, "due-retry");
+    assert.equal((await attachments.status("due-retry")).error, "재시도 원인");
+    assert.equal((await attachments.status("expired-limit")).status, "failed");
+    assert.equal((await attachments.status("expired-retry")).error, "첨부 작업 선점 만료");
+    // 재선점할 수 있는 작업의 시도 횟수는 실제로 다시 선점할 때만 증가한다.
+    const reclaimed = await attachments.claim();
+    assert.equal(reclaimed.file.id, "expired-retry");
+    assert.equal(reclaimed.attempts, 2);
+    // 이전 작업 토큰은 같은 워커에서도 연장할 수 없다.
+    assert.equal(await attachments.renew({ ...reclaimed, token: "stale" }), false);
     // 저장소가 두 번째 본문 행을 기록할 때 DB 제약 위반이 발생하도록 격리 DB를 구성한다.
     await pool.query("ALTER TABLE g2b_attachment_document_units ADD CHECK (unit_number <> 2) NOT VALID");
     const failingClaim = await claimFile("rollback");
@@ -138,9 +169,22 @@ test("PostgreSQL 첨부 워커는 한 번만 선점하고 결과 단위를 저�
     assert.equal((await attachments.status("rollback")).status, "running");
     // 변경 전후 같은 시나리오의 시간과 호출 수를 비교할 수 있도록 출력한다.
     t.diagnostic(JSON.stringify(measurements));
-    // 빈 본문과 재사용은 기존 횟수이며 본문이 있는 신규 저장만 한 호출씩 줄어든다.
-    assert.deepEqual(measurements.map(({ sqlCalls }) => sqlCalls), [8, 8, 9, 7]);
-    await attachmentLease.release();
+    // 재사용은 키 검사를 작업 갱신에 포함해 독립 조회를 한 번 줄인다.
+    assert.deepEqual(measurements.map(({ sqlCalls }) => sqlCalls), [8, 8, 9, 6]);
+    // 작업 행 변경 도중 워커 실행권이 만료되도록 갱신 문장에만 지연을 주입한다.
+    await pool.query(`CREATE FUNCTION delay_attachment_renew() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN PERFORM pg_sleep(2); RETURN NEW; END $$;
+      CREATE TRIGGER delay_attachment_renew BEFORE UPDATE OF expires_at ON g2b_attachment_jobs
+      FOR EACH ROW WHEN (OLD.id = 'rollback') EXECUTE FUNCTION delay_attachment_renew()`);
+    // 연장 전 선점 만료 시각을 저장하고 현재 워커의 실행권만 먼저 만료되게 한다.
+    const { rows: [expiry] } = await pool.query("SELECT expires_at FROM g2b_attachment_jobs WHERE id = 'rollback'");
+    await pool.query("UPDATE g2b_attachment_dispatch SET worker_expires_at = floor(extract(epoch FROM clock_timestamp()))::bigint + 2 WHERE id = 1");
+    // 실행권 만료는 오류로 전파되고 이미 수행한 갱신도 롤백된다.
+    await assert.rejects(attachments.renew(failingClaim), /첨부 워커 실행권/);
+    assert.deepEqual((await pool.query("SELECT expires_at FROM g2b_attachment_jobs WHERE id = 'rollback'")).rows, [expiry]);
+    // 새 실행권이 발급된 뒤에도 이전 워커가 완료 상태를 저장하지 못해야 한다.
+    await pool.query("UPDATE g2b_attachment_dispatch SET worker_token = 'replacement', worker_expires_at = 4102444800 WHERE id = 1");
+    await assert.rejects(attachments.finish(failingClaim, { error: "이전 워커", retry: true }), /첨부 워커 실행권/);
   } finally {
     // 테스트 DB 삭제 전에 이 시나리오가 소유한 연결을 반환한다.
     await pool.end();
