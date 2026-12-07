@@ -1,7 +1,8 @@
 import { signAttachmentResult } from "@/features/download-g2b-attachment/server/attachment-preview-access";
 import { cache } from "react";
-import { listAttachmentJobs, preferredPdfFiles } from "@/features/download-g2b-attachment/server/attachment-catalog";
+import { attachmentSelections, listAttachmentJobs } from "@/features/download-g2b-attachment/server/attachment-catalog";
 import { getG2bDatabase } from "@/server/g2b/repository";
+import { readAttachmentExtractionSettings } from "@/server/g2b/repository/attachment-extraction-settings";
 import { openAttachmentQueue, type AttachmentOwner } from "@/server/g2b/repository/attachment-queue";
 import { type AttachmentPreviewLookup, type AttachmentPreview } from "@/shared/model/g2b/attachment-extraction";
 
@@ -12,9 +13,12 @@ import { type AttachmentPreviewLookup, type AttachmentPreview } from "@/shared/m
 export const loadAttachmentJobs = cache(async (section: AttachmentOwner["section"], number: string, revision: string) => {
   const files = await listAttachmentJobs({ section, number, revision });
   if (!files.length) return [];
-  const queue = openAttachmentQueue(getG2bDatabase());
-  return Promise.all(files.map(async (file) => ({
-    file, pdfs: preferredPdfFiles(file, files), status: await queue.status(file.id),
+  // 한 요청에서 받은 선택 결과를 모든 첨부의 기존 큐 상태와 연결한다.
+  const db = getG2bDatabase();
+  const selections = await attachmentSelections(files, async () => (await readAttachmentExtractionSettings(db)).noticeFilePreference);
+  const queue = openAttachmentQueue(db);
+  return Promise.all(selections.map(async (selection) => ({
+    ...selection, status: await queue.status(selection.file.id),
   })));
 });
 

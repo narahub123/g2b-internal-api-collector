@@ -24,6 +24,8 @@ export type AttachmentDownload =
 
 /** 파일 식별자와 원본이 저장되기 전에 사용할 수 있는 선택 다운로드 정보다. */
 export type AttachmentJobFile = {
+  /** 공고서 쌍의 우선순위를 등록 시 확정했으면 워커에서 다시 비교하지 않는다. */
+  noticePreferenceResolved?: true;
   id: string; filename: string; owner: AttachmentOwner; source: string;
   group: string; seq: string; path?: string; bytes?: number;
   /** 조기 등록 시 저장하며 구형 작업은 수집 원본에서 다시 조회한다. */

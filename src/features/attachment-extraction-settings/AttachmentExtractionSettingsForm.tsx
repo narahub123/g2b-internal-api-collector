@@ -3,13 +3,16 @@
 import { useId, useRef, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 import {
-  attachmentDocumentKinds, attachmentFileFormats, type AttachmentExtractionSettingsValue,
+  attachmentDocumentKinds, attachmentFileFormats, isNoticeFilePreference, noticeFilePreferenceLabels,
+  type AttachmentExtractionSettingsValue,
 } from "@/shared/model/g2b/attachment-extraction-settings";
 import { Accordion } from "@/shared/ui/accordion";
 import { Button } from "@/shared/ui/button";
 import { Checkbox } from "@/shared/ui/checkbox";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/shared/ui/select";
 import { DetailAccordionSection } from "@/shared/ui/g2b/DetailAccordionSection";
 import { saveAttachmentExtractionSettings } from "./save-settings";
+import { Separator } from "@/shared/ui/separator";
 
 // 공용 문서 코드의 정의는 유지하고 설정 화면의 표시 순서만 지정한다.
 const documentKindOrder = [
@@ -66,6 +69,8 @@ export function AttachmentExtractionSettingsForm({ settings }: { settings: Attac
   const [enabled, setEnabled] = useState(settings.enabled);
   const [documentKinds, setDocumentKinds] = useState([...settings.documentKinds]);
   const [fileFormats, setFileFormats] = useState([...settings.fileFormats]);
+  // 공고서와 변환본이 함께 있을 때 적용할 정책을 보관한다.
+  const [noticeFilePreference, setNoticeFilePreference] = useState(settings.noticeFilePreference);
 
   // 마지막으로 저장된 설정을 변경 여부의 비교 기준으로 사용한다.
   const [savedSettings, setSavedSettings] = useState(settings);
@@ -77,7 +82,8 @@ export function AttachmentExtractionSettingsForm({ settings }: { settings: Attac
   // 선택 순서가 아닌 실제 설정값의 변경 여부를 확인한다.
   const isDirty = enabled !== savedSettings.enabled
     || !isSameSelection(documentKinds, savedSettings.documentKinds)
-    || !isSameSelection(fileFormats, savedSettings.fileFormats);
+    || !isSameSelection(fileFormats, savedSettings.fileFormats)
+    || noticeFilePreference !== savedSettings.noticeFilePreference;
 
   /**
    * 클릭과 Enter가 공유하는 경로에서 폼을 읽고 Server Action 완료까지 다시 제출하지 못하게 한다.
@@ -90,6 +96,8 @@ export function AttachmentExtractionSettingsForm({ settings }: { settings: Attac
 
     // 입력이 비활성화되기 전 체크된 항목을 모두 수집한다.
     const form = new FormData(event.currentTarget);
+    // 공용 Select의 현재 값을 같은 제출 요청에 포함한다.
+    form.set("noticeFilePreference", noticeFilePreference);
     running.current = true;
     setPending(true);
     try {
@@ -103,6 +111,7 @@ export function AttachmentExtractionSettingsForm({ settings }: { settings: Attac
           enabled,
           documentKinds: [...documentKinds],
           fileFormats: [...fileFormats],
+          noticeFilePreference,
         });
         toast.success("설정을 저장했습니다.");
       }
@@ -127,6 +136,7 @@ export function AttachmentExtractionSettingsForm({ settings }: { settings: Attac
               onCheckedChange={(checked) => setEnabled(checked === true)} disabled={pending} />
             자동 추출 사용
           </label>
+          <Separator />
           {/* 기존 공고·제안요청 문서 코드만 선택할 수 있다. */}
           <fieldset className="space-y-2">
             <legend className="text-sm font-medium">문서 종류</legend>
@@ -155,6 +165,29 @@ export function AttachmentExtractionSettingsForm({ settings }: { settings: Attac
               ))}
             </div>
           </fieldset>
+          <Separator />
+          {/* 한 쌍이 확인된 공고서에 사용할 정책을 기존 설정과 함께 저장한다. */}
+          <div className="space-y-2">
+            <div className="flex gap-4 items-center">
+              <label htmlFor={`${id}-notice-file-preference`} className="text-sm font-medium">공고서 추출 우선순위</label>
+              <Select value={noticeFilePreference} disabled={pending} onValueChange={(value) => {
+                // 지원되는 값만 편집 상태에 반영한다.
+                if (isNoticeFilePreference(value)) setNoticeFilePreference(value);
+              }}>
+                <SelectTrigger id={`${id}-notice-file-preference`} aria-describedby={`${id}-notice-file-preference-description`}>
+                  <SelectValue>{noticeFilePreferenceLabels[noticeFilePreference]}</SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  {Object.entries(noticeFilePreferenceLabels).map(([value, label]) =>
+                    <SelectItem key={value} value={value}>{label}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <p id={`${id}-notice-file-preference-description`} className="text-sm text-muted-foreground">
+              같은 이름의 공고서와 PDF 변환본이 함께 있을 때 적용합니다.
+            </p>
+          </div>
+          <Separator />
           {/* 기존 추출기가 지원하는 확장자를 독립적으로 선택한다. */}
           <fieldset className="space-y-2">
             <legend className="text-sm font-medium">파일 형식</legend>

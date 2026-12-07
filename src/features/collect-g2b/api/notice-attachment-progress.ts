@@ -6,6 +6,7 @@ import {
 } from "@/features/download-g2b-attachment/server/attachment-catalog";
 import type { AttachmentRegistrationCandidate } from "@/server/g2b/repository/attachment-auto-registration";
 import { attachmentNameParts } from "@/shared/model/g2b/attachment-extraction";
+import { noticePairs } from "@/shared/model/g2b/notice-attachment-preference";
 import { logNoticeQueueError } from "./notice-queue-diagnostics";
 
 /** PDF 우선 판정에 참여하는 기존 큐의 공고 첨부 출처다. */
@@ -53,10 +54,13 @@ export function createNoticeAttachmentProgress(notice: Notice, parts: readonly N
         // 최종 저장 경로와 같은 후보 구성으로 기존 식별자와 다운로드 조건을 보존한다.
         const files = listNoticeAttachmentCandidates({ ...notice, ...fragment,
           documents: { ...notice.documents, ...fragment.documents } });
-        const pdfs = files.filter((file) => !candidates.has(file.id) && attachmentNameParts(file.filename).extension === "pdf");
+        // 공고서 쌍은 본문 응답에서 한 번에 확보되므로 원본과 변환본을 함께 전달한다.
+        const pairs = noticePairs(files);
+        const ready = files.filter((file) => !candidates.has(file.id) &&
+          (pairs.has(file.id) || attachmentNameParts(file.filename).extension === "pdf"));
         // 다음 단계에서 비PDF를 판정할 때는 완료한 출처의 전체 후보가 필요하다.
         for (const file of files) candidates.set(file.id, file);
-        enqueue(selectAttachmentRegistrationCandidates(pdfs, true));
+        enqueue(selectAttachmentRegistrationCandidates(ready, true));
       } catch (error) {
         // 후보 구성 오류가 이후 비PDF 판단이나 원본 저장을 잘못 바꾸지 않게 한다.
         incomplete = true;
@@ -75,7 +79,7 @@ export function createNoticeAttachmentProgress(notice: Notice, parts: readonly N
       // 조회 실패가 하나라도 있으면 비PDF는 기존 최종 등록 경로에 맡긴다.
       if (!pending.size && !incomplete) {
         const files = selectAttachmentRegistrationCandidates([...candidates.values()], true);
-        enqueue(files.filter(({ format }) => format !== "pdf"));
+        enqueue(files.filter(({ format, noticePairId }) => format !== "pdf" && !noticePairId));
       }
     },
     /**

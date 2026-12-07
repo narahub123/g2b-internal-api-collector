@@ -13,7 +13,8 @@ import {
   ATTACHMENT_IDLE_POLL_MS,
   ATTACHMENT_LEASE_RENEWAL_MS,
 } from "@/shared/config/g2b-attachment-worker";
-import { listAttachmentJobs, preferredPdfFiles, resolveAttachmentJobDownload } from "./attachment-catalog";
+import { listAttachmentJobs, preferredPdfFiles, resolveAttachmentJobDownload, selectAttachmentRegistrationCandidates } from "./attachment-catalog";
+import { selectAutomaticAttachmentCandidates } from "@/server/g2b/repository/attachment-auto-registration";
 import { findAttachmentExtractor, type AttachmentExtractor } from "@/shared/model/g2b/attachment-extraction";
 import { cleanAbandonedAttachments, runExtractionProcess, PermanentExtractionError, removeTemporaryAttachment, temporaryAttachmentPath } from "./extraction-process";
 
@@ -93,7 +94,7 @@ async function processClaim(queue: Queue, claim: Claim, stopping: AbortSignal, r
       const files = claim.file.download ? undefined : await listAttachmentJobs(claim.file.owner);
       const original = files?.find(({ id }) => id === claim.file.id);
       const file = files ? original : claim.file;
-      if (!file || (files && preferredPdfFiles(file, files).length))
+      if (!file || (files && !claim.file.noticePreferenceResolved && preferredPdfFiles(file, files).length))
         throw new PermanentDownloadError("현재 처리 가능한 첨부가 아닙니다.");
       const extractor = claim.mode === "extract" ? resolveExtractor(file.filename) : undefined;
       if (claim.mode === "extract" && !extractor) throw new PermanentExtractionError("등록된 첨부 추출기가 없습니다.");
@@ -265,16 +266,9 @@ async function drainAttachmentQueue(queue: Queue, stopping: AbortSignal, once: b
           await db.transaction(async () => {
             // 이벤트별로 최신 설정을 읽고 비활성화 상태에서는 빈 목록으로 소비한다.
             const settings = await readAttachmentExtractionSettings(db);
-            const eligible = settings.enabled ? files.filter((file) => {
-              // 기존 추출기 조회를 사용해 확장자를 같은 규칙으로 정규화한다.
-              const extractor = findAttachmentExtractor(file.filename);
-              // 두 선택과 전체 후보에 대한 PDF 우선 규칙을 모두 만족해야 한다.
-              return file.documentKind !== undefined && settings.documentKinds.includes(file.documentKind)
-                && extractor !== undefined && settings.fileFormats.includes(extractor.format)
-                && !preferredPdfFiles(file, files).length;
-            }) : [];
-            // 분류와 다운로드 함수는 기존 작업 페이로드에 저장하지 않는다.
-            await queue.consume(event, eligible.map(({ documentKind, resolve, ...job }) => job));
+            // 이벤트를 소비하기 전 PostgreSQL 등록과 같은 순서로 정책을 적용한다.
+            const eligible = selectAutomaticAttachmentCandidates(selectAttachmentRegistrationCandidates(files, true), settings);
+            await queue.consume(event, eligible.map(({ file }) => file));
           });
         } catch (error) {
           // 자동 인계 오류가 이미 등록된 수동 작업을 막지 않게 한다.
