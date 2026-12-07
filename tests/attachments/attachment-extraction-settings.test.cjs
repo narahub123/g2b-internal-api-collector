@@ -63,6 +63,7 @@ async function verifyMigration(context) {
   const db = new G2bDatabase(client);
   assert.deepEqual(await readAttachmentExtractionSettings(db), {
     enabled: true, documentKinds: [...attachmentDocumentKinds.keys()], fileFormats: attachmentFileFormats,
+    noticeFilePreference: "original",
   });
   // SQL 자체도 양의 정수와 NULL 이외의 주기를 거절한다.
   for (const value of [0, -1, 0.5]) {
@@ -124,6 +125,8 @@ async function verifyReusableSettings(context) {
   const html = renderToStaticMarkup(React.createElement("article", null, first));
   assert.match(html, /첨부파일 추출 설정/);
   assert.match(html, /예산산출내역서/);
+  assert.match(html, /공고서 추출 우선순위/);
+  assert.match(html, /원본 우선/);
   // 유효하지 않은 형식을 거절한 뒤 동일 카드의 유효한 설정을 저장한다.
   form.append("fileFormats", "zip");
   assert.ok((await saveAttachmentExtractionSettings(form)).error);
@@ -131,7 +134,7 @@ async function verifyReusableSettings(context) {
   assert.deepEqual(await saveAttachmentExtractionSettings(form), { error: null });
   const second = await AttachmentExtractionSettings();
   assert.deepEqual(second.props.children[1].props.children.props.settings, {
-    enabled: false, documentKinds: ["첨020196"], fileFormats: ["docx"],
+    enabled: false, documentKinds: ["첨020196"], fileFormats: ["docx"], noticeFilePreference: "original",
   });
   assert.match(renderToStaticMarkup(React.createElement("aside", null, second)), /자동 추출 사용/);
 

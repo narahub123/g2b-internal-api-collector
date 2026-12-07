@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { attachmentNameParts, findAttachmentExtractor } from "@/shared/model/g2b/attachment-extraction";
+import { chooseNoticePair, noticePairs } from "@/shared/model/g2b/notice-attachment-preference";
+import type { NoticeFilePreference } from "@/shared/model/g2b/attachment-extraction-settings";
 import { getNoticeAttachmentFiles, getPublicProposalRows } from "@/entities/notice/model/notice-display";
 import { etcNoticeDetail, noticeAttachmentGroup, privateNoticeResult } from "@/entities/notice/model/notice-detail";
 import { noticePostRecord as record } from "@/entities/notice/model/notice-posts";
@@ -48,6 +50,42 @@ export function preferredPdfFiles<T extends { filename: string }>(file: T, files
     const parts = attachmentNameParts(candidate.filename);
     return parts.extension === "pdf" && parts.stem.normalize("NFC") === normalizedStem;
   });
+}
+
+/**
+ * 관리자 요청과 상태 화면에 같은 파일 선택을 제공한다.
+ * @param files 현재 공고나 업무의 다운로드 가능한 전체 첨부.
+ * @param readPreference 비교 대상이 있을 때만 설정을 읽는 함수.
+ * @returns 파일별 대체 대상, 적용 정책과 양쪽 모두 추출 불가 여부.
+ * @throws 정책 조회가 실패하면 호출자에게 전달한다.
+ */
+export async function attachmentSelections(files: readonly ListedFile[], readPreference: () => Promise<NoticeFilePreference>) {
+  // 서로 다른 파일의 표시와 등록을 같은 설정 스냅샷으로 결정한다.
+  const pairs = noticePairs(files);
+  const preference = pairs.size ? await readPreference() : undefined;
+  return files.map((file) => {
+    const pair = pairs.get(file.id);
+    if (!pair || !preference) {
+      return { file, alternatives: preferredPdfFiles(file, files), preference: undefined, pairUnavailable: false };
+    }
+    // 지원 형식과 다운로드 상한을 통과한 후보를 우선한다.
+    const originalAvailable = canExtract(pair.original);
+    const pdfAvailable = canExtract(pair.pdf);
+    // 두 파일 모두 제한을 통과하지 못하면 어느 쪽도 대체 파일로 삼지 않는다.
+    if (!originalAvailable && !pdfAvailable) return { file, alternatives: [], preference, pairUnavailable: true };
+    const selected = !originalAvailable ? pair.pdf : !pdfAvailable ? pair.original : chooseNoticePair(pair, preference);
+    return { file, alternatives: selected.id === file.id ? [] : [selected], preference, pairUnavailable: false };
+  });
+}
+
+/**
+ * 공개 목록의 형식과 확인된 파일 크기로 파서 실행 가능 여부를 판정한다.
+ * @param file 카탈로그가 제공한 파일명과 선택적인 크기.
+ * @returns 지원 추출기와 크기 조건을 통과하면 참.
+ */
+function canExtract(file: ListedFile) {
+  const extractor = findAttachmentExtractor(file.filename);
+  return !!extractor && (file.bytes === undefined || file.bytes <= extractor.maxBytes);
 }
 
 /** 원본 조회와 후보 구성을 분리하기 위해 업무별 저장 원본의 타입을 가져온다. */
@@ -127,13 +165,18 @@ type NoticeAttachmentSource = Extract<AttachmentSource, { section: "notices" }>[
  * @returns 자동 등록 설정에 넘길 파일 목록.
  */
 export function selectAttachmentRegistrationCandidates(files: readonly ListedFile[], early = false): AttachmentRegistrationCandidate[] {
+  // 공고서 쌍은 설정을 읽은 등록 단계가 판단할 수 있도록 두 후보를 보존한다.
+  const pairs = noticePairs(files);
   // 조기 등록만 원본 저장 전 확인 정보를 보존한다.
   return files.flatMap(({ documentKind, resolve, download, ...file }) => {
     // 지원하지 않는 파일은 설정을 읽기 전에 제외한다.
     const extractor = findAttachmentExtractor(file.filename);
-    // 같은 이름의 PDF 대체 후보까지 반영해 등록에 필요한 정보만 반환한다.
-    return documentKind && extractor && !preferredPdfFiles(file, files).length
-      ? [{ documentKind, format: extractor.format, file: early ? { ...file, download } : file }] : [];
+    const pair = pairs.get(file.id);
+    // 정책 대상만 기존 PDF 우선 판정을 보류하고 나머지는 이전 조건을 따른다.
+    return documentKind && extractor && (pair ? file.bytes === undefined || file.bytes <= extractor.maxBytes
+      : !preferredPdfFiles(file, files).length)
+      ? [{ documentKind, format: extractor.format, file: early ? { ...file, download } : file,
+        ...(pair ? { noticePairId: pair.original.id } : {}) }] : [];
   });
 }
 

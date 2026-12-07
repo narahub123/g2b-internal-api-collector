@@ -1,5 +1,8 @@
 import { getG2bDatabase, getG2bRepository } from "@/server/g2b/repository";
-import { registerEarlyNoticeAttachments, type AttachmentRegistrationCandidate } from "@/server/g2b/repository/attachment-auto-registration";
+import { registerEarlyNoticeAttachments, selectAutomaticAttachmentCandidates,
+  type AttachmentRegistrationCandidate } from "@/server/g2b/repository/attachment-auto-registration";
+import { readAttachmentExtractionSettings } from "@/server/g2b/repository/attachment-extraction-settings";
+import type { AttachmentExtractionSettingsValue } from "@/shared/model/g2b/attachment-extraction-settings";
 import { mergeNoticeBaseAmount } from "@/entities/notice/model/base-amount";
 import { mergeNoticePosts, noticePostRecord } from "@/entities/notice/model/notice-posts";
 import { etcNoticeDetail, noticeAttachmentGroup, noticeDetail, privateNoticeResult } from "@/entities/notice/model/notice-detail";
@@ -154,6 +157,8 @@ export async function executeNoticeJob({ id, input, force, executions }: NoticeJ
     const db = attachmentToken && !saved ? getG2bDatabase() : undefined;
     // 이번 수집 시도에서 DB가 실제 삽입하거나 보완한 파일만 기억한다.
     const confirmedAttachmentIds = new Set<string>();
+    // 공고서 쌍의 조기·완료 판정에 같은 설정을 사용한다.
+    let noticePairSettings: AttachmentExtractionSettingsValue | undefined;
     /**
      * 조기 등록을 마친 파일을 최종 등록 대상에서 제외할 수 있도록 기록한다.
      * @param files 수집 도중 다운로드 조건을 확정한 파일 후보.
@@ -162,7 +167,10 @@ export async function executeNoticeJob({ id, input, force, executions }: NoticeJ
     const publish = db?.dialect === "postgres" && attachmentToken
       ? async (files: readonly AttachmentRegistrationCandidate[]) => {
         // 응답 오류나 미확정 후보는 완료 등록에서 다시 평가된다.
-        const ids = await registerEarlyNoticeAttachments(db, attachmentToken, files);
+        const hasNoticePair = files.some(({ noticePairId }) => !!noticePairId);
+        if (hasNoticePair) noticePairSettings ??= await readAttachmentExtractionSettings(db);
+        const ids = await registerEarlyNoticeAttachments(db, attachmentToken, files,
+          hasNoticePair ? noticePairSettings : undefined);
         for (const id of ids) confirmedAttachmentIds.add(id);
       }
       : undefined;
@@ -184,10 +192,13 @@ export async function executeNoticeJob({ id, input, force, executions }: NoticeJ
     }
     // 이미 확보한 저장본을 사용하고 최신 저장 경합으로 갱신을 건너뛴 경우에만 다시 읽는다.
     const attachmentSource = saved || collected?.written ? notice : await repository.find(input);
-    // 최종 원본 기준으로 아직 이번 수집에서 조기 등록을 확정하지 않은 파일만 다시 평가한다.
-    const attachmentCandidates = attachmentSource
-      ? buildAttachmentRegistrationCandidates({ section: "notices", record: attachmentSource })
-        .filter(({ file }) => !confirmedAttachmentIds.has(file.id)) : [];
+    // 쌍을 먼저 확정해야 이미 등록된 상대를 제외하면서 남은 파일을 단독 후보로 오인하지 않는다.
+    const candidates = attachmentSource ? buildAttachmentRegistrationCandidates({ section: "notices", record: attachmentSource }) : [];
+    const selected = noticePairSettings ? [
+      ...candidates.filter(({ noticePairId }) => !noticePairId),
+      ...selectAutomaticAttachmentCandidates(candidates.filter(({ noticePairId }) => !!noticePairId), noticePairSettings),
+    ] : candidates;
+    const attachmentCandidates = selected.filter(({ file }) => !confirmedAttachmentIds.has(file.id));
     // 후보는 결과 JSON과 별도로 완료 트랜잭션에 전달한다.
     return { kind: "success", result, related, attachmentCandidates };
   } catch (error) {
