@@ -203,7 +203,13 @@ test('일회 워커가 수동 호출 실패를 복구하고 선점 기한 이후
       now = 300_001;
       return new Response(bytes, { headers: { 'Content-Type': 'application/pdf' } });
     };
+    // 실제 파서를 실행하면서 워커가 자식을 생성하고 종료했는지 기록한다.
+    const parserFork = t.mock.method(require('node:child_process'), 'fork');
     await runAttachmentWorker(stop.signal, { once: true });
+    assert.equal(parserFork.mock.callCount(), 1);
+    // 일회 워커가 반환된 시점에는 파서가 닫혀 임시 원본을 계속 참조하지 않는다.
+    const parserPid = parserFork.mock.calls[0].result.pid;
+    assert.throws(() => process.kill(parserPid, 0), { code: 'ESRCH' });
     clock.mock.restore();
     assert.equal((await queue.status(manualFile.id)).status, 'succeeded');
     assert.equal(Number((await db.prepare("SELECT COUNT(*) AS count FROM g2b_attachment_jobs WHERE status = 'pending'").get()).count), 1);
@@ -217,6 +223,9 @@ test('일회 워커가 수동 호출 실패를 복구하고 선점 기한 이후
       return new Response(bytes, { headers: { 'Content-Type': 'application/pdf' } });
     };
     await runAttachmentWorker(stop.signal, { once: true });
+    // 동일 해시와 버전으로 저장된 문서를 재사용하면 새 파서를 시작하지 않는다.
+    assert.equal(parserFork.mock.callCount(), 1);
+    parserFork.mock.restore();
     // 제외 파일을 받거나 해시만 남긴 작업이 없고 이벤트는 정상 소비됐다.
     assert.equal(Number((await db.prepare("SELECT COUNT(*) AS count FROM g2b_attachment_jobs").get()).count), 2);
     if (!localUrl) assert.equal(Number((await db.prepare("SELECT COUNT(*) AS count FROM g2b_attachment_events").get()).count), 0);
@@ -281,7 +290,8 @@ test('일회 워커가 수동 호출 실패를 복구하고 선점 기한 이후
         await writeFile(entrypoint, "const text = require('node:fs').readFileSync(process.argv[2], 'utf8');\n" +
           "process.send({ result: { document: { schemaVersion: 1, units: [{ blocks: [{ id: '1', kind: 'paragraph', text }] }, { blocks: [] }] } } }, () => process.disconnect());\n");
         // 등록된 DOCX에 테스트 추출기를 연결해 파일 형식 필터와 공통 처리 흐름을 확인한다.
-        const extractor = { ...findAttachmentExtractor('test.docx'), version: 'v1', entrypoint };
+        // 이 테스트 진입점은 경로 인자를 받는 기존 단건 프로토콜만 지원한다.
+        const extractor = { ...findAttachmentExtractor('test.docx'), version: 'v1', entrypoint, reuseProcess: false };
         const resolveExtractor = (filename) => /\.docx$/i.test(filename) ? extractor : undefined;
         const testQueue = openAttachmentQueue(db, undefined, resolveExtractor);
         const text = 'test document';

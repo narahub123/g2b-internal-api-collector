@@ -16,10 +16,13 @@ import {
 import { listAttachmentJobs, preferredPdfFiles, resolveAttachmentJobDownload, selectAttachmentRegistrationCandidates } from "./attachment-catalog";
 import { selectAutomaticAttachmentCandidates } from "@/server/g2b/repository/attachment-auto-registration";
 import { findAttachmentExtractor, type AttachmentExtractor } from "@/shared/model/g2b/attachment-extraction";
-import { cleanAbandonedAttachments, runExtractionProcess, PermanentExtractionError, removeTemporaryAttachment, temporaryAttachmentPath } from "./extraction-process";
+import { cleanAbandonedAttachments, createAttachmentExtractionRunner, PermanentExtractionError, removeTemporaryAttachment, temporaryAttachmentPath } from "./extraction-process";
 
 type Queue = ReturnType<typeof openAttachmentQueue>;
 type Claim = NonNullable<Awaited<ReturnType<Queue["claim"]>>>;
+
+/** 한 워커 실행 동안 파일별 추출과 자식 종료를 담당하는 실행기다. */
+type ExtractionRunner = ReturnType<typeof createAttachmentExtractionRunner>;
 
 class PermanentDownloadError extends Error {}
 
@@ -65,7 +68,18 @@ function sizeLimitError(extractor: AttachmentExtractor) {
   return new PermanentExtractionError(extractor.format.toUpperCase() + "가 " + limitMiB + " MiB 제한을 초과했습니다.");
 }
 
-async function processClaim(queue: Queue, claim: Claim, stopping: AbortSignal, resolveExtractor: typeof findAttachmentExtractor) {
+/**
+ * 선점한 파일을 다운로드하고 필요한 경우 워커의 파서로 추출한 뒤 결과를 기록하고 임시 원본을 제거한다.
+ * @param queue 파일 선점 갱신, 기존 결과 확인 및 결과 저장에 사용하는 큐다.
+ * @param claim 워커가 처리할 파일과 선점 정보.
+ * @param stopping 워커 중단 신호. 현재 다운로드와 추출도 중단한다.
+ * @param resolveExtractor 파일명에 해당하는 추출기를 찾는 함수.
+ * @param extractionRunner 현재 워커에서 순차 추출 요청을 받는 실행기.
+ * @returns 결과 저장과 정리에 걸린 시간(밀리초).
+ * @throws 실패 기록을 저장할 수 없거나 임시 원본 정리에 실패한 경우.
+ */
+async function processClaim(queue: Queue, claim: Claim, stopping: AbortSignal, resolveExtractor: typeof findAttachmentExtractor,
+  extractionRunner: ExtractionRunner) {
   // 결과 기록과 임시 파일 정리 구간의 시작을 추출 구간과 분리한다.
   let cleanupStarted = 0;
   const heartbeat = new AbortController();
@@ -121,8 +135,9 @@ async function processClaim(queue: Queue, claim: Claim, stopping: AbortSignal, r
         lifecycle.throwIfAborted();
         // 원본 해시가 같아도 형식과 추출 버전이 일치할 때만 재사용한다.
         const { format, version } = temporary.extractor;
+        // 저장 결과가 없는 경우에만 워커의 자식으로 파일을 추출한다.
         const result = await queue.hasExtraction(hash, temporary.extractor) ? undefined
-          : await runExtractionProcess(temporary.extractor, temporary.path, lifecycle);
+          : await extractionRunner.extract(temporary.extractor, temporary.path, lifecycle);
         lifecycle.throwIfAborted();
         outcome = { hash, extraction: { format, version, result } };
       } else {
@@ -177,6 +192,8 @@ async function acquireCycleLease(db: ReturnType<typeof getG2bDatabase>, stopping
 /**
  * 수집 완료 이벤트와 첨부 큐를 독립적으로 처리한다.
  * 중단 시 신규 선점을 멈추고 진행 중인 다운로드·추출 및 임시 원본 정리를 마친다.
+ * 파서 자식까지 정리한 뒤 워커 실행권을 반환한다.
+ * @param stopping 워커 실행을 중단할 신호.
  * @param options 예약 실행은 전달된 토큰을 소비하며 일회 실행은 큐가 비면 종료한다. cycleDeadline은 공고 연동 실행의 Actions 종료 시각이다.
  * @throws 실행권 갱신이나 큐 접근에 실패한 경우.
  */
@@ -196,6 +213,8 @@ export async function runAttachmentWorker(stopping: AbortSignal, options: {
     ? await openAttachmentDispatch(db).acquireWorker(options.reservation)
     : await acquireCycleLease(db, stopping, canStartCycle);
   if (!lease) return;
+  // 실행권을 얻은 워커가 파서 수명을 소유한다. 자식은 실제 추출 요청에서 시작한다.
+  const extractionRunner = createAttachmentExtractionRunner();
   const heartbeat = new AbortController();
   const lost = new AbortController();
   // 파일이 없거나 목록을 확인 중일 때도 워커 전체 실행권을 유지한다.
@@ -214,7 +233,7 @@ export async function runAttachmentWorker(stopping: AbortSignal, options: {
     const resolveExtractor = options.resolveExtractor ?? findAttachmentExtractor;
     // 공고 연동 실행은 작업 상태를 우선하고 Actions 종료 시각만 예외 한도로 적용한다.
     await drainAttachmentQueue(openAttachmentQueue(db, lease.token, resolveExtractor),
-      AbortSignal.any([stopping, lost.signal]), Boolean(options.once), resolveExtractor, db, cycleDeadline === undefined
+      AbortSignal.any([stopping, lost.signal]), Boolean(options.once), resolveExtractor, db, extractionRunner, cycleDeadline === undefined
         ? undefined : {
           canStart: canStartCycle,
           state: openNoticeAttachmentRuns(db),
@@ -226,9 +245,15 @@ export async function runAttachmentWorker(stopping: AbortSignal, options: {
         });
     lost.signal.throwIfAborted();
   } finally {
-    heartbeat.abort();
-    await renewal;
-    await lease.release();
+    try {
+      // 새 워커에 실행권이 넘어가기 전에 현재 워커의 파서를 정리한다.
+      await extractionRunner.close();
+    } finally {
+      // 파서 정리 중 문제가 발생해도 실행권 갱신을 멈추고 실행권을 반환한다.
+      heartbeat.abort();
+      await renewal;
+      await lease.release();
+    }
   }
 }
 
@@ -239,11 +264,13 @@ export async function runAttachmentWorker(stopping: AbortSignal, options: {
  * @param once 유휴 상태 또는 실행 한도에서 종료할지 여부.
  * @param resolveExtractor 선점 작업의 추출기 조회 함수.
  * @param db 자동 등록 시 최신 설정을 읽을 DB 연결.
+ * @param extractionRunner 워커 수명 동안 파일별로 재사용하는 추출 실행기.
  * @param cycle 공고 등록 상태와 Actions 선점 안전 한도를 제공하는 연동 옵션.
  * @throws 일회 실행에서 큐 접근이나 실패 기록을 완료하지 못한 경우.
  */
 async function drainAttachmentQueue(queue: Queue, stopping: AbortSignal, once: boolean,
-  resolveExtractor: typeof findAttachmentExtractor, db: ReturnType<typeof getG2bDatabase>, cycle?: {
+  resolveExtractor: typeof findAttachmentExtractor, db: ReturnType<typeof getG2bDatabase>,
+  extractionRunner: ExtractionRunner, cycle?: {
     canStart: () => boolean;
     state: ReturnType<typeof openNoticeAttachmentRuns>;
     recordCleanup: (elapsed: number) => void;
@@ -297,7 +324,7 @@ async function drainAttachmentQueue(queue: Queue, stopping: AbortSignal, once: b
           firstClaim = false;
         }
         // 현재 파일은 신규 선점 한도와 분리해 처리한다.
-        const cleanupElapsed = await processClaim(queue, claim, stopping, resolveExtractor);
+        const cleanupElapsed = await processClaim(queue, claim, stopping, resolveExtractor, extractionRunner);
         cycle?.recordCleanup(cleanupElapsed);
         continue;
       }

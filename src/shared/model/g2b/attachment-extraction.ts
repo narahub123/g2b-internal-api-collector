@@ -5,8 +5,10 @@ import type { AttachmentDocument } from "./attachment-document";
 export type AttachmentExtractor = {
   format: string;
   version: string;
-  // 자식 진입점은 argv[2]로 임시 원본을 받고 IPC로 결과 또는 실패를 한 번 보낸다.
+  // 자식 진입점은 임시 원본 경로를 받아 IPC로 결과 또는 실패를 보낸다.
   entrypoint: string;
+  // 활성화하면 --worker 모드로 실행하고 파일 경로와 요청 식별자를 IPC로 전달한다.
+  reuseProcess?: boolean;
   maxBytes: number;
   timeoutMs: number;
   maxOldSpaceMiB: number;
@@ -37,6 +39,8 @@ const extractors = new Map<string, AttachmentExtractor>(supportedFormats.map((fo
   // 파서 또는 출력 방식이 바뀌면 저장 결과 재사용을 분리하도록 버전을 갱신한다.
   version: "kordoc/4.25.2 / document-v1",
   entrypoint: "scripts/attachment-kordoc-extract.cjs",
+  // 여러 파일이 한 프로세스의 OCR 엔진을 재사용하도록 설정한다.
+  reuseProcess: true,
   // 다운로드 단계에서 원본 크기를 50 MiB로 제한한다.
   maxBytes: 50 * 1024 * 1024,
   // 파싱이 끝나지 않으면 300초 뒤 자식 실행을 중단한다.
