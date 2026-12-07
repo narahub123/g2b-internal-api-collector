@@ -1,4 +1,3 @@
-import Link from "next/link";
 import type { CSSProperties } from "react";
 import { BUSINESS_API_KINDS } from "@/entities/business/model/business-apis";
 import {
@@ -8,7 +7,6 @@ import {
   formatBusinessNumber,
 } from "@/entities/business/model/business-display";
 import type { openBusinessInformation } from "@/server/g2b/repository/business-information";
-import { myPageMenuPath } from "@/shared/config/mypage";
 import { Accordion } from "@/shared/ui/accordion";
 import { Card, CardContent, CardHeader, CardTitle } from "@/shared/ui/card";
 import { DetailAccordionSection } from "@/shared/ui/g2b/DetailAccordionSection";
@@ -26,7 +24,7 @@ type BusinessDetailData = NonNullable<
 /**
  * 선택한 사업자의 저장 결과와 7종 수집 상태를 상세 화면으로 표시한다.
  * @param props 선택 사업자의 ID와 인가 후 조회한 업무 데이터.
- * @returns 여러 영역을 함께 열 수 있는 상세와 목록 링크.
+ * @returns 여러 영역을 함께 열 수 있는 사업자 상세.
  */
 export function BusinessDetail({
   businessId,
@@ -48,14 +46,6 @@ export function BusinessDetail({
   // 서버에서 가져온 결과를 아코디언 자식으로 전달해 열기 동작에 별도 요청이 필요 없게 한다.
   return (
     <div className="grid min-w-0 gap-4">
-      {/* 검색 조건이 없는 사업자 목록으로 명시적으로 돌아간다. */}
-      <Link
-        prefetch={false}
-        href={myPageMenuPath("business")}
-        className="w-fit text-sm font-medium hover:underline"
-      >
-        사업자 목록으로
-      </Link>
       <Card>
         <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex flex-col gap-2">

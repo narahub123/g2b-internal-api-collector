@@ -15,11 +15,11 @@ type AppNavigation = EventTarget & {
 };
 
 /**
- * 앱 내부의 직전 기록으로 가는 버튼과 일반 업무 목록 링크를 제공한다.
- * @param props.listHref 상세를 연 화면에 맞는 일반 업무 목록 주소.
- * @returns 두 화면에서 공유하는 상세 탐색 영역.
+ * 앱 내부의 직전 기록으로 가는 버튼과 선택적인 일반 업무 목록 링크를 제공한다.
+ * @param props.listHref 일반 업무 목록 주소. 생략하면 목록 링크를 표시하지 않는다.
+ * @returns 상세 탐색 영역 또는 표시할 버튼이 없으면 null.
  */
-export function DetailNavigation({ listHref }: { listHref: string }) {
+export function DetailNavigation({ listHref }: { listHref?: string }) {
   // 라우터는 브라우저의 실제 직전 기록으로 복귀하는 데 사용한다.
   const router = useRouter();
   // 같은 컴포넌트 인스턴스로 다른 상세에 이동한 경우에도 기록을 확인한다.
@@ -70,7 +70,9 @@ export function DetailNavigation({ listHref }: { listHref: string }) {
     router.back();
   }
 
-  // 일반 목록은 항상 제공하고 이전 버튼은 해당 경로의 기록이 확인된 뒤 표시한다.
+  // 표시할 탐색 버튼이 없으면 탐색 영역을 렌더링하지 않는다.
+  if (verifiedPath !== pathname && !listHref) return null;
+
   return (
     <nav aria-label="상세 페이지 이동" className="flex w-fit items-center gap-2">
       {verifiedPath === pathname && (
@@ -79,12 +81,14 @@ export function DetailNavigation({ listHref }: { listHref: string }) {
           <span className="hidden sm:inline">이전 페이지</span>
         </Button>
       )}
-      <Button asChild variant="outline">
-        <Link href={listHref} prefetch={false} aria-label="목록으로 이동" title="목록으로 이동">
-          <List aria-hidden="true" className="size-4" />
-          <span className="hidden sm:inline">목록으로 이동</span>
-        </Link>
-      </Button>
+      {listHref && (
+        <Button asChild variant="outline">
+          <Link href={listHref} prefetch={false} aria-label="목록으로 이동" title="목록으로 이동">
+            <List aria-hidden="true" className="size-4" />
+            <span className="hidden sm:inline">목록으로 이동</span>
+          </Link>
+        </Button>
+      )}
     </nav>
   );
 }
