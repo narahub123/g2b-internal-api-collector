@@ -25,7 +25,7 @@ export const noticeSortOptions = sortFields.flatMap(([field, label, desc, asc]) 
 
 export type NoticeListQuery = CollectionListQuery;
 
-/** 저장된 공고에 표시된 지역만 옵션으로 제공하고, 날짜와 금액의 입력 단위를 지정한다. */
+/** 서버가 제공한 참가가능지역과 상위 시·도를 옵션으로 표시하고, 날짜와 금액의 입력 단위를 지정한다. */
 export function noticeFilterDefinitions(regions: readonly string[], businesses: readonly ListOption[]): ListFilter[] {
   return [
     { id: "business", type: "multi-select", label: "업무구분", options: businesses },

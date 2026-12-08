@@ -64,15 +64,16 @@ test("희소한 번호 조각은 같은 스냅샷에서 공고 목록 후보를 
     const publicPage = await list.page(request, { excludeMockNotices: true });
     assert.deepEqual(publicPage.counts, { total: 0, collected: 0, uncollected: 0 });
     assert.deepEqual(publicPage.rows, []);
-    // 중복 지역을 가진 공고와 명시적으로 제한 없는 공고를 각각 한 건만 반환한다.
+    // 같은 공고의 복수 지역 매핑과 지역 제한 없음 매핑이 있는 후보를 비교한다.
     await client.executeMultiple(`
       UPDATE notices SET query_data = json_set(query_data,'$.fields.regions',json_array('서울','서울','경기')) WHERE number = 'SPECIALXYZ';
       UPDATE notices SET query_data = json_set(query_data,'$.fields.unrestrictedRegion',json('true')) WHERE number = 'COMMON0001';
     `);
     const region = { ...request, search: { field: "title", query: "" }, filters: { region: ["서울", "경기"] } };
     const regional = await list.page(region);
-    assert.deepEqual(regional.rows.map(({ number }) => number), ["COMMON0001", "SPECIALXYZ"]);
-    assert.equal(regional.counts.total, 2);
+    // 일치하는 공고를 한 번 세고 지역 제한 없음 공고는 제외한다.
+    assert.deepEqual(regional.rows.map(({ number }) => number), ["SPECIALXYZ"]);
+    assert.equal(regional.counts.total, 1);
     // 작은 후보 집합을 기존 건수와 페이지에서 공유해야 한다.
     assert.match(statement.sql, /candidate_keys AS MATERIALIZED/);
     // 흔한 지역은 제한된 탐색을 마친 뒤 기존 페이지 조회로 돌아간다.
@@ -84,13 +85,15 @@ test("희소한 번호 조각은 같은 스냅샷에서 공고 목록 후보를 
       // 지역을 교체하면 기존 후보에서는 새 지역의 공고를 제외한다.
       await db.execute(`UPDATE notices SET query_data = json_set(query_data,'$.fields.regions',json_array('부산'))
         WHERE number = 'SPECIALXYZ'`);
-      assert.deepEqual((await list.page(region)).rows.map(({number}) => number), ["COMMON0001"]);
+      // 변경된 스냅샷에는 요청 지역과 일치하는 공고가 없다.
+      assert.deepEqual((await list.page(region)).rows, []);
       throw new Error("지역 변경 롤백");
     }), /지역 변경 롤백/);
     // 실패한 변경 뒤에는 지역 후보와 공개 범위가 모두 복원돼야 한다.
     assert.deepEqual(await list.page(region), regional);
     const visibleRegion = await list.page(region, { excludeMockNotices: true });
-    assert.deepEqual(visibleRegion.rows.map(({number}) => number), ["COMMON0001"]);
+    // 공개 목록에서 일치하는 모의공고를 숨기면 표시할 공고가 없다.
+    assert.deepEqual(visibleRegion.rows, []);
     // 목록 키와 조각을 바꾼 쓰기 트랜잭션이 실패하면 두 데이터가 함께 복원되어야 한다.
     await assert.rejects(db.transaction(async () => {
       // 트랜잭션 안에서는 새 목록 키로 검색할 수 있다.

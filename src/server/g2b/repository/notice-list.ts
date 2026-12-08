@@ -27,6 +27,27 @@ const sortColumns = new Map([
   ["budget", "budget"],
 ]);
 
+// 시·도 전체 선택을 하위 지역으로 확장할 때 인정하는 공식 명칭을 관리한다.
+const provinceNames = new Set([
+  "서울특별시", "부산광역시", "대구광역시", "인천광역시", "광주광역시", "대전광역시", "울산광역시",
+  "세종특별자치시", "경기도", "강원특별자치도", "충청북도", "충청남도", "전북특별자치도",
+  "전라남도", "경상북도", "경상남도", "제주특별자치도",
+]);
+
+/**
+ * 저장된 지역명이 공식 시·도명 뒤에 공백과 세부 지역을 포함하면 상위 시·도를 반환한다.
+ * @param region 수집 원본에서 분리한 참가가능지역 이름.
+ * @returns 공식 시·도 아래의 지역이면 해당 시·도명, 독립 선택지이면 undefined.
+ */
+function parentProvince(region: string): string | undefined {
+  // 공백 경계가 없으면 약칭이나 붙여 쓴 명칭을 기존 개별 선택지로 취급한다.
+  const separator = region.indexOf(" ");
+  // 첫 공백 앞의 전체 문자열만 공식 명칭과 대조한다.
+  const province = separator > 0 ? region.slice(0, separator) : undefined;
+  // 정식 명칭으로 시작하는 하위 지역만 시·도 선택에 연결한다.
+  return province && provinceNames.has(province) ? province : undefined;
+}
+
 /** 나라장터 지역 제한 문구를 중복 없는 선택지로 나눈다. */
 export function regionsFrom(raw: unknown) {
   const value = cleanText(raw);
@@ -106,6 +127,18 @@ export function openNoticeList(db: G2bDatabase) {
     WHERE kind = ? AND (CASE WHEN ? THEN visible ELSE total END) > 0
     ORDER BY ${regionOrder}
   `);
+  /**
+   * 목록과 같은 공개 범위에서 저장된 참가가능지역명만 읽는다.
+   * @param excludeMockNotices 모의공고에서만 쓰는 지역을 제외할지 여부.
+   * @returns 선택지 집계에 있는 원래 지역명 배열.
+   * @throws DB 조회 또는 선택지의 JSON 복원이 실패하면 오류를 전달한다.
+   */
+  async function storedRegions(excludeMockNotices: boolean): Promise<string[]> {
+    // 목록 선택지 집계에서 활성화된 지역의 JSON 문자열을 원래 이름으로 복원한다.
+    const rows = await choices.all("region", Number(excludeMockNotices));
+    // 조회 경로에서는 복원한 지역명으로만 하위 지역을 확장한다.
+    return rows.map(({ value }) => JSON.parse(String(value)));
+  }
   // 기존 선택지 집계가 읽지 않는 외자 전용 원본은 목록의 업무구분 인덱스로 존재 여부만 확인한다.
   const businessValue = postgres ? "(public.g2b_search_json(fields) ->> 'business')" : "json_extract(fields, '$.business')";
   // 사용자 목록에서는 기존과 같이 모의 공고를 업무구분 선택지에 포함하지 않는다.
@@ -139,13 +172,18 @@ export function openNoticeList(db: G2bDatabase) {
         .sort((a, b) => a.label.localeCompare(b.label, "ko"));
     },
     /**
-     * 수집 상태에 관계없이 저장된 공고에서 명시적으로 표시되는 참가 가능 지역을 조회한다.
+     * 저장된 참가가능지역과 하위 지역으로부터 선택할 수 있는 공식 시·도를 조회한다.
      * @param options 사용자 목록을 구성할 때 모의공고의 지역을 제외할지 지정한다.
+     * @returns 표시 순서대로 중복을 제거한 지역 선택지.
      * @throws Turso에서 공고 자료를 읽지 못한 경우.
      */
     async regions({ excludeMockNotices = false }: NoticeListOptions = {}): Promise<string[]> {
-      // 원래 지역 이름을 복원하고 조회 순서대로 반환한다.
-      return (await choices.all("region", Number(excludeMockNotices))).map(({ value }) => JSON.parse(String(value)));
+      // 하위 지역만 저장되어 있어도 그 지역을 포함하는 공식 시·도를 선택할 수 있게 한다.
+      const regions = await storedRegions(excludeMockNotices);
+      // 기존 지역명과 합칠 상위 시·도 목록을 만든다.
+      const parents = regions.map(parentProvince).filter((region) => region !== undefined);
+      // 같은 선택지를 한 번만 표시하고 상위 지역도 지역명 순서에 맞춰 배치한다.
+      return [...new Set([...regions, ...parents])].sort((a, b) => a.localeCompare(b, "ko"));
     },
 
     /**
@@ -155,7 +193,7 @@ export function openNoticeList(db: G2bDatabase) {
      * @returns 범위를 벗어난 페이지는 마지막 페이지로 보정하며, 값 없는 행은 정렬 방향에 관계없이 뒤에 둔다.
      * @throws DB에서 검색 또는 집계에 실패한 경우.
      */
-    page<Public extends boolean = false>(
+    async page<Public extends boolean = false>(
       query: NoticeListQuery,
       { excludeMockNotices = false, publicView }: NoticeListOptions & { publicView?: Public } = {},
     ) {
@@ -200,14 +238,34 @@ export function openNoticeList(db: G2bDatabase) {
           values.push(budget.to);
         }
       }
+      // 다중 선택값을 그대로 보존해 시·군·구와 붙여 쓴 지역은 완전히 일치할 때만 조회한다.
       const selected = query.filters.region;
-      if (Array.isArray(selected) && selected.length) {
+      // 두 목록 조회 경로가 공유할 최종 지역명 집합을 준비한다.
+      const matchingRegions = new Set(Array.isArray(selected) ? selected : []);
+      // 시·도를 선택한 경우에만 저장된 하위 지역을 읽어 일치 범위를 확장한다.
+      if (Array.isArray(selected) && selected.some((region) => provinceNames.has(region))) {
+        // 목록의 모의공고 제외 범위와 같은 지역명 집계를 읽는다.
+        const regions = await storedRegions(excludeMockNotices);
+        // 모든 저장 지역에서 현재 선택한 시·도 소속 지역을 찾는다.
+        for (const region of regions) {
+          // 공식 시·도와 하위 지역의 공백 경계를 확인한다.
+          const province = parentProvince(region);
+          // 선택한 시·도의 하위 지역을 추가하고 중복 선택은 집합에서 흡수한다.
+          if (province && selected.includes(province)) matchingRegions.add(region);
+        }
+      }
+      // 두 SQL 조회에서 동일한 지역 배열을 바인딩한다.
+      const regionValues = [...matchingRegions];
+      // 지역 필터를 적용한 목록은 참가가능지역에 일치하는 공고만 조회한다.
+      if (regionValues.length) {
+        // 지역 배열의 원소가 선택 범위에 있는지 DB별 JSON 연산자로 확인한다.
         where.push(
           postgres
-            ? "((public.g2b_search_json(fields) ->> 'unrestrictedRegion') IN ('1', 'true') OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(public.g2b_search_json(fields) -> 'regions') WHERE value IN (SELECT value FROM jsonb_array_elements_text(?::jsonb))))"
-            : "(json_extract(fields, '$.unrestrictedRegion') = 1 OR EXISTS (SELECT 1 FROM json_each(fields, '$.regions') WHERE value IN (SELECT value FROM json_each(?))))",
+            ? "EXISTS (SELECT 1 FROM jsonb_array_elements_text(public.g2b_search_json(fields) -> 'regions') WHERE value IN (SELECT value FROM jsonb_array_elements_text(?::jsonb)))"
+            : "EXISTS (SELECT 1 FROM json_each(fields, '$.regions') WHERE value IN (SELECT value FROM json_each(?)))",
         );
-        values.push(JSON.stringify(selected));
+        // 확장된 지역명 집합을 하나의 조건값으로 전달한다.
+        values.push(JSON.stringify(regionValues));
       }
       const business = query.filters.business;
       if (Array.isArray(business) && business.length) {
@@ -233,8 +291,9 @@ export function openNoticeList(db: G2bDatabase) {
           (businessKeys) => queryNoticePage(db, query, { ...pageOptions, grams, candidateKeys: regionalKeys ?? businessKeys }),
         );
         // 지역 후보가 있으면 기존 지역 매핑을 먼저 사용한다.
-        if (Array.isArray(selected) && selected.length && !dateFiltered && !grams.length) {
-          return withNoticeRegionKeys(db, selected, page);
+        if (regionValues.length && !dateFiltered && !grams.length) {
+          // 일반 조회와 같은 지역명으로 후보를 줄인 뒤 최종 목록을 실행한다.
+          return withNoticeRegionKeys(db, regionValues, page);
         }
         // 지역 후보 없이 검색·날짜 또는 업무구분 경로를 평가한다.
         return page();

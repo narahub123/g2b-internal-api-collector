@@ -3,7 +3,7 @@ import type { G2bDatabase, SQLInputValue } from "./database";
 /**
  * 선택 지역의 매핑이 작을 때만 후보 키를 페이지 조회로 전달한다.
  * @param db 목록과 매핑을 함께 읽는 DB 연결.
- * @param regions 화면에서 선택한 지역 문자열.
+ * @param regions 시·도 하위 지역까지 확장한 참가가능지역 문자열.
  * @param run 희소 후보의 JSON 또는 기존 조회를 뜻하는 undefined로 목록을 실행하는 함수.
  * @returns 요청한 목록 조회 결과.
  * @throws 후보 탐색 또는 최종 목록 조회가 실패하면 오류를 전달한다.
@@ -20,15 +20,22 @@ export function withNoticeRegionKeys<T>(
       WHERE section = 'notices' AND scope = 'all'`).get();
     const limit = Math.min(256, Math.floor(Number(population?.total ?? 0) / 50));
     if (!limit) return run();
-    // 선택 지역을 JSON 배열로 바인딩하고 문자열 원소를 비교한다.
-    const regionsSql = db.dialect === "postgres" ? "jsonb_array_elements_text(?::jsonb)" : "json_each(?)";
-    // 중복 제거 전에 제한을 적용해 다중 지역 및 제한 없음이 많은 경우도 탐색 비용을 제한한다.
+    // 지역 선택이 후보 상한보다 넓으면 매핑을 탐색하는 대신 일반 조회로 판정한다.
+    if (regions.length >= limit) return run();
+    // PostgreSQL 플래너가 선택한 지역별 통계를 사용하도록 각 지역을 배열 원소로 바인딩한다.
+    // SQLite 호환 조회에서는 기존 JSON 배열 비교를 유지한다.
+    const postgres = db.dialect === "postgres";
+    // 후보 상한으로 배열 원소 수를 제한해 바인딩 크기를 제어한다.
+    const regionCondition = postgres
+      ? `region = ANY(ARRAY[${regions.map(() => "?").join(", ")}]::text[])`
+      : "region IN (SELECT value FROM json_each(?))";
+    // PostgreSQL은 지역명마다 바인딩하고 SQLite는 지역 배열을 JSON 값으로 바인딩한다.
+    const regionParameters = postgres ? regions : [JSON.stringify(regions)];
+    // 명시된 지역 매핑만 기존 복합 인덱스로 조회하고 중복 제거 전에 후보 탐색량을 제한한다.
     const matches = await db.prepare(`
-      SELECT number, revision, opening_revision FROM g2b_notice_region_keys WHERE kind = 0 AND region = ''
-      UNION ALL
       SELECT number, revision, opening_revision FROM g2b_notice_region_keys WHERE kind = 1
-        AND region IN (SELECT value FROM ${regionsSql})
-      LIMIT ?`).all(JSON.stringify(regions), limit);
+        AND ${regionCondition}
+      LIMIT ?`).all(...regionParameters, limit);
     // 상한에 도달하면 기존 지역 조건을 기존 정렬 경로에서 실행한다.
     if (matches.length >= limit) return run();
     // 최종 조회에서 매핑을 두 번 읽지 않도록 찾은 키를 묶어서 바인딩한다.

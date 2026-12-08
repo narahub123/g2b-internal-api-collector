@@ -173,10 +173,12 @@ test('입찰공고 조건은 페이지 조회 전에 적용하며 협정서 일�
     assert.deepEqual((await numbers({ field: 'number', q: 'missing', status: 'uncollected' })), ['MISSING']);
     assert.deepEqual((await numbers({ field: 'number', q: 'N01 - 000' })), ['N01']);
     const regionQuery = { region: ['경기도', '부산광역시'], sort: 'budget-asc' };
-    assert.deepEqual((await numbers({ ...regionQuery, business: ['03', '01'] })), ['N01', 'N02']);
-    assert.deepEqual((await numbers(regionQuery)), ['N01', 'N02', 'N04']);
+    // 업무구분을 함께 적용하거나 해제해도 선택 지역이 명시된 공고만 남는다.
+    assert.deepEqual((await numbers({ ...regionQuery, business: ['03', '01'] })), ['N01']);
+    assert.deepEqual((await numbers(regionQuery)), ['N01', 'N04']);
+    // 미수집 페이지에서도 집계는 동일한 지역 조건으로 계산한다.
     const noUncollected = (await page({ ...regionQuery, status: 'uncollected', page: '2' }));
-    assert.deepEqual(noUncollected.counts, { total: 3, collected: 3, uncollected: 0 });
+    assert.deepEqual(noUncollected.counts, { total: 2, collected: 2, uncollected: 0 });
     assert.deepEqual(noUncollected.rows, []);
     assert.equal(noUncollected.totalPages, 0);
     for (const status of ['total', 'collected', 'uncollected']) {
