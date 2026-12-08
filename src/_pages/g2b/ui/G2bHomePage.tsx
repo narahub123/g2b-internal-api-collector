@@ -66,6 +66,9 @@ export async function G2bHomePage({ searchParams }: { searchParams: Promise<Coll
             ? { section: list.section, regions: list.regions }
             : { section: list.section })}
         >
+          <p className="mb-2 text-sm text-muted-foreground">
+            총 {result.counts.collected.toLocaleString("ko-KR")}건
+          </p>
           {result.rows.length ? (
             <ul className="grid gap-2">
               {result.rows.map((row) => (
