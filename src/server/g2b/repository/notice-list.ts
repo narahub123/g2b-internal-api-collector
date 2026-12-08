@@ -190,12 +190,18 @@ export function openNoticeList(db: G2bDatabase) {
      * 검색·필터에 일치하는 수집 상태별 건수와 선택된 상태의 현재 페이지를 함께 조회한다.
      * @param query 정규화할 검색어, 필터, 정렬과 요청 페이지.
      * @param options 모의공고 제외 조건을 집계와 페이지에 적용하고 공개 목록이면 이력 필드를 생략한다.
+     * @param options.regionOptions 같은 요청과 공개 범위에서 읽은 지역 선택지. 생략하면 시·도 확장 시 집계를 조회한다.
      * @returns 범위를 벗어난 페이지는 마지막 페이지로 보정하며, 값 없는 행은 정렬 방향에 관계없이 뒤에 둔다.
      * @throws DB에서 검색 또는 집계에 실패한 경우.
      */
     async page<Public extends boolean = false>(
       query: NoticeListQuery,
-      { excludeMockNotices = false, publicView }: NoticeListOptions & { publicView?: Public } = {},
+      { excludeMockNotices = false, publicView, regionOptions }: NoticeListOptions & {
+        // 공개 목록에서는 관리자 이력 필드를 생략한다.
+        publicView?: Public;
+        // 같은 범위에서 조회한 선택지로 시·도 하위 지역을 확장한다.
+        regionOptions?: readonly string[];
+      } = {},
     ) {
       // 사용자 노출 범위와 별개로 검색 및 필터의 조건과 바인딩 값을 모은다.
       const where: string[] = [];
@@ -244,8 +250,8 @@ export function openNoticeList(db: G2bDatabase) {
       const matchingRegions = new Set(Array.isArray(selected) ? selected : []);
       // 시·도를 선택한 경우에만 저장된 하위 지역을 읽어 일치 범위를 확장한다.
       if (Array.isArray(selected) && selected.some((region) => provinceNames.has(region))) {
-        // 목록의 모의공고 제외 범위와 같은 지역명 집계를 읽는다.
-        const regions = await storedRegions(excludeMockNotices);
+        // 화면 요청에서 읽은 선택지를 재사용하고 직접 호출에서만 같은 범위의 집계를 조회한다.
+        const regions = regionOptions ?? await storedRegions(excludeMockNotices);
         // 모든 저장 지역에서 현재 선택한 시·도 소속 지역을 찾는다.
         for (const region of regions) {
           // 공식 시·도와 하위 지역의 공백 경계를 확인한다.

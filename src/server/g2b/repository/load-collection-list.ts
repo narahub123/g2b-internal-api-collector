@@ -45,8 +45,14 @@ export async function loadCollectionList<Public extends boolean = false>(
     const query = withStatus(parseOrderPlanListQuery(params, businesses));
     return { section, businesses, query, result: await attempts.orderPlanList.page(query), href: orderPlanListHref } as const;
   }
+  // 현재 목록의 공개 범위로 지역 선택지를 한 번 읽는다.
   const regions = await attempts.noticeList.regions(noticeOptions);
+  // 같은 공개 범위에서 업무구분 선택지를 준비한다.
   const businesses = await attempts.noticeList.businesses(noticeOptions);
+  // 화면에 제공한 선택지로 URL의 지역 및 업무구분 값을 검증한다.
   const query = withStatus(parseNoticeListQuery(params, regions, businesses));
-  return { section, regions, businesses, query, result: await attempts.noticeList.page(query, noticeOptions), href: noticeListHref } as const;
+  // 검증에 사용한 지역 선택지를 목록에도 전달해 시·도 확장에 재사용한다.
+  const result = await attempts.noticeList.page(query, { ...noticeOptions, regionOptions: regions });
+  // 기존 화면 데이터 형식과 페이지 링크 함수를 유지한다.
+  return { section, regions, businesses, query, result, href: noticeListHref } as const;
 }
