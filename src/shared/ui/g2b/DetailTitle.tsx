@@ -12,6 +12,8 @@ interface DetailTitleProps {
   title: string;
   subtitle: string;
   business?: G2bBusiness;
+  // 호출부에서 결정한 업무별 배지를 기존 업무구분 배지 뒤에 표시한다.
+  additionalBadges?: ReactNode;
   originalHref?: string;
   headingLevel?: "h1" | "h2";
   actions?: ReactNode;
@@ -24,13 +26,14 @@ interface DetailTitleProps {
  * 제목은 저장된 원본 문자열을 변경하지 않고 표시 시점에 HTML 엔티티를 디코딩한다.
  * 원본 주소가 제공되면 새 탭에서 열 수 있는 링크를 표시하며, 작업 버튼의 동작은 호출 측에서 관리한다.
  *
- * @param props 제목·보조 정보, 제목 수준, 원본 링크, 작업 버튼 및 관심 버튼
+ * @param props 제목·보조 정보, 추가 배지, 제목 수준, 원본 링크, 작업 버튼 및 관심 버튼
  * @returns 모바일과 데스크톱 배치가 적용된 상세 제목 영역
  */
 export function DetailTitle({
   title,
   subtitle,
   business,
+  additionalBadges,
   originalHref,
   headingLevel = "h2",
   actions,
@@ -50,6 +53,8 @@ export function DetailTitle({
           <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
             <span className="min-w-0 wrap-anywhere">{subtitle}</span>
             <BusinessBadge business={business} />
+            {/* 상세 업무에서 전달한 배지를 업무구분 배지 뒤에 표시한다. */}
+            {additionalBadges}
           </p>
         </div>
         {/* 원본 주소나 작업 요소가 없으면 빈 버튼 영역을 만들지 않는다. */}

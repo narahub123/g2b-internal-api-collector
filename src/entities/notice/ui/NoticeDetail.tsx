@@ -11,6 +11,7 @@ import type { AttachmentPreviewLookup } from "@/shared/model/g2b/attachment-extr
 import { AttachmentTable } from "@/shared/ui/g2b/AttachmentTable";
 import { DetailAccordionSection } from "@/shared/ui/g2b/DetailAccordionSection";
 import { DetailTitle } from "@/shared/ui/g2b/DetailTitle";
+import { LinkedInstitutionBadge } from "./LinkedInstitutionBadge";
 import { DetailInterest } from "@/features/g2b-interest/DetailInterest";
 import { resolveG2bBusiness } from "@/shared/lib/g2b/g2b-business";
 import { NoticeValue } from "./NoticeValue";
@@ -214,6 +215,8 @@ export async function NoticeDetail({
         title={notice.title}
         subtitle={`${number} / ${revision}`}
         business={resolveG2bBusiness(detail?.prcmBsneSeCd, detail?.prcmBsneSeNm)}
+        // 전용 상세로 저장된 공고의 제목에 연계기관 배지를 붙인다.
+        additionalBadges={notice.documents?.linkedInstitution === true ? <LinkedInstitutionBadge /> : undefined}
         originalHref={originalHref}
         actions={renderActions?.({ number, revision, methodCode })}
       />

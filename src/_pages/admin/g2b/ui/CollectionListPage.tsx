@@ -26,6 +26,7 @@ import {
 } from "./collection-count-labels";
 import { CollectionListItem } from "@/shared/ui/g2b/CollectionListItem";
 import { CollectionListLabel } from "@/shared/ui/g2b/CollectionListLabel";
+import { LinkedInstitutionBadge } from "@/entities/notice/ui/LinkedInstitutionBadge";
 import { CollectionFailureDetails } from "./CollectionFailureDetails";
 import { AdminPageHeading } from "./AdminPageHeading";
 
@@ -56,7 +57,10 @@ type DisplayRow = {
   savedItem?: Pick<
     CollectionOverview["saved"][number],
     "title" | "businessCode" | "businessLabel"
-  >;
+  > & {
+    // 입찰공고 저장 원본에서 조회한 연계기관 여부를 행에 전달한다.
+    linkedInstitution?: boolean;
+  };
   failure?: Pick<
     CollectionOverview["failures"][number],
     "id" | "startedAt" | "status" | "error" | "diagnostics"
@@ -247,6 +251,8 @@ function CollectionRows({
               title={savedItem?.title}
               businessCode={savedItem?.businessCode}
               businessLabel={savedItem?.businessLabel}
+              // 저장된 입찰공고에서 확인된 연계기관 배지를 업무구분 옆에 표시한다.
+              additionalBadges={section === "notices" && savedItem?.linkedInstitution === true ? <LinkedInstitutionBadge /> : undefined}
               uncollected={!savedItem}
             />
           </CollectionListItem>
