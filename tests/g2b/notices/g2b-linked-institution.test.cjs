@@ -59,6 +59,33 @@ for (const [unified, source, business, direct] of [
   });
 }
 
+// 지역값의 개수, 빈 순번 및 이전 저장본의 필드 누락에 따른 상세 표시를 확인한다.
+for (const [label, regions, expected] of [
+  ['세 지역', { odn1LmtLgdngNm: ' 서울특별시 ', odn2LmtLgdngNm: '경기도', odn3LmtLgdngNm: '인천광역시' }, '[서울특별시][경기도][인천광역시]'],
+  ['첫 지역만', { odn1LmtLgdngNm: '서울특별시' }, '[서울특별시]'],
+  ['뒤 두 지역만', { odn1LmtLgdngNm: ' ', odn2LmtLgdngNm: '경기도', odn3LmtLgdngNm: '인천광역시' }, '[경기도][인천광역시]'],
+  ['모두 빈값', { odn1LmtLgdngNm: '', odn2LmtLgdngNm: ' ', odn3LmtLgdngNm: null }, undefined],
+  ['모두 누락', {}, undefined],
+]) {
+  /** 외자 연계기관 상세의 입찰진행 필드에 지역값이 있을 때만 원본 순서로 표시되는지 확인한다. */
+  test(`연계기관 참가가능지역 표시: ${label}`, function verifyRegionDisplay() {
+    // 수집 당시의 원본 상세 맵을 화면의 표시 모델에 직접 전달한다.
+    const sections = getNoticeDisplay(
+      { dlUntyBidPbancM: { prcmBsneSeCd: '02', ...regions } },
+      { linkedInstitution: true },
+      undefined,
+    );
+    // 개찰장소부터 비고까지 확인해 참가가능지역의 값과 위치 및 빈 행 생략을 검증한다.
+    const tail = sections[1].fields.slice(expected === undefined ? -3 : -4);
+    assert.deepEqual(tail, [
+      { label: '개찰장소', value: '' },
+      ...(expected === undefined ? [] : [{ label: '참가가능지역', value: expected }]),
+      { label: '입찰자격', value: '' },
+      { label: '비고', value: '' },
+    ]);
+  });
+}
+
 // 검증을 거절해야 하는 필드와 통신 실패를 각각 독립적인 작업으로 실행한다.
 for (const [label, change] of [
   ['번호 불일치', { untyBidPbancNo: 'R26BM01076712' }],
