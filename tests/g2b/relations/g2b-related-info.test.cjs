@@ -244,7 +244,8 @@ test('발주계획 미존재 422는 공고를 정상 저장하고 재수집 성�
     const body = page.props.children.find((child) => child?.props?.notice);
     const html = await renderMarkup(createElement(body.type, { ...body.props, renderActions: undefined }));
     assert.match(html, /R26DD20928824/);
-    assert.match(html, /나라장터에서 해당 발주계획 정보를 찾을 수 없습니다\./);
+    assert.match(html, /title="나라장터에서 해당 발주계획 정보를 찾을 수 없습니다\."/);
+    assert.doesNotMatch(html, />나라장터에서 해당 발주계획 정보를 찾을 수 없습니다\.</);
     assert.doesNotMatch(html, /href="[^"]*order-plans\/R26DD20928824/);
   }
 

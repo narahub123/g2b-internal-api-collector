@@ -315,13 +315,12 @@ export async function NoticeDetail({
                                   <li key={index}>{item}</li>
                                 ))}
                               </ul>
+                            ) : label === "발주계획번호" ? (
+                              <span title={orderPlanUnavailable ? orderPlanUnavailableMessage : "아직 수집된 발주계획이 없습니다."}>
+                                <NoticeValue value={value} inline />
+                              </span>
                             ) : (
                               <NoticeValue value={value} />
-                            )}
-                            {label === "발주계획번호" && (
-                              <p className="text-muted-foreground">
-                                {orderPlanUnavailable ? orderPlanUnavailableMessage : "아직 수집된 발주계획이 없습니다."}
-                              </p>
                             )}
                             {priorSpecUnavailable && <p className="text-muted-foreground">{priorSpecUnavailableMessage}</p>}
                           </>
