@@ -165,6 +165,7 @@ const fieldFormats: Readonly<Record<string, G2bDisplayFormat>> = {
   dlvgdsTermNody: "integer",
   prchsDtlItemQty: "decimal",
   prchsDtlItemUprc: "decimal",
+  alotAmt: "decimal",
   bizAmt: "integer",
   alotBgtAmt: "integer",
   prspPrce: "integer",
