@@ -29,8 +29,11 @@ type PageOptions<Public extends boolean> = {
 // 공개 목록 행에는 수집 관리가 사용하는 이력 필드를 포함하지 않는다.
 type PublicNoticeRow = Omit<CollectionListRow, "id" | "startedAt" | "status" | "error" | "diagnostics">;
 
-// 조회 목적에 따라 화면이 소비할 행의 형태를 결정한다.
-type NoticeRow<Public extends boolean> = Public extends true ? PublicNoticeRow : CollectionListRow;
+// 조회 목적에 따른 입찰공고 목록 행에 저장 원본의 연계기관 여부를 붙인다.
+type NoticeRow<Public extends boolean> = (Public extends true ? PublicNoticeRow : CollectionListRow) & {
+  // 수집 원본에 불리언 플래그가 있는 공고에서만 true다.
+  linkedInstitution: boolean;
+};
 
 /**
  * 한 DB 스냅샷에서 건수를 읽고 보정된 페이지를 정한 뒤 해당 공고의 상세값을 붙인다.
@@ -138,6 +141,10 @@ export async function queryNoticePage<Public extends boolean = false>(
           AND opening_revision = paged.opening_revision ORDER BY id DESC LIMIT 1
       ) attempt ON TRUE`
     : "LEFT JOIN g2b_collection_attempts attempt ON attempt.id = paged.latest_id";
+  // 이미 조인한 원본의 JSON 불리언만 인정하고 미수집이나 플래그가 없는 행은 false로 표시한다.
+  const linkedInstitutionColumn = postgres
+    ? `COALESCE((public.g2b_search_json(saved.data) #> '{documents,linkedInstitution}') = 'true'::jsonb, FALSE) AS "linkedInstitution",`
+    : "";
   // 페이지, 원본, 관리자 이력을 한 문장에서 가져와 같은 시점의 결과를 반환한다.
   const sql = `WITH ${pageCtes}
     SELECT paged.number, paged.revision, paged.opening_revision AS "openingRevision",
@@ -147,6 +154,7 @@ export async function queryNoticePage<Public extends boolean = false>(
         ${postgres ? "public.g2b_search_json(saved.data) #>> '{payload,dlBidPbancM,prcmBsneSeCd}'" : "json_extract(saved.data, '$.payload.dlBidPbancM.prcmBsneSeCd')"}) AS TEXT) AS "businessCode",
       ${postgres ? "public.g2b_search_json(saved.data) #>> '{payload,dmItemMap,prcmBsneSeNm}'" : "json_extract(saved.data, '$.payload.dmItemMap.prcmBsneSeNm')"} AS "businessLabel",
       ${attemptColumns}
+      ${linkedInstitutionColumn}
       paged.sortValue AS "sortValue", totals.total, totals.collected, ${selected} AS "selectedCount"
     FROM totals LEFT JOIN paged ON TRUE
     LEFT JOIN notices saved ON paged.collected_at IS NOT NULL AND saved.number = paged.number AND saved.revision = paged.revision
@@ -157,7 +165,7 @@ export async function queryNoticePage<Public extends boolean = false>(
     : adaptiveBudget ? [...values, query.page, scope, ...values, ...values]
     : [...(where.length ? values : [scope]), ...values, query.page];
   const rows = await db.prepare(sql).all(...(rangePage?.args ?? args)) as
-    (CollectionListRow & { total: number; collected: number; selectedCount: number; sortValue: string | number | null })[];
+    (CollectionListRow & { linkedInstitution?: unknown; total: number; collected: number; selectedCount: number; sortValue: string | number | null })[];
   // 빈 페이지에도 집계가 한 행 남으므로 첫 행에서 페이지 범위를 계산한다.
   const [total, collected, selectedCount] = [rows[0].total, rows[0].collected, rows[0].selectedCount].map(Number);
   const totalPages = Math.ceil(selectedCount / pageSize);
@@ -167,6 +175,8 @@ export async function queryNoticePage<Public extends boolean = false>(
     page: Math.max(1, Math.min(query.page, totalPages)),
     totalPages,
     rows: rows.filter((row) => row.number !== null).map((row) => ({ ...row,
+      // 원본에서 표시 플래그를 읽을 수 없는 목록 행은 false로 통일한다.
+      linkedInstitution: row.linkedInstitution === true,
       ...(options.publicView ? {} : { id: row.id == null ? null : Number(row.id) }),
       sortValue: postgres && order === "budget" && row.sortValue != null ? Number(row.sortValue) : row.sortValue,
       total: Number(row.total), collected: Number(row.collected), selectedCount: Number(row.selectedCount) })) as

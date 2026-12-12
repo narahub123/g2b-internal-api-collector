@@ -1,11 +1,54 @@
 // 저장소와 외부 요청을 격리해 연계기관 공고 수집 및 표시를 검증한다.
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { initializeRepository } = require('../../helpers/g2b-test-setup.cjs');
+const { initializeRepository, renderMarkup } = require('../../helpers/g2b-test-setup.cjs');
 const { mockFetch, session, success } = require('../../helpers/g2b-test-fixtures.cjs');
 const { collectNotice } = require('../../../src/features/collect-g2b/api/notices');
 const { getNoticeDisplay, getNoticeAttachmentFiles } = require('../../../src/entities/notice/model/notice-display');
 const { repository, executeNoticeJob } = initializeRepository();
+
+/** 목록과 상세에서 업무구분 다음에 연계기관 배지가 표시되는지 확인한다. */
+test('입찰공고 목록과 상세의 연계기관 배지', async function verifyLinkedBadge() {
+  // 실제 제목과 목록 행 컴포넌트를 불러와 서버 렌더링 결과를 비교한다.
+  const { createElement } = require('react');
+  const { NoticeDetail } = require('../../../src/entities/notice/ui/NoticeDetail');
+  const { LinkedInstitutionBadge } = require('../../../src/entities/notice/ui/LinkedInstitutionBadge');
+  const { CollectionListLabel } = require('../../../src/shared/ui/g2b/CollectionListLabel');
+  const { CollectionListItem } = require('../../../src/shared/ui/g2b/CollectionListItem');
+
+  // 업무구분의 존재 여부와 관계없이 연계기관 플래그로 배지를 결정하는 세 사례를 검증한다.
+  for (const [businessCode, linkedInstitution] of [['01', true], [undefined, true], ['01', undefined]]) {
+    // 목록과 상세에 같은 공고를 전달하고 기존 식별자 및 링크도 함께 확인한다.
+    const title = '테스트 입찰공고';
+    const number = 'R26BM01076712';
+    const href = '/notices/R26BM01076712/000';
+    const list = await renderMarkup(createElement(CollectionListItem, { href },
+      createElement(CollectionListLabel, {
+        identifier: number, title, businessCode,
+        additionalBadges: linkedInstitution ? createElement(LinkedInstitutionBadge) : undefined,
+      })));
+    const detail = await renderMarkup(await NoticeDetail({
+      notice: {
+        title, number, revision: '000', collectedAt: '2026-01-03',
+        payload: { dlUntyBidPbancM: { prcmBsneSeCd: businessCode, untyBidPbancNo: number, untyBidPbancOrd: '000' } },
+        documents: { linkedInstitution },
+      },
+      links: {},
+    }));
+    // 목록 링크는 배지를 추가한 뒤에도 기존 주소를 가리켜야 한다.
+    assert.ok(list.includes(`href="${href}"`));
+    for (const markup of [list, detail]) {
+      // 제목, 기존 업무구분 배지, 연계기관의 노출 여부 및 배지 순서를 비교한다.
+      assert.ok(markup.includes(title));
+      assert.equal(markup.includes('data-business-code="01"'), Boolean(businessCode));
+      assert.equal(markup.includes('>연계기관</'), Boolean(linkedInstitution));
+      if (businessCode && linkedInstitution) {
+        // 업무구분과 연계기관이 함께 있으면 업무구분부터 읽혀야 한다.
+        assert.match(markup, /data-business-code="01"[\s\S]*>연계기관<\//);
+      }
+    }
+  }
+});
 
 // 내자는 통합번호 진입을, 외자는 연계기관 번호와 원본 차수로 진입하는 경로를 확인한다.
 for (const [unified, source, business, direct] of [
@@ -56,6 +99,33 @@ for (const [unified, source, business, direct] of [
     assert.deepEqual(sections.map(({ title }) => title), ['공고일반', '입찰진행', '관련금액', '첨부파일']);
     assert.equal(sections[0].fields.some(({ label }) => label === 'Bid Summary'), business === '02');
     assert.equal(sections[1].fields.some(({ label }) => label === '공동수급협정서 구성방식'), business === '01');
+  });
+}
+
+// 지역값의 개수, 빈 순번 및 이전 저장본의 필드 누락에 따른 상세 표시를 확인한다.
+for (const [label, regions, expected] of [
+  ['세 지역', { odn1LmtLgdngNm: ' 서울특별시 ', odn2LmtLgdngNm: '경기도', odn3LmtLgdngNm: '인천광역시' }, '[서울특별시][경기도][인천광역시]'],
+  ['첫 지역만', { odn1LmtLgdngNm: '서울특별시' }, '[서울특별시]'],
+  ['뒤 두 지역만', { odn1LmtLgdngNm: ' ', odn2LmtLgdngNm: '경기도', odn3LmtLgdngNm: '인천광역시' }, '[경기도][인천광역시]'],
+  ['모두 빈값', { odn1LmtLgdngNm: '', odn2LmtLgdngNm: ' ', odn3LmtLgdngNm: null }, undefined],
+  ['모두 누락', {}, undefined],
+]) {
+  /** 외자 연계기관 상세의 입찰진행 필드에 지역값이 있을 때만 원본 순서로 표시되는지 확인한다. */
+  test(`연계기관 참가가능지역 표시: ${label}`, function verifyRegionDisplay() {
+    // 수집 당시의 원본 상세 맵을 화면의 표시 모델에 직접 전달한다.
+    const sections = getNoticeDisplay(
+      { dlUntyBidPbancM: { prcmBsneSeCd: '02', ...regions } },
+      { linkedInstitution: true },
+      undefined,
+    );
+    // 개찰장소부터 비고까지 확인해 참가가능지역의 값과 위치 및 빈 행 생략을 검증한다.
+    const tail = sections[1].fields.slice(expected === undefined ? -3 : -4);
+    assert.deepEqual(tail, [
+      { label: '개찰장소', value: '' },
+      ...(expected === undefined ? [] : [{ label: '참가가능지역', value: expected }]),
+      { label: '입찰자격', value: '' },
+      { label: '비고', value: '' },
+    ]);
   });
 }
 

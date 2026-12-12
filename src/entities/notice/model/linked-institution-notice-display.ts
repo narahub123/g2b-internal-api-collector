@@ -24,7 +24,7 @@ function publicUrl(value: unknown) {
 }
 
 /**
- * 연계기관 상세를 원본 필드 순서와 업무별 노출 조건으로 변환한다.
+ * 연계기관 상세를 원본 필드 순서와 업무별 노출 조건으로 변환하고, 참가가능지역은 값이 있을 때 표시한다.
  * @param detail 연계기관 API가 반환한 원본 공고 맵.
  * @param displayValue 공용 공고 표시값 변환기.
  * @returns 공고일반, 입찰진행, 관련금액, 첨부파일 섹션.
@@ -44,6 +44,23 @@ export function getLinkedInstitutionNoticeSections(
   const announcement = publicUrl(detail.linkInstPbncUrl) ?? institution;
   const summary = publicUrl(detail.engPbncUrl);
 
+  // 원본의 세 지역 필드를 순번대로 읽고 값이 있는 지역만 대괄호로 감싸 연결한다.
+  const participatingRegions = [detail.odn1LmtLgdngNm, detail.odn2LmtLgdngNm, detail.odn3LmtLgdngNm]
+    .map(
+      /**
+       * 각 순번의 지역을 독립적으로 변환해 표시 문자열을 구성한다.
+       * @param value 해당 순번의 원본 지역명.
+       * @returns 대괄호로 감싼 지역명 또는 연결 시 생략할 빈 문자열.
+       */
+      function formatRegion(value) {
+        // 공용 표시값 변환 후 지역명 앞뒤의 공백을 제거한다.
+        const region = displayValue(value)?.trim();
+        // 빈 순번은 대괄호를 남기지 않고 연결에서 생략한다.
+        return region ? `[${region}]` : "";
+      },
+    )
+    .join("");
+
   /**
    * 원본 화면의 정적 라벨과 표시값을 유지하고 필요한 형식을 적용한다.
    * @param definitions 섹션에서 사용할 필드 목록과 표시 순서.
@@ -59,7 +76,7 @@ export function getLinkedInstitutionNoticeSections(
     });
   }
 
-  // 공고기관과 공고서는 원본 라벨 위치에 링크를 제공하며 참가가능지역은 원본과 같이 숨긴다.
+  // 공고기관과 공고서는 원본 라벨 위치에 링크를 제공한다.
   return [
     { title: "공고일반", fields: [
       ...fixedFields([
@@ -77,17 +94,22 @@ export function getLinkedInstitutionNoticeSections(
       ...fixedFields([["rbidPrmsYnNm", "재입찰"], ["crdrNm", "채권자명"]]),
       ...(bidSummary ? [{ label: "Bid Summary", value: displayValue(detail.engPbncUrl) ?? "", href: summary }] : []),
     ] },
-    { title: "입찰진행", fields: fixedFields([
-      ["slprRcptBgngDt", "입찰서접수 개시일시", "dateTime"], ["slprRcptDdlnDt", "입찰서접수 마감일시", "dateTime"],
-      ["onbsPrnmntDt", "개찰일시", "dateTime"], ["bidPrqfRegDdlnDt", "입찰참가자격 등록마감일시", "dateTime"],
-      ...(jointBid ? [
-        ["jintSyddCmnMthoNm", "공동수급협정서 구성방식"], ["jsagrSbmsnDdlnDt", "공동수급협정서 마감일시", "dateTime"],
-      ] as const : []),
-      ...(siteExplanation ? [
-        ["fildDscrPlacNm", "현장(과업)설명장소"], ["fildDscrDt", "현장(과업)설명일시", "dateTime"],
-      ] as const : []),
-      ["onbsPlacNm", "개찰장소"], ["bidQlfcCn", "입찰자격"], ["rmrkCn", "비고"],
-    ]) },
+    { title: "입찰진행", fields: [
+      ...fixedFields([
+        ["slprRcptBgngDt", "입찰서접수 개시일시", "dateTime"], ["slprRcptDdlnDt", "입찰서접수 마감일시", "dateTime"],
+        ["onbsPrnmntDt", "개찰일시", "dateTime"], ["bidPrqfRegDdlnDt", "입찰참가자격 등록마감일시", "dateTime"],
+        ...(jointBid ? [
+          ["jintSyddCmnMthoNm", "공동수급협정서 구성방식"], ["jsagrSbmsnDdlnDt", "공동수급협정서 마감일시", "dateTime"],
+        ] as const : []),
+        ...(siteExplanation ? [
+          ["fildDscrPlacNm", "현장(과업)설명장소"], ["fildDscrDt", "현장(과업)설명일시", "dateTime"],
+        ] as const : []),
+        ["onbsPlacNm", "개찰장소"],
+      ]),
+      // 업무구분과 관계없이 표시할 지역명이 있으면 개찰장소 다음에 행을 추가한다.
+      ...(participatingRegions ? [{ label: "참가가능지역", value: participatingRegions }] : []),
+      ...fixedFields([["bidQlfcCn", "입찰자격"], ["rmrkCn", "비고"]]),
+    ] },
     { title: "관련금액", fields: fixedFields([
       ["bgtAmt", construction ? "공사예정금액" : "배정예산", "integer"], ["bidPrspPrce", "추정가격", "integer"],
       ...(construction ? [

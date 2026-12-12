@@ -28,13 +28,59 @@ test("PostgreSQL 공고 목록은 공개 조회와 관리자 이력을 분리한
   const options = { where: [], values: [], order: "posted", ascending: false, excludeMockNotices: true, grams: [] };
   const result = await queryNoticePage(db, { status: "collected", page: 1 }, { ...options, publicView: true });
   assert.doesNotMatch(calls.at(-1), /latest_id|g2b_collection_attempts|attempt\.diagnostics/);
+  // 공개 목록은 이미 연결된 저장 원본에서 연계기관의 불리언 값만 읽는다.
+  assert.match(calls.at(-1), /saved\.data\) #> '\{documents,linkedInstitution\}'\) = 'true'::jsonb/);
   assert.equal(Object.hasOwn(result.rows[0], "id"), false);
   for (const [page, where, values] of [[1, [], []], [10000, [], []], [10000, ["posted >= ?"], ["2026-01-01"]]]) {
     const admin = await queryNoticePage(db, { status: "total", page },
       { ...options, ascending: true, excludeMockNotices: false, where, values });
     assert.doesNotMatch(calls.at(-1), /latest_id/);
+    // 관리자 목록과 날짜별 조회도 같은 위치에서 연계기관 값을 읽는다.
+    assert.match(calls.at(-1), /AS "linkedInstitution"/);
     assert.match(calls.at(-1), /LEFT JOIN LATERAL[\s\S]+ORDER BY id DESC LIMIT 1/);
     assert.equal(admin.rows[0].id, 42);
+  }
+});
+
+/** 실제 PostgreSQL에서 연계기관 원본 표시 값이 관리자와 공개 목록에 동일하게 전달되는지 확인한다. */
+test("PostgreSQL 공고 목록은 저장 원본의 연계기관 여부를 반환한다", { skip: !testUrl }, async function verifyLinkedInstitution(t) {
+  // 프로젝트 마이그레이션을 적용한 격리 DB를 준비한다.
+  const localUrl = await createPostgresTestDatabase(t, testUrl);
+  const { Pool } = require("pg");
+  const { PostgresDatabase } = require("../../../src/server/g2b/repository/postgres-database");
+  const { G2bDatabase } = require("../../../src/server/g2b/repository/database");
+  const { queryNoticePage } = require("../../../src/server/g2b/repository/notice-list-page");
+  // 목록 조회와 픽스처 등록에 같은 격리 연결을 사용한다.
+  const pool = new Pool({ connectionString: localUrl });
+  try {
+    // 연계기관, 일반, 과거 저장본과 문자열 플래그를 구분한다.
+    await pool.query(`INSERT INTO notices (number, revision, collected_at, data, query_data) VALUES
+      ('LINKED', '000', '2026-01-03', '{"documents":{"linkedInstitution":true}}', '{}'),
+      ('NORMAL', '000', '2026-01-03', '{"documents":{"linkedInstitution":false}}', '{}'),
+      ('LEGACY', '000', '2026-01-03', '{}', '{}'),
+      ('TEXT', '000', '2026-01-03', '{"documents":{"linkedInstitution":"true"}}', '{}')`);
+    // 저장 원본이 없는 수집 시도를 추가해 관리자 목록의 미수집 행을 검증한다.
+    await pool.query(`INSERT INTO g2b_collection_attempts (section, number, revision, opening_revision, input, started_at)
+      VALUES ('notices', 'PENDING', '000', '', '{}', '2026-01-03')`);
+    // 실제 화면과 같은 관리자 전체 및 공개 수집 목록을 조회한다.
+    const db = new G2bDatabase(new PostgresDatabase(pool));
+    const options = { where: [], values: [], order: "posted", ascending: false, excludeMockNotices: false, grams: [] };
+    const admin = await queryNoticePage(db, { status: "total", page: 1 }, options);
+    const published = await queryNoticePage(db, { status: "collected", page: 1 }, { ...options, publicView: true });
+    // 불리언 true가 들어 있는 공고에만 표시 값이 설정되어야 한다.
+    for (const { rows } of [admin, published]) {
+      // 정렬 조건과 무관하게 번호별 표시 값을 비교한다.
+      const flags = Object.fromEntries(rows.map(
+        /** @param row 목록 행. @returns 공고번호와 표시 값의 쌍. */
+        function flagByNumber(row) { return [row.number, row.linkedInstitution]; },
+      ));
+      assert.deepEqual(flags, rows === admin.rows
+        ? { LINKED: true, NORMAL: false, LEGACY: false, TEXT: false, PENDING: false }
+        : { LINKED: true, NORMAL: false, LEGACY: false, TEXT: false });
+    }
+  } finally {
+    // 성공 여부와 관계없이 격리 DB 연결을 종료한다.
+    await pool.end();
   }
 });
 

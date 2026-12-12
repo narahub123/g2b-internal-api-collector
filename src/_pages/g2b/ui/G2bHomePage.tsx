@@ -4,6 +4,7 @@ import { G2B_SECTIONS } from "@/shared/config/g2b-sections";
 import { formatCollectionIdentifier, type CollectionSearchParams } from "@/shared/model/g2b/collection-list-query";
 import { CollectionListItem } from "@/shared/ui/g2b/CollectionListItem";
 import { CollectionListLabel } from "@/shared/ui/g2b/CollectionListLabel";
+import { LinkedInstitutionBadge } from "@/entities/notice/ui/LinkedInstitutionBadge";
 import { CollectionQueryView } from "@/shared/ui/g2b/CollectionQueryView";
 import { G2bSectionNav } from "@/shared/ui/g2b/G2bSectionNav";
 import { ServiceMain } from "@/shared/ui/ServiceMain";
@@ -81,6 +82,9 @@ export async function G2bHomePage({ searchParams }: { searchParams: Promise<Coll
                     title={row.title}
                     businessCode={row.businessCode}
                     businessLabel={row.businessLabel}
+                    // 입찰공고 목록의 저장 원본에서 확인한 연계기관 여부를 표시한다.
+                    additionalBadges={section === "notices" && "linkedInstitution" in row && row.linkedInstitution === true
+                      ? <LinkedInstitutionBadge /> : undefined}
                   />
                 </CollectionListItem>
               ))}
