@@ -32,6 +32,12 @@ export function getTechnicalServiceSections(payload: Record<string, unknown>, he
   const central = detail.prcmMthoSeCd === "조020001";
   const regionLimited = detail.rgnLmtYn === "Y";
   const licenseLimited = detail.lcnsLmtYn === "Y";
+  // 공동수급 구성방식 코드가 비어 있으면 지역제한 안내 문구를 치환한다.
+  const rgnLmtGuidCn =
+    detail.jintSyddCmnMthoCd === "" &&
+    typeof detail.rgnLmtGuidCn === "string"
+      ? detail.rgnLmtGuidCn.replace("단독으로 입찰", "입찰")
+      : detail.rgnLmtGuidCn;
   // 낙찰방법과 세부기준에 따라 신청서 및 평가 섹션을 선택한다.
   const qualified = detail.scsbdMthdCd === "낙030001";
   const tp = qualified && detail.tpSrngTrgtYn === "Y";
@@ -104,7 +110,7 @@ export function getTechnicalServiceSections(payload: Record<string, unknown>, he
       ]),
     ] },
     { title: "입찰자격", nestedTable: allowedLicenses.rows.length ? allowedLicenses : undefined, fields: [
-      ...fields(detail, [
+      ...fields({ ...detail, rgnLmtGuidCn }, [
         ["rgnLmtYnNm", "지역제한여부"], ["rgnLmtCn", "참가가능지역", regionLimited], ["rgnLmtGuidCn", " ", regionLimited],
         ["lcnsLmtYnNm", "업종제한여부"], ["intpLmtCn", "업종사항제한", licenseLimited],
         ["bdngAmtRangLmtYnNm", "투찰금액상한 제한여부", central], ["prfmncLmtYnNm", "실적제한여부"],
