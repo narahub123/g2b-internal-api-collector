@@ -138,3 +138,30 @@ test('기술용역 표시 규칙은 전용 수집 자료에만 적용한다', ()
   assert.ok(legacy.some(({ title }) => title === '공고일반'));
   assert.ok(legacy.every(({ title }) => title !== '평가(SOQ)' && title !== '담당자정보 목록'));
 });
+
+/** 공동수급 구성방식에 따른 지역제한 안내 문구 치환을 검증한다. */
+test('기술용역 지역제한 안내 문구는 공동수급 구성방식에 따라 치환한다', async (t) => {
+  // 공동수급 구성방식과 안내 문구에 따른 표시 결과를 검증한다.
+  const cases = [
+    { name: '공동수급 구성방식 없음', code: '', guide: '단독으로 입찰', expected: '입찰' },
+    { name: '공동수급 구성방식 있음', code: '공500005', guide: '단독으로 입찰', expected: '단독으로 입찰' },
+    { name: '치환 대상 문구 없음', code: '', guide: '입찰', expected: '입찰' },
+    { name: '안내 문구 없음', code: '', guide: null, expected: undefined },
+  ];
+  for (const scenario of cases) {
+    await t.test(scenario.name, () => {
+      const payload = {
+        dmItemMap: {
+          prcmBsneSeCd: '05', rgnLmtYn: 'Y', rgnLmtYnNm: '지역제한',
+          jintSyddCmnMthoCd: scenario.code, rgnLmtGuidCn: scenario.guide,
+        },
+      };
+      // 전용 표시 모델의 안내 문구와 원본 값 보존을 확인한다.
+      const display = getNoticeDisplay(payload, { technicalService: true }, () => undefined);
+      const section = display.find(({ title }) => title === '입찰자격');
+      assert.ok(section);
+      assert.equal(section.fields.find(({ label }) => label === ' ')?.value, scenario.expected);
+      assert.equal(payload.dmItemMap.rgnLmtGuidCn, scenario.guide);
+    });
+  }
+});
