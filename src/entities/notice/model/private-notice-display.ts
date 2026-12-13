@@ -25,6 +25,8 @@ type Table = {
   title: string;
   columns: string[];
   rows: Cell[][];
+  /** 기존 순번만 있던 행도 표의 표시 근거로 사용한다. */
+  hasSequenceContent?: boolean;
   note?: string;
 };
 type Section = Group | Table;
@@ -54,14 +56,26 @@ function group(title: string, fields: [string | undefined, unknown][]): Group {
   };
 }
 
-/** 원본 목록의 행과 지정된 열 정의를 이용해 표시용 표를 구성한다. */
-function columnTable(title: string, input: unknown, columns: Column[]): Table {
+/**
+ * 원본 목록을 지정된 순서의 데이터 열로 변환하고 기존 행 표시 조건을 보존한다.
+ * @param title 화면에 표시할 표 제목.
+ * @param input 원본 목록 데이터.
+ * @param columns 값 변환을 포함한 데이터 열 정의.
+ * @param keepSequenceRows 기존 순번만으로도 표시되던 행을 보존할 때 참.
+ * @returns 공통 표에 전달할 데이터 열과 행.
+ */
+function columnTable(title: string, input: unknown, columns: Column[], keepSequenceRows = false): Table {
+  // 원본 순서에 따라 데이터 열과 셀 표시값을 구성한다.
+  const sourceRows = rows(input);
+  // 순번 열을 제외한 표시 모델을 반환한다.
   return {
     title,
     columns: columns.map(([label]) => label),
-    rows: rows(input).map((row, index) =>
+    hasSequenceContent: keepSequenceRows && sourceRows.length > 0,
+    rows: sourceRows.map((row) =>
       columns.map(([, key, format]) => {
-        const raw = key === "#" ? String(index + 1) : value(row[key]);
+        // 원본 데이터값에 기존 열별 표시 형식을 적용한다.
+        const raw = value(row[key]);
         return { value: format ? format(raw, row) : raw };
       }),
     ),
@@ -147,7 +161,6 @@ function attachmentHref(number: string, revision: string, seq: string) {
 /** 민간공고 상세의 업무코드에 따라 물품·공사·용역 표의 열을 선택한다. */
 const itemColumns: Record<string, Column[]> = {
   조070001: [
-    ["No", "#"],
     ["품명", "ibxItemCfnm"],
     ["수량", "ibxCvlnPbancQty", (v) => amount(v)],
     ["단위", "sbxPrchsDtlItemUntVal"],
@@ -156,13 +169,11 @@ const itemColumns: Record<string, Column[]> = {
     ["인도조건", "sbxDevyCndtCd"],
   ],
   조070004: [
-    ["No", "#"],
     ["공사명", "ibxCstrnNm"],
     ["준공기한", "calCmcnTermYmd", (v) => formatG2bDisplayDate(v, "date")],
     ["공사현장명", "ibxCntstNm"],
   ],
   조070002: [
-    ["No", "#"],
     ["용역명", "ibxSrvNm"],
     ["완수기한", "calFlmtTermYmd", (v) => formatG2bDisplayDate(v, "date")],
     ["용역현장명", "ibxSrstNm"],
@@ -321,7 +332,7 @@ export function getPrivateNoticeDisplay(
                 (input) => (input ? code("인01PN007", input) : "선택"),
               ]
             : column,
-        ),
+        ), true,
       ),
     );
   if (
@@ -330,7 +341,6 @@ export function getPrivateNoticeDisplay(
   ) {
     sections.push(
       columnTable("지명경쟁업체", raw.bidPstmNomnEtpsList, [
-        ["No", "#"],
         [
           "사업자등록번호",
           "ibxBzmnRegNo",
@@ -338,7 +348,7 @@ export function getPrivateNoticeDisplay(
         ],
         ["조달업체명", "ibxGrpNm"],
         ["대표자명", "ibxRprsvNm"],
-      ]),
+      ], true),
     );
   }
   if (detail.scsbdMthdCd === "낙030001")
@@ -408,10 +418,9 @@ export function getPrivateNoticeDisplay(
   ]);
   if (showLicenseDetails) {
     const license = columnTable("투찰가능한업종", raw.dmLcnsLmtPrmsIntpList, [
-      ["No", "#"],
       ["투찰가능한업종", "lmtIntpNm"],
       ["허용업종", "bidPrmsIntpNm"],
-    ]);
+    ], true);
     license.note =
       "업종명을 클릭시 관련 근거법령을 조회하실수 있습니다. []안의 업종제한은 시스템상에 입력된 제한사항으로 공고서와 상이할 수도 있습니다. 입찰에 참여하시기 전에 반드시 공고서를 숙지하여 정확한 제한 업종을 확인하시기 바랍니다. 아래는 제한된 업종에 대해 투찰가능한 허용업종 상황을 보여줍니다. 확인하시기 바랍니다.";
     generalLimits.nestedTable = license;

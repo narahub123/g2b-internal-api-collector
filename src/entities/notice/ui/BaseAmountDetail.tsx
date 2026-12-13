@@ -10,8 +10,7 @@ import type { Notice } from "../model/types";
 import { BaseAmountHelp } from "./BaseAmountDisclosure";
 import { NoticePostsSection } from "./NoticePostsSection";
 import { NoticeValue } from "./NoticeValue";
-
-type BaseAmountView = ReturnType<typeof getBaseAmountDisplay>;
+import { NoticeTable } from "./NoticeTable";
 
 const cellStyle = "min-w-20 px-3 py-2";
 const partLabels = { detail: "기초금액 상세", posts: "공지사항", adjustment: "조사금액 조정사유서" };
@@ -24,35 +23,6 @@ const sectionGroups = [
   ["tag1"],
   ["prcmBsneSe5", "prcmBsneSe6"],
 ];
-
-/** 원본의 물품 기초금액 표를 입찰분류와 금액·비고 순서로 표시한다. */
-function BaseAmountGrid({ rows }: { rows: BaseAmountView["rows"] }) {
-  return (
-    <div className="overflow-x-auto rounded-md border">
-      <table className="w-full text-left text-sm" aria-label="입찰분류별 기초금액">
-        <thead className="bg-secondary">
-          <tr>
-            {["No", "입찰분류", "기초금액", "참고사항"].map((label) => (
-              <th key={label} scope="col" className="whitespace-nowrap px-3 py-2">{label}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.length ? rows.map((row, index) => (
-            <tr key={index} className="border-t align-top">
-              <td className={cellStyle}>{index + 1}</td>
-              <td className={cellStyle}>{row.bidClsfNo}</td>
-              <td className={cellStyle}>
-                {row.bsamt}원{row.bsamtKor && <span className="ml-2">({row.bsamtKor})</span>}
-              </td>
-              <td className={cellStyle}><NoticeValue value={row.rmrkCn} /></td>
-            </tr>
-          )) : <tr><td className="p-3 text-center" colSpan={4}>데이터가 없음</td></tr>}
-        </tbody>
-      </table>
-    </div>
-  );
-}
 
 function tableRowGroups(children: BaseAmountNode[]): BaseAmountNode[][] {
   const groups: BaseAmountNode[][] = [];
@@ -105,7 +75,15 @@ export function BaseAmountDetail({ notice, previewLookup }: {
       ?.map((child, index) => <Fragment key={child.id ?? index}>{render(child)}</Fragment>);
     switch (node.kind) {
       case "posts": return posts;
-      case "grid": return <BaseAmountGrid rows={view.rows} />;
+      // 원본 금액 서식과 참고사항을 유지하고 목록 순번은 공통 표에 위임한다.
+      case "grid": return <NoticeTable title="입찰분류별 기초금액"
+        columns={["입찰분류", "기초금액", "참고사항"]}
+        rows={view.rows.map((row) => [
+          { content: row.bidClsfNo },
+          { content: <>{row.bsamt}원{row.bsamtKor && <span className="ml-2">({row.bsamtKor})</span>}</> },
+          { value: row.rmrkCn },
+        ])}
+      />;
       case "table": {
         const groups = tableRowGroups(node.children ?? []);
         if (!groups.length) return null;

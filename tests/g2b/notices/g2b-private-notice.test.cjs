@@ -58,6 +58,21 @@ test('민간공고 21~24는 원본 상세 API를 사용하고 응답을 보존�
     // 펼침 상세의 연락처는 남고 값이 없는 나머지 하위 항목은 숨긴다.
     assert.match(html, />상세보기<[\s\S]*>연락처<[\s\S]*>02-123-4567</);
     assert.doesNotMatch(html, />담당부서<|>담당자<|>이메일<|>배정예산<|>기준금액</);
+    // 데이터가 없는 중첩 표는 숨기고 업종 제한 안내만 유지한다.
+    assert.match(html, /업종명을 클릭시 관련 근거법령/);
+    assert.doesNotMatch(html, /aria-label="투찰가능한업종"|데이터가 없음/);
+    // 업종 데이터가 있는 관리자 상세에서는 중첩 표에도 공통 순번이 생성된다.
+    if (page === admin) {
+      // 수집된 원본은 수정하지 않고 화면 테스트에만 업종 행을 추가한다.
+      const notice = { ...body.props.notice, payload: { ...body.props.notice.payload,
+        result: { ...result, dmLcnsLmtPrmsIntpList: [{ lmtIntpNm: '제한업종' }, { bidPrmsIntpNm: '허용업종' }] } } };
+      // 중첩 표에 헤더가 한 번만 출력되고 번호가 데이터 순서를 따르는지 확인한다.
+      const nestedHtml = await renderMarkup(createElement(body.type, { ...body.props, notice, renderActions: undefined }));
+      const table = nestedHtml.match(/<table[^>]*aria-label="투찰가능한업종"[\s\S]*?<\/table>/)?.[0];
+      assert.ok(table);
+      assert.equal([...table.matchAll(/>No<\/th>/g)].length, 1);
+      assert.deepEqual([...table.matchAll(/<tr[^>]*><td[^>]*>(\d+)<\/td>/g)].map(([, number]) => number), ['1', '2']);
+    }
   }
 });
 
@@ -80,7 +95,8 @@ test('민간공고는 원본 조건에 따라 표시하고 빈 필드와 업무�
     assert.ok(!titles.includes(title));
   }
   const items = sections.find(({ title }) => title === '입찰상세내역');
-  assert.deepEqual(items.columns, ['No', '공사명', '준공기한', '공사현장명']);
+  // 화면 공통 순번을 제외한 데이터 열만 모델에 남는다.
+  assert.deepEqual(items.columns, ['공사명', '준공기한', '공사현장명']);
   assert.deepEqual(items.rows, []);
   assert.equal(sections.find(({ title }) => title === '공고일반').fields.find(({ label }) => label === '문서번호').value, '');
   assert.ok(!JSON.stringify(sections).includes('숨김 대상'));

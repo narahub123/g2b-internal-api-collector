@@ -35,6 +35,36 @@ test('물품 상세는 HAR과 같은 금액·복수예가를 표시하고 분류
   assert.equal(JSON.stringify(goods), before);
 });
 
+/** 입찰분류 목록의 공통 순번과 기존 셀 형식을 확인한다. */
+test('입찰분류별 기초금액은 공통 순번을 표시하고 빈 표는 숨긴다', async () => {
+  // 독립 상세를 렌더링해 접근성 이름으로 대상 목록을 찾는다.
+  const { renderMarkup } = require('../../helpers/g2b-test-setup.cjs');
+  const { BaseAmountDetail } = require('../../../src/entities/notice/ui/BaseAmountDetail');
+  // 원본 픽스처를 유지하며 참고사항과 비연속 입찰분류 값을 준비한다.
+  const detail = structuredClone(goods);
+  detail.result.listBaseEstiPrice[0].rmrkCn = '<strong>참고 문구</strong>';
+  detail.result.listBaseEstiPrice[1].bidClsfNo = '7';
+  // 행의 업무 분류와 별개로 표의 첫 번째 셀에 연속 번호를 출력한다.
+  const html = await renderMarkup(BaseAmountDetail({
+    notice: { ...key, baseAmount: { detail } },
+  }));
+  const table = html.match(/<table[^>]*aria-label="입찰분류별 기초금액"[\s\S]*?<\/table>/)?.[0];
+  assert.ok(table);
+  assert.deepEqual([...table.matchAll(/<th[^>]*>([^<]+)<\/th>/g)].map(([, label]) => label),
+    ['No', '입찰분류', '기초금액', '참고사항']);
+  assert.deepEqual([...table.matchAll(/<tr[^>]*><td[^>]*>(\d+)<\/td><td[^>]*>(\d+)<\/td>/g)]
+    .map(([, sequence, classification]) => [sequence, classification]), [['1', '1'], ['2', '7']]);
+  // 숫자·한글 금액 및 정제된 참고사항이 기존 방식으로 표시된다.
+  assert.match(table.replaceAll('<!-- -->', ''), /28,600,000원<span[^>]*>\(이천팔백육십만\)<\/span>/);
+  assert.match(table, /<strong>참고 문구<\/strong>/);
+  // 행을 제거하면 헤더나 빈 목록 안내가 있는 표를 출력하지 않는다.
+  detail.result.listBaseEstiPrice = [];
+  const empty = await renderMarkup(BaseAmountDetail({
+    notice: { ...key, baseAmount: { detail } },
+  }));
+  assert.doesNotMatch(empty, /aria-label="입찰분류별 기초금액"|데이터가 없음/);
+});
+
 test('용역 분기는 원본 날짜 플래그에 따라 예비가격 행을 표시한다', () => {
   for (const [code, flag] of [['03', 'isFixDateOver'], ['05', 'isDualStdStartDtOver']]) {
     for (const allowed of [true, false]) {

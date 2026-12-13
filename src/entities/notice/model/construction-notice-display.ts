@@ -80,22 +80,21 @@ export function getConstructionNoticeSections(payload: Notice["payload"], docume
   // 원본은 시평액 표와 허용업종 표를 각각 제한 설정에 따라 표시한다.
   const allowed = Array.isArray(payload.dmItemList6) && payload.dmItemList6.length
     ? payload.dmItemList6 : [{ no: "-", lmtIntpNm: standard ? "해당없음" : "공고서참조" }];
-  // 주공종 행을 제외한 후 표시 순번을 부여한다.
+  // 주공종 행을 제외하고 남은 배열의 순서를 유지한다.
   const subTrades = Array.isArray(payload.dmItemList4) ? payload.dmItemList4.map(record)
-    .filter((row) => !detail.mindCd || row.subIntpCd !== detail.mindCd)
-    .map((row, index) => ({ ...row, no: index + 1 })) : [];
+    .filter((row) => !detail.mindCd || row.subIntpCd !== detail.mindCd) : [];
   // 원본 주력분야 화면에서 가공하는 전문업종 이름과 국가계약법 전용 열을 복원한다.
-  const focus = mainFields && Array.isArray(payload.dlEvlMfrcFldL) ? payload.dlEvlMfrcFldL.map((value, index) => {
+  const focus = mainFields && Array.isArray(payload.dlEvlMfrcFldL) ? payload.dlEvlMfrcFldL.map((value) => {
     // 공사 분류에 따라 상호시장 허용업종을 합치거나 단독으로 표시한다.
     const row = record(value);
     const industry = detail.cbsarSeCd === "건060001" ? [row.intpNm, row.mtmkPrmsIntpNm].filter(Boolean).join(" - ")
       : detail.cbsarSeCd === "건060003" ? row.mtmkPrmsIntpNm : row.intpNm;
     // 계약법에 따라 숨긴 금액은 공용 표에서 열을 만들지 않도록 표시값을 제거한다.
-    return { ...row, no: index + 1, evlTrgtIntpDisplayNm: row.evlTrgtIntpDisplayNm || industry,
+    return { ...row, evlTrgtIntpDisplayNm: row.evlTrgtIntpDisplayNm || industry,
       prspAmt: national ? row.prspAmt : undefined, vatAmt: national ? row.vatAmt : undefined };
   }) : [];
   // 공사 상세의 수요기관 목록은 일반 상세와 다른 배열을 사용한다.
-  const contacts = Array.isArray(payload.dmItemList3) ? payload.dmItemList3.map((row, index) => ({ ...record(row), no: index + 1 })) : [];
+  const contacts = payload.dmItemList3;
   // 공고 담당자 연락처에 기존 전화번호 표시 규칙을 적용한다.
   const officerPhone = formatG2bPhone(displayValue(detail.pbancPicTlphNo) ?? "");
   const officer = [displayValue(detail.pbancPicNm), officerPhone && `( ☎ ${officerPhone} )`].filter(Boolean).join(" ");
@@ -147,13 +146,13 @@ export function getConstructionNoticeSections(payload: Notice["payload"], docume
       ["odnDutyLgdngNm", "공동도급지역"], ["etpsRgnLmtYnNm", "공동수급체구성원 지역제한적용여부"],
       ["etpsCntLmtCn", "공동수급 구성업체수제한"],
     ]) },
-    table("투찰가능한업종", license ? allowed : undefined, [["no", "No"], ["lmtIntpNm", "투찰가능한업종"], ["bidPrmsIntpNm", "허용업종"]]),
+    table("투찰가능한업종", license ? allowed : undefined, [["lmtIntpNm", "투찰가능한업종"], ["bidPrmsIntpNm", "허용업종"]], undefined, undefined, "no"),
     table("시평액제한", capacity ? payload.dmItemList7 : undefined,
-      [["no", "No"], ["lmtGupSqnoNm", "그룹"], ["licenseNm", "제한업종"], ["cnscAbltEvlAmt", "시평액(원)"]]),
+      [["lmtGupSqnoNm", "그룹"], ["licenseNm", "제한업종"], ["cnscAbltEvlAmt", "시평액(원)"]], undefined, undefined, "no"),
     { title: "입찰참가자격 및 참가자등록안내", fields: fields(guide, [["bulkBidPrqfGuidCn", undefined, standard]]) },
     table("공종별 전체지분율", payload.dmItemList2, [
-      ["subIntpSqno", "No"], ["subIntpNm", "공종"], ["evlTrgtAmt", "금액(추정가격+부가세)"], ["subIntpEvlRt", "비율(%)"],
-    ]),
+      ["subIntpNm", "공종"], ["evlTrgtAmt", "금액(추정가격+부가세)"], ["subIntpEvlRt", "비율(%)"],
+    ], undefined, undefined, "subIntpSqno"),
     { title: "입찰진행정보 기타", fields: fields(guide, [["bulkBidPrgrsEtcCn", undefined, standard]]) },
     { title: "가격", fields: [
       ...fields(detail, [
@@ -178,17 +177,17 @@ export function getConstructionNoticeSections(payload: Notice["payload"], docume
       [showTradeRate ? "intpEvlRt" : "mindVatAmt", showTradeRate ? "주공종 업종평가비율(%)" : "주공종 부가가치세(원)"],
       ["adtnRgnCn", "가산지역(지역업체참여도)"], ["intpMfldEvlYnNm", "주력분야평가여부"],
     ]) },
-    table("부공종", subTrades, [["no", "No"], ["subIntpNm", "부공종"], ["subIntpEvlRt", "업종평가비율(%)"], ["subIntpPrspPrce", "추정가격(원)"]]),
+    table("부공종", subTrades, [["subIntpNm", "부공종"], ["subIntpEvlRt", "업종평가비율(%)"], ["subIntpPrspPrce", "추정가격(원)"]], undefined, undefined, true),
     table("평가대상 주력분야", focus, [
-      ["no", "No"], ["ctknTyNm", "구분"],
+      ["ctknTyNm", "구분"],
       ["evlTrgtIntpDisplayNm", detail.cbsarConmAdncPsbltyYn === "Y" && detail.cbsarSeCd === "건060001" ? "당해업종-상호시장허용업종" : "전문업종"],
       ["intpMfldNm", "주력분야"], ["prspAmt", "추정금액"], ["prspPrce", "추정가격"], ["vatAmt", "부가가치세"], ["evlRt", "평가비율"],
-    ]),
+    ], undefined, undefined, true),
     { title: "공고기관 담당자정보", fields: fields({ ...detail, officer }, [
       ["pbancInstUntyGrpNm", "공고기관"], ["officer", "공고담당자"], ["bidBlffNm", "집행관"],
     ]) },
     table("수요기관 담당자정보 목록", contacts, [
-      ["no", "No"], ["dmstUntyGrpNm", "수요기관"], ["deptNm", "부서"], ["picNm", "담당자명"], ["tlphNo", "전화번호"], ["faxNo", "팩스번호"],
-    ]),
+      ["dmstUntyGrpNm", "수요기관"], ["deptNm", "부서"], ["picNm", "담당자명"], ["tlphNo", "전화번호"], ["faxNo", "팩스번호"],
+    ], undefined, undefined, true),
   ];
 }

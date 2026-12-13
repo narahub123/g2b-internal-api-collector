@@ -60,6 +60,13 @@ test('기술용역 상세는 전용 API와 담당자 배열을 사용한다', as
   assert.ok(!titles.includes('투찰제한-지역제한'));
   // 같은 기초금액 행이 있어도 비예가에서는 공개 섹션이 사라진다.
   assert.ok(titles.includes('기초금액공개'));
+  // 공통 순번이 붙은 기초금액 공개 표에도 연결된 조회 버튼이 남아야 한다.
+  const { NoticeDetail } = require('../../../src/entities/notice/ui/NoticeDetail');
+  const markup = await renderMarkup(await NoticeDetail({ notice: { ...notice, payload: displayPayload }, links: {} }));
+  const amountTable = markup.match(/<table[^>]*aria-label="기초금액공개"[\s\S]*?<\/table>/)?.[0];
+  assert.ok(amountTable);
+  assert.match(amountTable, /<tr><th[^>]*>No<\/th>/);
+  assert.match(amountTable, /<button[^>]*aria-controls="[^"]+"[^>]*>기초금액조회<\/button>/);
   const nonEstimated = getNoticeDisplay({
     ...displayPayload, dmItemMap: { ...payload.dmItemMap, pnprDcsnMthoCd: '예050001' },
   }, notice.documents, () => undefined);

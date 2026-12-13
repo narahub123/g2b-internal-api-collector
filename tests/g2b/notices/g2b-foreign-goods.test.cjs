@@ -90,8 +90,14 @@ for (const [number, method, label, field, criteria] of [
       '구매 대상물품', '규격가격동시/2단계경쟁', '입찰진행정보',
     ]);
     assert.deepEqual(sections[0].fields.find((item) => item.label === label), { label, value: detail[field] });
-    assert.deepEqual(sections.find(({ title }) => title === '구매 대상물품').columns, ['No', '분류', 'HSK번호', '세부품명']);
-    assert.deepEqual(sections.find(({ title }) => title === '입찰진행정보').columns, ['No', '진행명', '진행방법']);
+    // 모델은 원본 데이터 열을 구성하고 렌더러만 No 열과 순번을 출력한다.
+    assert.deepEqual(sections.find(({ title }) => title === '구매 대상물품').columns, ['분류', 'HSK번호', '세부품명']);
+    assert.deepEqual(sections.find(({ title }) => title === '입찰진행정보').columns, ['진행명', '진행방법']);
+    const itemTable = markup.match(/<table[^>]*aria-label="구매 대상물품"[\s\S]*?<\/table>/)?.[0];
+    assert.ok(itemTable);
+    assert.match(itemTable, /<tr><th[^>]*>No<\/th><th[^>]*>분류/);
+    assert.equal([...itemTable.matchAll(/>No<\/th>/g)].length, 1);
+    assert.match(itemTable, /<tbody><tr[^>]*><td[^>]*>1<\/td>/);
   });
 }
 

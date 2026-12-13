@@ -64,7 +64,6 @@ const schedule = [
 
 // 구매대상물품 표의 기본 열 정의다. 자체물품 분류 사용 여부에 따라 열이 추가된다.
 const itemColumns = [
-  ["no", "No"],
   ["bidClsfNo", "분류"],
   ["dmstUntyGrpNm", "수요기관"],
   ["dtlsPrnmNm", "세부품명"],
@@ -250,6 +249,7 @@ export function fields(source: RecordValue, definitions: readonly Field[]) {
  * @param columns 표시할 필드와 열 제목.
  * @param linkForRow 지정된 열에 표시할 링크를 구성하는 함수.
  * @param linkColumn 링크를 붙일 필드.
+ * @param sequenceSource 기존 순번 때문에 유지하던 행의 조건. 참이면 모든 원본 행, 문자열이면 해당 원본 필드에 값이 있는 행을 유지한다.
  * @returns 정의 순서로 구성한 표. 값이 없는 열과 행은 제외한다.
  */
 export function table(
@@ -258,22 +258,33 @@ export function table(
   columns: readonly Column[],
   linkForRow?: (row: RecordValue) => string | undefined,
   linkColumn = "orgnlAtchFileNm",
+  sequenceSource?: true | string,
 ) {
   const rows = Array.isArray(source) ? source.map(record) : [];
   const visible = columns.filter(([key]) =>
     rows.some((row) => displayValue(row[key]) !== undefined),
   );
+  /**
+   * 기존 순번이 있었는지 확인해 순번 외의 값이 없는 행도 같은 기준으로 유지한다.
+   * @param row 원본 행의 표시 필드.
+   * @returns 기존 순번이 이 행의 표시 근거였다면 참.
+   */
+  const keepSequenceRow = (row: RecordValue) => sequenceSource === true ||
+    (typeof sequenceSource === "string" && displayValue(row[sequenceSource]) !== undefined);
   return {
     title,
     columns: visible.map(([, label]) => label),
-    rows: rows
-      .map((row) =>
-        visible.map(([key]) => ({
-          value: displayFieldValue(key, row[key]),
-          href: key === linkColumn ? linkForRow?.(row) : undefined,
-        })),
-      )
-      .filter((row) => row.some(({ value }) => value !== undefined)),
+    // 기존 순번만으로 표시되던 표는 공통 번호를 데이터 셀에 넣지 않고도 본문을 유지한다.
+    hasSequenceContent: rows.some(keepSequenceRow),
+    rows: rows.flatMap((row) => {
+      // 각 행에 표시할 데이터 열과 링크를 원래 순서대로 구성한다.
+      const cells = visible.map(([key]) => ({
+        value: displayFieldValue(key, row[key]),
+        href: key === linkColumn ? linkForRow?.(row) : undefined,
+      }));
+      // 데이터값이 있거나 기존 순번에 의해 유지하던 행만 표시 후보로 넘긴다.
+      return keepSequenceRow(row) || cells.some(({ value }) => value !== undefined) ? [cells] : [];
+    }),
   };
 }
 
@@ -572,12 +583,11 @@ export function getNoticeDisplay(
     "업종별 지분율",
     licenseLimited ? payload.dmItemLmtList3 : undefined,
     [
-      ["no", "No"],
       ["lmtGupSqno", "그룹"],
       ["bidLmtUntyNm", "업종"],
       ["prspAmt", "금액(원)"],
       ["prspRt", "비율(%)"],
-    ],
+    ], undefined, undefined, "no",
   );
 
   // 일반 필드 섹션을 구성한다. 여기의 선언 순서와 최종 화면 순서는 별개다.
@@ -822,42 +832,27 @@ export function getNoticeDisplay(
   const baseAmountPublishedAt = displayFieldValue("inptDt", baseAmounts[0]?.inptDt);
   // 원본 순서의 표 후보를 구성하고 실제 본문 노출은 공통 상세에서 결정한다.
   const tables = [
-    // 공사와 기술용역 상세는 입찰 일정의 순번을 첫 열에 함께 표시한다.
-    table("입찰진행정보", payload.dmItemList1, construction || technicalService ? [["ord", "No"], ...schedule] : schedule),
+    // 전용 상세에서 원본 일정 순번만으로 유지하던 행을 보존한다.
+    table("입찰진행정보", payload.dmItemList1, schedule, undefined, undefined, construction || technicalService ? "ord" : undefined),
     table(
       "구매대상물품",
-      (() => {
-        const itemRows =
-          services && own
-            ? undefined
-            : internalItems
-              ? payload.dmItrlItemItemList
-              : payload.dmItemItemList;
-
-        return Array.isArray(itemRows)
-          ? itemRows.map((row, index) => ({
-              ...record(row),
-              no: index + 1,
-            }))
-          : undefined;
-      })(),
+      services && own ? undefined : internalItems ? payload.dmItrlItemItemList : payload.dmItemItemList,
       internalItems
         ? [
-            ...itemColumns.slice(0, 4),
+            ...itemColumns.slice(0, 3),
             ["iritemClsfNm", "자체물품명"],
-            ...itemColumns.slice(4, 12),
+            ...itemColumns.slice(3, 11),
             ["iritemClsfNo", "자체물품번호"],
-            ...itemColumns.slice(12),
+            ...itemColumns.slice(11),
           ]
         : itemColumns,
+      undefined, undefined, true,
     ),
-    // 기술용역 담당자 그리드는 별도 응답 배열과 순번 열을 사용한다.
+    // 기술용역 담당자 목록은 별도 응답 배열의 모든 행을 원래 순서대로 유지한다.
     table(
       "담당자정보 목록",
-      technicalService && Array.isArray(payload.dmItemList2)
-        ? payload.dmItemList2.map((row, index) => ({ ...record(row), no: index + 1 }))
-        : undefined,
-      [["no", "No"], ...contactColumns],
+      technicalService ? payload.dmItemList2 : undefined,
+      contactColumns, undefined, undefined, true,
     ),
     table(
       "수요기관담당자정보 목록",
@@ -869,13 +864,11 @@ export function getNoticeDisplay(
     {
       ...table(
         "기초금액공개",
-        noticeBaseAmountRows(payload).map((row, index) => ({
+        noticeBaseAmountRows(payload).map((row) => ({
               ...row,
-              no: index + 1,
               baseAmountDetail: "기초금액조회",
             })),
         [
-          ["no", "No"],
           // 전용 상세 화면에는 입찰분류 열이 없다.
           ...(!construction && !technicalService ? [["bidClsfNo", "입찰분류"]] as const : []),
           ["baseAmt", "기초금액(원)"],
@@ -889,25 +882,17 @@ export function getNoticeDisplay(
     },
     table(
       "지명업체",
-      detail.stdCtrtMthdCd === "계030002"
-        ? (payload.dmEtpsGrpList as Record<string, unknown>[] | undefined)?.map(
-            (row, index) => ({ ...row, no: index + 1 }),
-          )
-        : undefined,
+      detail.stdCtrtMthdCd === "계030002" ? payload.dmEtpsGrpList : undefined,
       [
-        ["no", "NO"],
         ["bzmnRegNo", "사업자등록번호"],
         ["etpsUntyGrpNm", "업체명"],
         ["rprsvNm", "대표자명"],
-      ],
+      ], undefined, undefined, true,
     ),
     table(
       "입찰진행현황",
-      (construction || technicalService) && Array.isArray(payload.dlBidBasePgstL)
-        ? payload.dlBidBasePgstL.map((row, index) => ({ ...record(row), no: index + 1 })) : payload.dlBidBasePgstL,
+      payload.dlBidBasePgstL,
       [
-        // 전용 상세 화면에는 입찰진행현황의 순번이 있다.
-        ...(construction || technicalService ? [["no", "순번"]] as const : []),
         ["bidPbancNoOrd", "입찰공고번호"],
         ["bidPrgrsOrd", "재입찰번호"],
         ["bidPbancNm", "공고명"],
@@ -919,6 +904,7 @@ export function getNoticeDisplay(
         if (query) return openingResultPath(query);
       },
       "bidPgstNm",
+      construction || technicalService ? true : undefined,
     ),
     table(
       "제안요청정보",

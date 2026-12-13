@@ -1,4 +1,3 @@
-import { AttachmentLink } from "@/shared/ui/g2b/AttachmentLink";
 import type { ReactNode } from "react";
 import { decodeHTMLStrict } from "entities";
 import Link from "next/link";
@@ -15,7 +14,8 @@ import { LinkedInstitutionBadge } from "./LinkedInstitutionBadge";
 import { DetailInterest } from "@/features/g2b-interest/DetailInterest";
 import { resolveG2bBusiness } from "@/shared/lib/g2b/g2b-business";
 import { NoticeValue } from "./NoticeValue";
-import { BaseAmountButton, BaseAmountDisclosure, BaseAmountPanel } from "./BaseAmountDisclosure";
+import { NoticeTable } from "./NoticeTable";
+import { BaseAmountDisclosure, BaseAmountPanel } from "./BaseAmountDisclosure";
 import { BaseAmountDetail } from "./BaseAmountDetail";
 import {
   getNoticeAttachmentFiles,
@@ -93,77 +93,12 @@ function visibleNoticeField(field: NoticeDetailField): NoticeDetailField[] {
 
 /**
  * 표시 모델이 구성한 행에서 본문으로 읽을 수 있는 셀을 찾는다.
- * @param rows 화면에 전달할 표의 행과 셀.
- * @returns 내용이 있는 셀이 하나라도 있으면 참.
+ * @param table 화면에 전달할 행·셀과 기존 순번으로 유지되는 행의 상태.
+ * @returns 표시할 셀 값이나 기존 순번으로 유지할 행이 있으면 참.
  */
-function hasNoticeTableContent(rows: { value?: string }[][]) {
-  // 표 헤더나 빈 행과 별개로 셀의 표시값만 확인한다.
-  return rows.some((row) => row.some(({ value }) => hasNoticeContent(value)));
-}
-
-/**
- * 공고 상세의 표 데이터를 원본 열 순서대로 표시한다.
- * 기초금액공개 표의 상세보기 열은 표 아래 영역을 제어하는 버튼으로 표시한다.
- * @param props 표 제목, 열 이름과 행 데이터.
- * @returns 공고 상세 표.
- */
-function NoticeTable({
-  title,
-  columns,
-  rows,
-  showEmpty = false,
-}: {
-  title: string;
-  showEmpty?: boolean;
-  columns: string[];
-  rows: { value?: string; href?: string; colSpan?: number }[][];
-}) {
-  return (
-    <div className="overflow-x-auto rounded-md border">
-      <table className="w-full text-left text-sm" aria-label={title}>
-        <thead className="bg-secondary">
-          <tr>
-            {columns.map((column) => (
-              <th
-                key={column}
-                scope="col"
-                className="px-3 py-2 whitespace-nowrap"
-              >
-                {column}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {showEmpty && !rows.length && (
-            <tr><td colSpan={columns.length} className="p-3 text-center">데이터가 없음</td></tr>
-          )}
-          {rows.map((row, index) => (
-            <tr key={index} className="border-t align-top">
-              {row.map(({ value, href, colSpan }, column) => (
-                <td key={columns[column]} colSpan={colSpan} className="min-w-20 px-3 py-2">
-                  {title === "기초금액공개" &&
-                  columns[column] === "상세보기" &&
-                  value === "기초금액조회" ? (
-                    <BaseAmountButton />
-                  ) : value === undefined ? null : href ? (
-                    <AttachmentLink
-                      href={href}
-                      className="wrap-anywhere text-primary underline underline-offset-2"
-                    >
-                      {decodeHTMLStrict(value)}
-                    </AttachmentLink>
-                  ) : (
-                    <NoticeValue value={value ?? ""} />
-                  )}
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
+function hasNoticeTableContent(table: { rows: { value?: string }[][]; hasSequenceContent?: boolean }) {
+  // 기존 순번만으로 유지하던 행과 실제 셀 값이 있는 표를 표시한다.
+  return Boolean(table.hasSequenceContent) || table.rows.some((row) => row.some(({ value }) => hasNoticeContent(value)));
 }
 
 /**
@@ -315,12 +250,12 @@ export async function NoticeDetail({
       // 기존 필드와 병합된 관계 및 중첩 표 중 표시할 내용이 있는지 반환한다.
       return fields.length > 0 || Boolean(supplemental || contracts.length || relatedNotices?.length || (nested && (
         ("note" in nested && typeof nested.note === "string" && hasNoticeContent(nested.note)) ||
-        hasNoticeTableContent(nested.rows)
+        hasNoticeTableContent(nested)
       )));
     }
     // 표 안내를 보존하고 문서 표와 일반 표의 실제 데이터에 맞춰 표시 여부를 반환한다.
     return ("note" in section && typeof section.note === "string" && hasNoticeContent(section.note)) ||
-      (fileKind ? Boolean(files.length || fileFailure) : hasNoticeTableContent(section.rows));
+      (fileKind ? Boolean(files.length || fileFailure) : hasNoticeTableContent(section));
   });
   // 섹션에 표시하지 않는 실패만 아코디언 위에 남겨 같은 안내를 두 번 출력하지 않는다.
   const standaloneFailures = documentFailures.filter((failure) =>
@@ -486,14 +421,17 @@ export async function NoticeDetail({
               </dl>
               {/* 기존 관계 필드 뒤에 중복 없는 추가 링크를 표시한다. */}
                {supplemental}
-              {"nestedTable" in section && section.nestedTable && (
+              {/* 빈 중첩 표는 별도 안내가 있을 때만 안내를 출력한다. */}
+              {"nestedTable" in section && section.nestedTable && (section.nestedTable.rows.length > 0 ||
+                ("note" in section.nestedTable && typeof section.nestedTable.note === "string" &&
+                  hasNoticeContent(section.nestedTable.note))) && (
                 <div className="mt-4 grid gap-2">
                   {"note" in section.nestedTable && typeof section.nestedTable.note === "string" ? (
                     <p className="text-sm text-muted-foreground">{section.nestedTable.note}</p>
-                  ) : (
+                  ) : section.nestedTable.rows.length > 0 && (
                     <h3 className="text-sm font-semibold">{section.nestedTable.title}</h3>
                   )}
-                  <NoticeTable {...section.nestedTable} showEmpty={Boolean(privateResult)} />
+                  <NoticeTable {...section.nestedTable} />
                 </div>
               )}
             </DetailAccordionSection>
@@ -530,7 +468,7 @@ export async function NoticeDetail({
                   </BaseAmountPanel>
                 </BaseAmountDisclosure>
               ) : (
-                <NoticeTable {...section} showEmpty={Boolean(privateResult)} />
+                <NoticeTable {...section} />
               )}
             </DetailAccordionSection>
           );
