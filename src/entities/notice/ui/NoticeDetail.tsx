@@ -27,6 +27,33 @@ import { getPrivateNoticeAttachmentFiles, getPrivateNoticeDisplay } from "../mod
 import type { Notice } from "../model/types";
 import { etcNoticeDetail, isMockNotice, noticeAttachmentGroup, noticeDetail, originalNoticeHref, privateNoticeResult } from "../model/notice-detail";
 import type { NumberWithRevision } from "@/shared/lib/g2b/revision-route";
+import { renderNoticeHtml } from "../lib/notice-html";
+import { noticePostRows } from "../model/notice-posts";
+
+/**
+ * 공고 본문으로 출력할 문자열에 읽을 수 있는 내용이 있는지 확인한다.
+ * HTML은 화면과 같은 정책으로 정제한 뒤 태그와 공백만 남은 경우를 제외한다.
+ * @param value 표시 모델이 제공한 필드값, 표 셀 또는 안내 문구.
+ * @returns 화면에서 읽을 수 있는 내용이 있으면 참.
+ */
+function hasNoticeContent(value: string | undefined) {
+  // 값이 없는 셀은 섹션 본문을 구성하지 않는다.
+  if (value === undefined) return false;
+  // 일반 텍스트와 정제된 HTML의 텍스트를 구분해 원본의 문자 표기를 보존한다.
+  const html = renderNoticeHtml(value);
+  // 엔티티를 해석한 뒤 공백과 보이지 않는 구분 문자만 남았는지 확인한다.
+  return /[^\s\u200b\u200c\u200d]/u.test(decodeHTMLStrict(html === null ? value : html.replace(/<[^>]*>/g, "")));
+}
+
+/**
+ * 표시 모델이 구성한 행에서 본문으로 읽을 수 있는 셀을 찾는다.
+ * @param rows 화면에 전달할 표의 행과 셀.
+ * @returns 내용이 있는 셀이 하나라도 있으면 참.
+ */
+function hasNoticeTableContent(rows: { value?: string }[][]) {
+  // 표 헤더나 빈 행과 별개로 셀의 표시값만 확인한다.
+  return rows.some((row) => row.some(({ value }) => hasNoticeContent(value)));
+}
 
 /**
  * 공고 상세의 표 데이터를 원본 열 순서대로 표시한다.
@@ -167,9 +194,6 @@ export async function NoticeDetail({
     (key) => openingPaths.get(JSON.stringify([key.number, key.revision])),
     contractLinks.length > 0,
   );
-  // 원본 연관정보가 없는 공고에서만 추가 영역을 기본으로 펼친다.
-  const showSupplementalSection = Boolean(supplementalRelations) && !sections.some(({ title }) =>
-    title === relatedNoticeSectionTitle || (isEtc && title === "공고일반"));
   const attachmentFiles = privateResult ? getPrivateNoticeAttachmentFiles(notice) : getNoticeAttachmentFiles(
     notice.payload,
     notice.documents,
@@ -197,6 +221,82 @@ export async function NoticeDetail({
   ]));
   const detail = noticeDetail(notice.payload);
   const posts = isEtc ? undefined : notice.posts;
+  // 공지사항 컴포넌트와 같은 원본 목록으로 최상위 표시 여부를 결정한다.
+  const showPosts = posts && noticePostRows(posts.list).length > 0;
+  // 보충 관계는 원래 공고 유형에서 사용하던 관계 영역에 한 번만 합친다.
+  const supplementalTarget = sections.find(({ title }) =>
+    title === relatedNoticeSectionTitle || (isEtc && title === "공고일반"));
+  // 병합할 대상이 없을 때만 기존 위치의 별도 연관정보 영역을 사용한다.
+  const standaloneRelations = supplementalTarget ? undefined : supplementalRelations;
+  // 수집 실패 문구는 파일이 남았는지와 관계없이 기존 상태 정보로 구성한다.
+  const documentFailures = notice.documents?.unavailable?.map((kind) => ({
+    kind,
+    message: kind === "proposal" && notice.documents?.proposalAccessDenied
+      ? "나라장터에서 제안요청정보 조회를 거부했습니다(403)."
+      : `${kind === "attachments" ? "파일첨부" : "제안요청정보"}를 가져오지 못했습니다.`,
+  })) ?? [];
+  // 유형별 표시 모델에 관계와 첨부의 실제 표시 상태를 더한 뒤 최상위 본문을 판정한다.
+  const visibleSections = sections.map((section) => {
+    // 제목은 원본 순서를 유지하면서 관계 및 문서 분기를 찾는 데 사용한다.
+    const { title } = section;
+    // 보충 링크를 병합한 결과를 판정과 렌더링에서 함께 사용한다.
+    const supplemental = section === supplementalTarget ? supplementalRelations : undefined;
+    // 계약 링크는 기존 유형에 지정된 위치에 표시한다.
+    const contracts = title === relatedNoticeSectionTitle || (isEtc && title === "공고일반")
+      ? contractLinks
+      : [];
+    // 관련공고가 실제 본문에 들어가는 경우에만 링크 키를 사용한다.
+    const relatedNotices = "fields" in section && "relatedNotices" in section ? section.relatedNotices : undefined;
+    // 특수 문서 표는 표시 모델의 행 대신 실제 첨부 목록을 렌더링한다.
+    const fileKind = title === "제안요청정보" ? "proposal"
+      : title === "파일첨부" || (notice.documents?.linkedInstitution && title === "첨부파일") ? "attachments"
+      : undefined;
+    // 조회 실패 표시는 섹션이 유형별 모델에 존재할 때만 표시 근거가 된다.
+    const files = fileKind === "proposal" ? proposalFiles : attachmentFiles;
+    // 보존된 파일이 없으면 빈 목록 대신 기존 실패 문구를 섹션 본문에 둔다.
+    const fileFailure = fileKind && !files.length
+      ? documentFailures.find(({ kind }) => kind === fileKind)
+      : undefined;
+    // 최상위 렌더링에 필요한 정보와 표시 여부를 함께 반환한다.
+    return { section, title, supplemental, contracts, relatedNotices, fileKind, fileFailure, files };
+  }).filter(({ section, supplemental, contracts, relatedNotices, fileKind, fileFailure, files }) => {
+    // 관계 정보가 있는 필드 섹션은 원래 필드값이 없어도 표시한다.
+    if ("fields" in section) {
+      // 숨겨진 필드를 제외하고 실제 렌더링 분기에 있는 값과 하위 항목을 검사한다.
+      const hasFields = section.fields.some(({ value, ...field }) => {
+        // 원본 표시 조건에서 제외된 필드는 값이나 하위 데이터가 있어도 사용하지 않는다.
+        if ("visible" in field && field.visible === false) return false;
+        // 상세 열기용 고정 문구는 제외하고 실제 요약값과 상세 항목을 확인한다.
+        if ("details" in field && Array.isArray(field.details)) {
+          return (value !== "상세보기" && hasNoticeContent(value)) ||
+            field.details.some((item) => hasNoticeContent(item.value));
+        }
+        // 일반 목록 필드는 실제 출력하는 항목만 검사한다.
+        if ("items" in field && Array.isArray(field.items)) return field.items.some(hasNoticeContent);
+        // 일반 필드의 최종 표시값을 사용한다.
+        return hasNoticeContent(value);
+      });
+      // 중첩 표의 제목은 제외하고 안내 문구나 셀이 있을 때 본문으로 간주한다.
+      const nested = "nestedTable" in section ? section.nestedTable : undefined;
+      // 기존 필드와 병합된 관계 및 중첩 표 중 표시할 내용이 있는지 반환한다.
+      return hasFields || Boolean(supplemental || contracts.length || relatedNotices?.length || (nested && (
+        ("note" in nested && typeof nested.note === "string" && hasNoticeContent(nested.note)) ||
+        hasNoticeTableContent(nested.rows)
+      )));
+    }
+    // 표 안내를 보존하고 문서 표와 일반 표의 실제 데이터에 맞춰 표시 여부를 반환한다.
+    return ("note" in section && typeof section.note === "string" && hasNoticeContent(section.note)) ||
+      (fileKind ? Boolean(files.length || fileFailure) : hasNoticeTableContent(section.rows));
+  });
+  // 섹션에 표시하지 않는 실패만 아코디언 위에 남겨 같은 안내를 두 번 출력하지 않는다.
+  const standaloneFailures = documentFailures.filter((failure) =>
+    !visibleSections.some(({ fileFailure }) => fileFailure === failure));
+  // 렌더링에 사용하는 항목과 같은 순서로 기본 펼침 대상을 지정한다.
+  const openSections = [
+    ...(showPosts ? ["공지사항"] : []),
+    ...(standaloneRelations ? [relatedNoticeSectionTitle] : []),
+    ...visibleSections.map(({ title }) => title),
+  ];
   const methodCode =
     typeof detail?.scsbdMthdCd === "string" ? detail.scsbdMthdCd : "";
 
@@ -220,24 +320,19 @@ export async function NoticeDetail({
         originalHref={originalHref}
         actions={renderActions?.({ number, revision, methodCode })}
       />
-      {notice.documents?.unavailable?.map((kind) => (
+      {/* 파일을 보존했거나 유형별 섹션이 없는 조회 실패는 기존 위치에 표시한다. */}
+      {standaloneFailures.map(({ kind, message }) => (
         <p key={kind} className="text-sm text-muted-foreground">
-          {kind === "proposal" && notice.documents?.proposalAccessDenied
-            ? "나라장터에서 제안요청정보 조회를 거부했습니다(403)."
-            : `${kind === "attachments" ? "파일첨부" : "제안요청정보"}를 가져오지 못했습니다.`}
+          {message}
           {notice.documents?.[kind] && " 이전에 수집한 목록을 표시합니다."}
         </p>
       ))}
       <Accordion
         type="multiple"
-        defaultValue={[
-          ...(posts?.entries.length ? ["공지사항"] : []),
-          ...sections.map(({ title }) => title),
-          ...(showSupplementalSection ? [relatedNoticeSectionTitle] : []),
-        ]}
+        defaultValue={openSections}
         className="min-w-0 border-t"
       >
-        {posts && (
+        {showPosts && (
           <NoticePostsSection
             posts={posts}
             previewLookup={previewLookup}
@@ -246,18 +341,18 @@ export async function NoticeDetail({
           />
         )}
         {/* 원본에 연관정보 영역이 없으면 제목과 함께 추가 관계를 표시한다. */}
-        {showSupplementalSection && (
-          <DetailAccordionSection title={relatedNoticeSectionTitle}>{supplementalRelations}</DetailAccordionSection>
+        {standaloneRelations && (
+          <DetailAccordionSection title={relatedNoticeSectionTitle}>{standaloneRelations}</DetailAccordionSection>
         )}
-        {sections.map(async (section) => {
-          const { title } = section;
-          const relatedLinks = title === relatedNoticeSectionTitle || (isEtc && title === "공고일반")
-            ? [...contractLinks]
-            : [];
-          if ("relatedNotices" in section && section.relatedNotices?.length) {
+        {/* 표시가 확정된 섹션만 그리며 관련공고 주소는 기존 방식으로 조회한다. */}
+        {visibleSections.map(async ({ section, title, supplemental, contracts, relatedNotices, fileKind, fileFailure }) => {
+          // 관련공고를 앞에 배치할 수 있도록 계약 관계 목록을 복사한다.
+          const relatedLinks = [...contracts];
+          // 연결할 공고가 있으면 저장 상세를 조회하고 미수집 공고는 원본 주소를 사용한다.
+          if (relatedNotices?.length) {
             relatedLinks.unshift({
               label: "관련공고",
-              links: await Promise.all(section.relatedNotices.map(async (key) => ({
+              links: await Promise.all(relatedNotices.map(async (key) => ({
                 ...key,
                 text: `${key.number}-${key.revision}`,
                 href: await links.noticePath(key) ?? originalNoticeHref(key),
@@ -269,7 +364,7 @@ export async function NoticeDetail({
               <dl className="grid gap-4 text-sm">
                 {section.fields.map(async ({ label, value, ...rest }, index) => {
                   const priorSpecNumber = label === "사전규격등록번호" ? g2bNumber(value) : undefined;
-                  const orderPlanUnavailable = label === "발주계획번호" && notice.orderPlanStatus === orderPlanUnprocessableStatus;
+                  const orderPlanUnavailable = label === "발주계획번호" && notice.orderPlanStatus === orderPlanUnprocessableStatus; 
                   const priorSpecUnavailable = priorSpecNumber !== undefined && notice.priorSpecStatus === priorSpecUnavailableStatus;
                   const href = orderPlanUnavailable || priorSpecUnavailable ? undefined : "href" in rest && typeof rest.href === "string" ? rest.href :
                     label === "발주계획번호" && orderPlanNumber
@@ -352,7 +447,7 @@ export async function NoticeDetail({
                   ))}
               </dl>
               {/* 기존 관계 필드 뒤에 중복 없는 추가 링크를 표시한다. */}
-              {(title === relatedNoticeSectionTitle || (isEtc && title === "공고일반")) && supplementalRelations}
+               {supplemental}
               {"nestedTable" in section && section.nestedTable && (
                 <div className="mt-4 grid gap-2">
                   {"note" in section.nestedTable && typeof section.nestedTable.note === "string" ? (
@@ -372,14 +467,16 @@ export async function NoticeDetail({
                 </p>
               )}
               {/* 연계기관의 첨부파일 섹션에도 기존 공개 문서 표를 표시한다. */}
-              {title === "파일첨부" || (notice.documents?.linkedInstitution && title === "첨부파일") ? (
+              {fileFailure ? (
+                <p className="text-sm text-muted-foreground">{fileFailure.message}</p>
+              ) : fileKind === "attachments" ? (
                 <AttachmentTable
                   files={attachmentFiles}
                   getAttachmentPreview={previewLookup && ((seq) => attachmentPdfBySeq.get(seq))}
                   showDocumentType={!isEtc}
                   getDownloadHref={(file) => attachmentHrefBySeq.get(file.seq)}
                 />
-              ) : title === "제안요청정보" ? (
+              ) : fileKind === "proposal" ? (
                 <AttachmentTable
                   files={proposalFiles}
                   getAttachmentPreview={previewLookup && ((seq) => proposalPdfBySeq.get(seq))}

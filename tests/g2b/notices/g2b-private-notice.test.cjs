@@ -41,17 +41,18 @@ test('민간공고 21~24는 원본 상세 API를 사용하고 응답을 보존�
   for (const page of [admin, user]) {
     const body = page.props.children.find((child) => child?.props?.notice);
     const html = await renderMarkup(createElement(body.type, { ...body.props, renderActions: undefined }));
+    // 이 응답에서 값이 있는 공고일반과 입찰진행은 사용자·관리자 상세 모두에서 원본 순서로 표시한다.
     let previousIndex = -1;
-    for (const heading of ['공고일반', '입찰 및 계약방법', '입찰진행', '현장설명회', '투찰제한', '입찰담당정보', '파일첨부']) {
+    for (const heading of ['공고일반', '입찰진행']) {
       const index = html.indexOf(heading, previousIndex + 1);
       assert.ok(index > previousIndex, heading);
       previousIndex = index;
     }
     assert.ok(html.includes('NNBB002_01'));
-    const fileTable = html.match(/<table[^>]+aria-label="파일첨부"[\s\S]*?<\/table>/)?.[0];
-    assert.ok(fileTable?.includes('문서구분'));
-    assert.ok(fileTable.includes('조회된 내역이 없습니다.'));
-    assert.ok(!fileTable.includes('등록자명'));
+    // 본문이 비어 있는 고정 섹션과 정상 빈 첨부 목록은 제목까지 숨긴다.
+    for (const heading of ['입찰 및 계약방법', '현장설명회', '입찰담당정보', '파일첨부']) {
+      assert.ok(!html.includes(heading), heading);
+    }
   }
 });
 

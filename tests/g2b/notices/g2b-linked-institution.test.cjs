@@ -50,6 +50,46 @@ test('입찰공고 목록과 상세의 연계기관 배지', async function veri
   }
 });
 
+/**
+ * 최상위 섹션에서 표시 데이터와 조회 상태를 구분하는지 검증한다.
+ */
+test('공고 상세는 빈 본문을 숨기고 링크와 첨부 실패를 표시한다', async function verifyNoticeSections() {
+  // 실제 상세 컴포넌트와 보충 링크를 만들 요소 팩터리를 불러온다.
+  const { NoticeDetail } = require('../../../src/entities/notice/ui/NoticeDetail');
+  const { createElement } = require('react');
+  // 빈 HTML은 입찰진행을 채우지 않지만 금액 0은 관련금액에 표시된다.
+  const number = 'R26BM01076712';
+  // 공고와 이전 파일의 첨부 그룹을 일치시킨다.
+  const group = '00000000-0000-0000-0000-000000000001';
+  const notice = {
+    title: '섹션 표시 테스트', number, revision: '000', collectedAt: '2026-01-03',
+    payload: { dlUntyBidPbancM: { untyBidPbancNo: number, untyBidPbancOrd: '000',
+      prcmBsneSeCd: '01', rmrkCn: '<p>&nbsp;<br></p>', bgtAmt: 0, untyAtchFileNo: group } },
+  };
+  // 정상 빈 목록, 조회 실패, 이전 파일을 보존한 실패를 차례로 렌더링한다.
+  const files = { dlUntyAtchFileL: [{
+    untyAtchFileNo: group, atchFileSqno: '1', orgnlAtchFileNm: '보존문서.pdf', scrnIndtYn: 'Y',
+  }] };
+  for (const [unavailable, attachments] of [[[], undefined], [['attachments'], undefined], [['attachments'], files]]) {
+    // 본문이 비어 있는 공고일반에 보충 링크를 합쳐서 렌더링한다.
+    const html = await renderMarkup(await NoticeDetail({
+      notice: { ...notice, documents: { linkedInstitution: true, unavailable, attachments } },
+      links: {},
+      supplementalRelations: createElement('a', { href: '/relation' }, '보충 링크'),
+    }));
+    // 공백 섹션은 숨기고 실제 금액과 보충 링크로 채워진 공고일반은 표시한다.
+    assert.doesNotMatch(html, />입찰진행</);
+    assert.match(html, />관련금액</);
+    assert.match(html, />0 원</);
+    assert.match(html, />공고일반<[\s\S]*href="\/relation"/);
+    // 실패한 첨부는 정상 빈 목록 문구 없이 실패를 알리고 보존 파일을 표시한다.
+    assert.equal(html.includes('>첨부파일<'), unavailable.length > 0);
+    assert.equal(html.includes('파일첨부를 가져오지 못했습니다.'), unavailable.length > 0);
+    assert.equal(html.includes('보존문서.pdf'), Boolean(attachments));
+    assert.ok(!html.includes('조회된 내역이 없습니다.'));
+  }
+});
+
 // 내자는 통합번호 진입을, 외자는 연계기관 번호와 원본 차수로 진입하는 경로를 확인한다.
 for (const [unified, source, business, direct] of [
   ['R26BM01076712', '2026LPM013151757', '01', true],
