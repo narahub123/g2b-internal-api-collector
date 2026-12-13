@@ -102,6 +102,45 @@ test('수집 대상은 기존 기초금액공개 표의 조건을 적용한다',
   assert.deepEqual(noticeBaseAmountRows({ dmItemMap: { pnprDcsnMthoCd: '예050001' }, dmItemBaseAmtList: rows }), []);
 });
 
+/** 공고 상세 화면의 기초금액 섹션이 유형별 열을 유지하면서 같은 공개 조건을 따르는지 검증한다. */
+test('일반·공사·기술용역은 같은 조건으로 기초금액공개 전체를 표시하거나 숨긴다', async () => {
+  // 실제 상세를 서버에서 렌더링하고 제목, 공개시각, 표와 조회 버튼을 확인한다.
+  const { renderMarkup } = require('../../helpers/g2b-test-setup.cjs');
+  const { NoticeDetail } = require('../../../src/entities/notice/ui/NoticeDetail');
+  // 표에 표시할 금액과 공개시각은 가격결정방법을 바꿔도 그대로 둔다.
+  const rows = [{ bidClsfNo: '1', baseAmt: 28600000, inptDt: '2026-12-01 10:00:00' }];
+  // 기술용역에서는 예전 원본 구조의 상세 맵도 같은 조건으로 처리하는지 확인한다.
+  for (const [businessCode, documents, detailKey] of [
+    ['01', undefined, 'dmItemMap'],
+    ['07', { construction: {} }, 'dmItemMap'],
+    ['05', { technicalService: true }, 'dlBidPbancM'],
+  ]) {
+    // 공개 행이 있는 예가, 저장 행만 남은 비예가, 공개 행이 없는 예가를 비교한다.
+    for (const [method, amountRows, visible] of [
+      ['예050002', rows, true],
+      ['예050001', rows, false],
+      ['예050002', [], false],
+    ]) {
+      // 공고 유형과 가격결정방법만 바꿔 공통 상세에서 표시 여부를 판정한다.
+      const markup = await renderMarkup(await NoticeDetail({
+        notice: { ...key, title: '기초금액 공개 조건', documents, payload: {
+          [detailKey]: { prcmBsneSeCd: businessCode, pnprDcsnMthoCd: method },
+          dmItemBaseAmtList: amountRows,
+        } },
+        links: {},
+      }));
+      // 숨길 때는 섹션을 구성하는 요소가 모두 사라져야 한다.
+      assert.equal(markup.includes('>기초금액공개<'), visible);
+      assert.equal(markup.includes('공개시각'), visible);
+      assert.equal(markup.includes('aria-label="기초금액공개"'), visible);
+      assert.equal(markup.includes('>기초금액조회<'), visible);
+      // 일반 공고의 입찰분류 열은 유지하고 전용 공고에는 넣지 않는다.
+      const table = markup.match(/<table[^>]*aria-label="기초금액공개"[\s\S]*?<\/table>/)?.[0];
+      assert.equal(Boolean(table?.includes('>입찰분류<')), visible && businessCode === '01');
+    }
+  }
+});
+
 test('HAR의 요청 형식을 사용하고 식별자가 다른 응답을 거부한다', async () => {
   const request = async (url, init) => {
     assert.equal(url.pathname, '/pp/ppp/pppb/bsisAmtDetlInqy/selectBaseAmtDtlPopup.do');

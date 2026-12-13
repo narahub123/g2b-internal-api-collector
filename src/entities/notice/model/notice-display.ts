@@ -826,10 +826,10 @@ export function getNoticeDisplay(
   // 일반 첨부파일과 공개 제안요청 문서를 서로 다른 데이터 원본에서 추린다.
   const attachments = documentRows(documents);
   const proposal = getPublicProposalRows(payload, documents);
-  const baseAmounts = Array.isArray(payload.dmItemBaseAmtList)
-    ? payload.dmItemBaseAmtList.map(record)
-    : [];
-  const baseAmountPublishedAt = displayFieldValue("inptDt", baseAmounts[0]?.inptDt);
+  // 일반·공사·기술용역에 같은 공개 조건을 적용해 표에 사용할 기초금액 행을 구한다.
+  const baseAmounts = noticeBaseAmountRows(payload, detail);
+  // 공개시각은 표에 표시할 첫 행에서만 읽는다.
+  const baseAmountPublishedAt = displayFieldValue("inptDt", record(baseAmounts[0]).inptDt);
   // 원본 순서의 표 후보를 구성하고 실제 본문 노출은 공통 상세에서 결정한다.
   const tables = [
     // 전용 상세에서 원본 일정 순번만으로 유지하던 행을 보존한다.
@@ -864,7 +864,7 @@ export function getNoticeDisplay(
     {
       ...table(
         "기초금액공개",
-        noticeBaseAmountRows(payload).map((row) => ({
+        baseAmounts.map((row) => ({
               ...row,
               baseAmountDetail: "기초금액조회",
             })),
@@ -957,8 +957,6 @@ export function getNoticeDisplay(
     ? getTechnicalServiceSections(payload, { fields, table, record, displayValue }) : [];
   // 공사에서 공용 빌더의 헤더나 표 표시 조건이 달라지는 경우 표시 단계에서 조정한다.
   const sharedSections = [...groups, ...tables].flatMap((section) => {
-    // 공사와 기술용역 원본에서 비예가일 때 기초금액을 숨긴다.
-    if ((construction || technicalService) && section.title === "기초금액공개" && detail.pnprDcsnMthoCd === "예050001") return [];
     // 기술용역 원본의 담당자 섹션 제목을 적용한다.
     if (technicalService && section.title === "기관담당자정보") return [{ ...section, title: "담당자정보" }];
     // 공사와 기술용역 원본은 발주계획을 사전규격보다 먼저 표시한다.
