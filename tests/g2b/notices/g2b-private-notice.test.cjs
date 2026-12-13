@@ -56,7 +56,7 @@ test('민간공고 21~24는 원본 상세 API를 사용하고 응답을 보존�
       assert.ok(!html.includes(heading), heading);
     }
     // 펼침 상세의 연락처는 남고 값이 없는 나머지 하위 항목은 숨긴다.
-    assert.match(html, />상세보기<[\s\S]*>연락처<[\s\S]*>02-123-4567</);
+    assert.match(html, /<button(?=[^>]*aria-expanded="false")(?=[^>]*data-slot="accordion-trigger")[^>]*>상세보기<svg[\s\S]*>연락처<[\s\S]*>02-123-4567</);
     assert.doesNotMatch(html, />담당부서<|>담당자<|>이메일<|>배정예산<|>기준금액</);
     // 데이터가 없는 중첩 표는 숨기고 업종 제한 안내만 유지한다.
     assert.match(html, /업종명을 클릭시 관련 근거법령/);
@@ -147,7 +147,8 @@ test('민간 변경공고는 이전 차수의 공지 본문을 읽고 현재 차
     notice: { ...key, title: '변경 공고', payload: { result: { bidPbancMap: detail } }, privatePosts: posts },
     links: {},
   }));
-  assert.match(markup, /<summary[^>]*>\(2026\/11\/13\) 변경\(사유\)<\/summary>/);
+  assert.match(markup, /<button(?=[^>]*aria-expanded="false")(?=[^>]*data-slot="accordion-trigger")[^>]*>\(2026\/11\/13\) 변경\(사유\)<svg/);
+  assert.doesNotMatch(markup, /<details\b/);
   assert.match(markup, /<b>변경 &amp; 내용<\/b>/);
   assert.equal(await fetchPrivateNoticePosts({ ...key, revision: '000' }, '공400002', fetch), undefined);
 });

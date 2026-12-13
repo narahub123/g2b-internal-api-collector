@@ -5,6 +5,7 @@ import { g2bNumber } from "@/shared/model/g2b/g2b-number";
 import { orderPlanUnavailableMessage, orderPlanUnprocessableStatus } from "@/shared/config/g2b-order-plan";
 import { priorSpecUnavailableMessage, priorSpecUnavailableStatus } from "@/shared/config/g2b-prior-spec";
 import { Accordion } from "@/shared/ui/accordion";
+import { InlineAccordion } from "@/shared/ui/inline-accordion";
 import { NoticePostsSection } from "./NoticePostsSection";
 import type { AttachmentPreviewLookup } from "@/shared/model/g2b/attachment-extraction";
 import { AttachmentTable } from "@/shared/ui/g2b/AttachmentTable";
@@ -357,9 +358,8 @@ export async function NoticeDetail({
                       )}
                       <dd>
                         {details ? (
-                          <details>
-                            <summary className="cursor-pointer underline underline-offset-2">{decodeHTMLStrict(value)}</summary>
-                            <dl className="mt-2 grid gap-2">
+                          <InlineAccordion title={decodeHTMLStrict(value)}>
+                            <dl className="grid gap-2">
                               {/* 빈 상세 항목은 앞서 제거해 값이 있는 라벨만 표시한다. */}
                               {details.map((item) => (
                                 <div key={item.label}>
@@ -368,7 +368,7 @@ export async function NoticeDetail({
                                 </div>
                               ))}
                             </dl>
-                          </details>
+                          </InlineAccordion>
                         ) : href ? (
                           <Link
                             href={href}
