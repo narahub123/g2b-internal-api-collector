@@ -44,11 +44,13 @@ test('공사 업무진행 행으로 공사 전용 상세를 수집한다', async
   const { notice } = await collectNotice(key, '');
   assert.deepEqual(notice.payload.dmAamtMap, payload.dmAamtMap);
   // HAR의 지명업체 행과 A 정보는 원본 공개 조건에 따라 숨기고 공사 수요기관 배열은 표시한다.
-  const titles = getNoticeDisplay(notice.payload, notice.documents, () => undefined).map(({ title }) => title);
-  assert.ok(titles.includes('입찰진행정보'));
-  assert.ok(titles.includes('수요기관 담당자정보 목록'));
-  assert.ok(!titles.includes('지명업체'));
-  assert.ok(!titles.includes('A 정보'));
+  const { NoticeDetail } = require('../../../src/entities/notice/ui/NoticeDetail');
+  // 모델에 빈 후보가 남아 있어도 사용자가 보는 제목은 공통 상세에서 결정한다.
+  const markup = await renderMarkup(await NoticeDetail({ notice, links: {} }));
+  // 데이터가 있는 섹션과 유형 조건에서 제외한 섹션을 렌더링 결과에서 구분한다.
+  assert.match(markup, />입찰진행정보<svg/);
+  assert.match(markup, />수요기관 담당자정보 목록<svg/);
+  assert.doesNotMatch(markup, />지명업체<svg|>A 정보<svg/);
 });
 
 /**

@@ -126,8 +126,6 @@ export function getForeignGoodsNoticeSections(
       return query ? openingResultPath(query) : undefined;
     }, "bidPgstNm"),
   ];
-  // 값이 있는 필드·관련공고 또는 표 행을 본문에 표시한다.
-  return sections.filter((section) => "fields" in section
-    ? section.fields.length || ("relatedNotices" in section && section.relatedNotices?.length)
-    : section.rows.length);
+  // 유형별 순서의 섹션 후보를 전달하고 최종 본문 판정은 공통 상세에 맡긴다.
+  return sections;
 }

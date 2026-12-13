@@ -29,6 +29,33 @@ test('관련공고는 상세 응답의 번호와 차수를 원본 순서로 연�
   assert.equal(display(undefined), undefined);
 });
 
+/** 일반 공고의 빈 후보와 연관정보 병합 위치, 첨부 실패 및 기초금액 조건을 검증한다. */
+test('일반 공고는 빈 후보를 숨기면서 연관정보 위치와 특수 표 조건을 유지한다', async () => {
+  // 공통 상세와 보충 링크를 구성할 요소 함수를 불러온다.
+  const { NoticeDetail } = require('../../../src/entities/notice/ui/NoticeDetail');
+  const { createElement } = require('react');
+  // 비예가 공고에 남은 수집 시각과 첨부 조회 실패는 새 표를 만들지 않아야 한다.
+  const detail = { bidPbancNm: '일반 공고', pnprDcsnMthoCd: '예050001' };
+  const number = 'R26BK01815045';
+  // 원래 연관정보 필드가 있는 경우와 보충 링크만 있는 경우를 각각 비교한다.
+  for (const related of [{}, { bfSpecRegNo: 'SPEC-TEST' }]) {
+    // 공고일반과 보충 연관정보를 같은 상세에서 렌더링한다.
+    const markup = await renderMarkup(await NoticeDetail({
+      notice: { title: '일반 공고', number, revision: '000',
+        payload: { dmItemMap: { ...detail, ...related }, dmItemBaseAmtList: [{ inptDt: '2026-12-01' }] },
+        documents: { unavailable: ['attachments'] } },
+      links: { priorSpecPath: () => undefined },
+      supplementalRelations: createElement('a', { href: '/related' }, '보충 연관 링크'),
+    }));
+    // 병합 대상 유무에 따른 섹션 위치와 빈 후보, 실패 안내를 확인한다.
+    const headings = [...markup.matchAll(/<h2\b[^>]*><button\b[^>]*>([^<]+)</g)].map(([, title]) => title);
+    assert.deepEqual(headings, related.bfSpecRegNo ? ['공고일반', '연관정보'] : ['연관정보', '공고일반']);
+    assert.match(markup, /href="\/related"/);
+    assert.match(markup, /파일첨부를 가져오지 못했습니다/);
+    assert.doesNotMatch(markup, /공개시각|조회된 내역이 없습니다/);
+  }
+});
+
 test('코드 99는 요청 번호와 일치하는 사전규격 상세만 저장한다', async (t) => {
   const number = 'TESTSPEC99';
   let detail = { bfSpecRegNo: number, bfSpecNm: '사전규격 테스트' };

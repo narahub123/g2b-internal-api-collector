@@ -506,7 +506,7 @@ export function getRelatedNoticeKeys(payload: RecordValue) {
  * @param documents 문서 API의 원본 응답. 이전에 저장한 공고에는 없을 수 있다.
  * @param openingResultPath 연결된 개찰결과의 주소를 만든다. 주소가 없으면 표에는 원래 값만 표시한다.
  * @param hasContractLinks 연결된 계약요청 또는 계약현황이 있으면 관련 공고 정보 섹션을 표시한다.
- * @returns 원본 화면 순서대로 배열한 필드 및 표 섹션.
+ * @returns 원본 화면 순서대로 배열한 섹션 후보. 실제 본문 노출은 공통 상세에서 결정한다.
  */
 export function getNoticeDisplay(
   payload: RecordValue,
@@ -808,12 +808,10 @@ export function getNoticeDisplay(
         ],
       ),
     },
-  ].filter(
-    (group) =>
-      group.fields.length > 0 ||
-      group.nestedTable ||
-      (group.title === relatedNoticeSectionTitle && (relatedNotices.length > 0 || hasContractLinks)),
-  );
+  ].filter((group) =>
+    // 보충 링크만 있을 때 기존의 별도 연관정보 위치를 유지하도록 병합 대상만 선별한다.
+    group.title !== relatedNoticeSectionTitle ||
+    group.fields.length > 0 || relatedNotices.length > 0 || hasContractLinks);
 
   // 일반 첨부파일과 공개 제안요청 문서를 서로 다른 데이터 원본에서 추린다.
   const attachments = documentRows(documents);
@@ -822,7 +820,7 @@ export function getNoticeDisplay(
     ? payload.dmItemBaseAmtList.map(record)
     : [];
   const baseAmountPublishedAt = displayFieldValue("inptDt", baseAmounts[0]?.inptDt);
-  // 표 섹션을 구성한다. 행이 없는 표는 아래 필터에서 제외한다.
+  // 원본 순서의 표 후보를 구성하고 실제 본문 노출은 공통 상세에서 결정한다.
   const tables = [
     // 공사와 기술용역 상세는 입찰 일정의 순번을 첫 열에 함께 표시한다.
     table("입찰진행정보", payload.dmItemList1, construction || technicalService ? [["ord", "No"], ...schedule] : schedule),
@@ -955,7 +953,10 @@ export function getNoticeDisplay(
       // 기존 다운로드 URL 생성 로직을 그대로 사용한다.
       (attachment) => attachmentDownloadUrl(detail, attachment),
     ),
-  ].filter((entry) => entry.rows.length > 0);
+  ].filter(({ title, rows }) =>
+    // 문서 표의 조회 실패만으로 섹션이 생기거나 기초금액 공개시각만 남는 경우를 막는다.
+    (title !== "파일첨부" && title !== "제안요청정보" && title !== "기초금액공개") ||
+    rows.length > 0);
 
   // 외자 화면은 일반 섹션 정의 대신 검증한 전용 순서를 사용하고 첨부·제안요청 표를 재사용한다.
   if (foreignGoods) {
@@ -983,13 +984,11 @@ export function getNoticeDisplay(
   });
   // 전용 섹션이 제목을 덮어쓰면 그 섹션의 표시 조건을 사용한다.
   const byTitle = new Map([...sharedSections, ...constructionSections, ...technicalServiceSections].map((section) => [section.title, section]));
-  // sectionOrder에 있는 섹션 중 실제로 구성된 섹션만 순서대로 반환한다.
+  // 유형별 순서에 있는 후보를 반환하고 최종 본문 판정은 공통 상세에 맡긴다.
   return (construction ? constructionSectionOrder : technicalService ? technicalServiceSectionOrder : sectionOrder).flatMap((title) => {
+    // 공용 또는 전용 모델에서 구성한 후보를 제목으로 조회한다.
     const section = byTitle.get(title);
-    // 전용 화면은 표시할 필드·하위 표·연관 정보가 있는 섹션만 추가한다.
-    return section && ((!construction && !technicalService) || ("fields" in section
-      ? section.fields.length || ("nestedTable" in section && section.nestedTable) ||
-        (section.title === relatedNoticeSectionTitle && (relatedNotices.length || hasContractLinks))
-      : section.rows.length)) ? [section] : [];
+    // 유형별 모델에 정의되지 않은 섹션은 후보에 추가하지 않는다.
+    return section ? [section] : [];
   });
 }

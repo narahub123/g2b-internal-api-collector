@@ -1,7 +1,7 @@
 // 외자 공고의 수집 경로와 상세 표시를 검증하는 도구를 준비한다.
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { initializeRepository } = require('../../helpers/g2b-test-setup.cjs');
+const { initializeRepository, renderMarkup } = require('../../helpers/g2b-test-setup.cjs');
 const { collectNotice } = require('../../../src/features/collect-g2b/api/notices');
 const { getNoticeDisplay } = require('../../../src/entities/notice/model/notice-display');
 const { getG2bRepository } = require('../../../src/server/g2b/repository');
@@ -78,9 +78,14 @@ for (const [number, method, label, field, criteria] of [
     await repository.save(notice);
     assert.deepEqual((await repository.findUsableNotice(key))?.payload, notice.payload);
     assert.ok((await repository.collectionAttempts.noticeList.businesses()).some(({ value }) => value === '02'));
-    // 원본과 같은 번호 라벨 및 물품·일정 표의 순서를 확인한다.
+    // 외자 모델의 표시값과 실제 화면에 남은 최상위 섹션 순서를 확인한다.
     const sections = getNoticeDisplay(notice.payload, notice.documents, () => undefined);
-    assert.deepEqual(sections.map(({ title }) => title), [
+    const { NoticeDetail } = require('../../../src/entities/notice/ui/NoticeDetail');
+    // 공통 상세를 렌더링하고 최상위 아코디언 제목만 원본 순서로 추출한다.
+    const markup = await renderMarkup(await NoticeDetail({ notice, links: {} }));
+    const headings = [...markup.matchAll(/<h2\b[^>]*><button\b[^>]*>([^<]+)</g)].map(([, title]) => title);
+    // 빈 후보를 제외한 화면 순서와 유형별 안내 노출 조건을 검증한다.
+    assert.deepEqual(headings, [
       '공고일반', ...(method === '조020001' ? ['입찰부속서류 제출'] : []),
       '구매 대상물품', '규격가격동시/2단계경쟁', '입찰진행정보',
     ]);

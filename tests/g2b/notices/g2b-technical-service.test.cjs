@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { initializeRepository } = require('../../helpers/g2b-test-setup.cjs');
+const { initializeRepository, renderMarkup } = require('../../helpers/g2b-test-setup.cjs');
 const { collectNotice } = require('../../../src/features/collect-g2b/api/notices');
 const { getNoticeDisplay } = require('../../../src/entities/notice/model/notice-display');
 const { maintenancePage, success, session, mockFetch } = require('../../helpers/g2b-test-fixtures.cjs');
@@ -119,7 +119,7 @@ test('기술용역 기간 목록과 상세 검증 경계를 적용한다', async
 });
 
 /** 원본 화면 코드에서 확인한 SOQ 노출 조건과 예전 자료의 화면 호환을 검증한다. */
-test('기술용역 표시 규칙은 전용 수집 자료에만 적용한다', () => {
+test('기술용역 표시 규칙은 전용 수집 자료에만 적용한다', async () => {
   // SOQ 대상 적격심사와 숨겨야 하는 상품 데이터를 같이 제공한다.
   const payload = {
     dmItemMap: { prcmBsneSeCd: '05', scsbdMthdCd: '낙030001', egnrEvlTrgtYn: 'Y', egnrEvlTrgtYnNm: '대상', bidPbancNm: '기술용역' },
@@ -131,8 +131,17 @@ test('기술용역 표시 규칙은 전용 수집 자료에만 적용한다', ()
   };
   // 전용 수집 자료에는 일정 다음에 SOQ가 나오고, 원본 담당자와 관련공고 배열을 사용한다.
   const display = getNoticeDisplay(payload, { technicalService: true }, () => undefined);
-  assert.deepEqual(display.map(({ title }) => title), ['공고일반', '입찰진행정보', '평가(SOQ)', '가격', '담당자정보 목록', '연관정보']);
-  assert.deepEqual(display.at(-1).relatedNotices, [{ number: 'R26BK01864837', revision: '001' }]);
+  const { NoticeDetail } = require('../../../src/entities/notice/ui/NoticeDetail');
+  // 공통 상세에서 빈 후보를 제외한 화면 순서를 확인한다.
+  const markup = await renderMarkup(await NoticeDetail({
+    notice: { payload, documents: { technicalService: true }, title: '기술용역',
+      number: 'R26BK01864837', revision: '000' },
+    links: { noticePath: () => undefined },
+  }));
+  // 최상위 제목을 원래 순서대로 읽고, 모델에서는 관련공고 변환값을 확인한다.
+  const headings = [...markup.matchAll(/<h2\b[^>]*><button\b[^>]*>([^<]+)</g)].map(([, title]) => title);
+  assert.deepEqual(headings, ['공고일반', '입찰진행정보', '평가(SOQ)', '가격', '담당자정보 목록', '연관정보']);
+  assert.deepEqual(display.find(({ title }) => title === '연관정보').relatedNotices, [{ number: 'R26BK01864837', revision: '001' }]);
   // 이전 자료는 일반 공고 상세를 열 수 있고 전용 섹션은 나오지 않는다.
   const legacy = getNoticeDisplay(payload, undefined, () => undefined);
   assert.ok(legacy.some(({ title }) => title === '공고일반'));
