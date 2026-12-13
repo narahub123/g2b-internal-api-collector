@@ -125,7 +125,7 @@ test('민간 변경공고는 이전 차수의 공지 본문을 읽고 현재 차
   const { fetchPrivateNoticePosts } = require('../../../src/features/collect-g2b/api/private-notice');
   const { getPrivateNoticeDisplay } = require('../../../src/entities/notice/model/private-notice-display');
   const key = { number: 'R26BK01827103', revision: '001' };
-  const row = { bbsNo: 'R23AB00000108', pstNo: '123', odn3ColCn: 'A', inptDt: '2026/11/13', pstNm: '변경공고사유' };
+  const row = { bbsNo: 'R23AB00000108', pstNo: '123', odn3ColCn: 'A', inptDt: '2026/11/13', pstNm: '변경&#40;사유&#41;' };
   mockFetch(t, (path, options) => {
     if (path.endsWith('/selectBidNoceDetl.do')) {
       assert.equal(JSON.parse(options.body).dlSrchCndtM.odn3ColCn, 'A');
@@ -133,14 +133,22 @@ test('민간 변경공고는 이전 차수의 공지 본문을 읽고 현재 차
     }
     assert.ok(path.endsWith('/selectBidNoceBulkPstCn.do'));
     assert.equal(JSON.parse(options.body).dlPstM.bidPbancOrd, '000');
-    return success({ result: { noceMap: { odn3ColCn: 'A', bulkPstCn: '변경 내용' } } });
+    return success({ result: { noceMap: { odn3ColCn: 'A', bulkPstCn: '<b>변경 &amp; 내용</b>' } } });
   });
   const posts = await fetchPrivateNoticePosts(key, '공400002', fetch);
   const detail = { bidPbancNo: key.number, bidPbancOrd: key.revision };
   const [section] = getPrivateNoticeDisplay({ bidPbancMap: detail }, posts);
   assert.equal(section.title, '공지사항(변경,취소공고사유 등)');
   assert.equal(section.fields[0].details.find(({ label }) => label === '입찰공고차수').value, '001');
-  assert.equal(section.fields[0].details.find(({ label }) => label === '내용').value, '변경 내용');
+  assert.equal(section.fields[0].details.find(({ label }) => label === '내용').value, '<b>변경 &amp; 내용</b>');
+  // 같은 데이터의 펼침 제목은 일반 텍스트로 해석하고, 상세 내용은 기존 HTML 서식을 보존한다.
+  const { NoticeDetail } = require('../../../src/entities/notice/ui/NoticeDetail');
+  const markup = await renderMarkup(await NoticeDetail({
+    notice: { ...key, title: '변경 공고', payload: { result: { bidPbancMap: detail } }, privatePosts: posts },
+    links: {},
+  }));
+  assert.match(markup, /<summary[^>]*>\(2026\/11\/13\) 변경\(사유\)<\/summary>/);
+  assert.match(markup, /<b>변경 &amp; 내용<\/b>/);
   assert.equal(await fetchPrivateNoticePosts({ ...key, revision: '000' }, '공400002', fetch), undefined);
 });
 

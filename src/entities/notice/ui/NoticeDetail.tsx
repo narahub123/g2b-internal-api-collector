@@ -34,13 +34,14 @@ import { noticePostRows } from "../model/notice-posts";
  * 공고 본문으로 출력할 문자열에 읽을 수 있는 내용이 있는지 확인한다.
  * HTML은 화면과 같은 정책으로 정제한 뒤 태그와 공백만 남은 경우를 제외한다.
  * @param value 표시 모델이 제공한 필드값, 표 셀 또는 안내 문구.
+ * @param plainText 링크 등에서 태그를 문자 그대로 표시하면 참.
  * @returns 화면에서 읽을 수 있는 내용이 있으면 참.
  */
-function hasNoticeContent(value: string | undefined) {
+function hasNoticeContent(value: string | undefined, plainText = false) {
   // 값이 없는 셀은 섹션 본문을 구성하지 않는다.
   if (value === undefined) return false;
   // 일반 텍스트와 정제된 HTML의 텍스트를 구분해 원본의 문자 표기를 보존한다.
-  const html = renderNoticeHtml(value);
+  const html = plainText ? null : renderNoticeHtml(value);
   // 엔티티를 해석한 뒤 공백과 보이지 않는 구분 문자만 남았는지 확인한다.
   return /[^\s\u200b\u200c\u200d]/u.test(decodeHTMLStrict(html === null ? value : html.replace(/<[^>]*>/g, "")));
 }
@@ -72,9 +73,9 @@ function visibleNoticeField(field: NoticeDetailField): NoticeDetailField[] {
   // 펼침 상세는 실제 요약이나 하위 항목 중 하나라도 표시할 수 있어야 한다.
   if (field.details) {
     // 빈 하위 항목은 라벨까지 함께 제거할 수 있도록 표시 배열에서 제외한다.
-    const details = field.details.filter(({ value }) => hasNoticeContent(value));
+    const details = field.details.filter(({ value, href }) => hasNoticeContent(value, Boolean(href)));
     // 고정 열기 문구는 필드 자체의 값으로 세지 않는다.
-    const hasSummary = field.value !== "상세보기" && hasNoticeContent(field.value);
+    const hasSummary = field.value !== "상세보기" && hasNoticeContent(field.value, true);
     // 상세가 남고 요약이 비어 있으면 펼칠 수 있도록 기존 열기 문구를 사용한다.
     return hasSummary || details.length
       ? [{ ...field, details, value: hasSummary ? field.value : "상세보기" }]
@@ -83,12 +84,12 @@ function visibleNoticeField(field: NoticeDetailField): NoticeDetailField[] {
   // 링크가 있는 필드는 현재 렌더링 순서에 따라 목록 대신 단일 값을 표시한다.
   if (field.items && !field.href) {
     // 표시값이 없는 목록 항목을 빼고, 목록 전체가 비면 필드도 제외한다.
-    const items = field.items.filter(hasNoticeContent);
+    const items = field.items.filter((item) => hasNoticeContent(item, true));
     // 렌더링에는 검사를 통과한 항목만 전달한다.
     return items.length ? [{ ...field, items }] : [];
   }
   // 단일 값이 실제로 표시될 때만 라벨과 함께 렌더링한다.
-  return hasNoticeContent(field.value) ? [field] : [];
+  return hasNoticeContent(field.value, Boolean(field.href)) ? [field] : [];
 }
 
 /**
@@ -96,9 +97,10 @@ function visibleNoticeField(field: NoticeDetailField): NoticeDetailField[] {
  * @param table 화면에 전달할 행·셀과 기존 순번으로 유지되는 행의 상태.
  * @returns 표시할 셀 값이나 기존 순번으로 유지할 행이 있으면 참.
  */
-function hasNoticeTableContent(table: { rows: { value?: string }[][]; hasSequenceContent?: boolean }) {
+function hasNoticeTableContent(table: { rows: { value?: string; href?: string }[][]; hasSequenceContent?: boolean }) {
   // 기존 순번만으로 유지하던 행과 실제 셀 값이 있는 표를 표시한다.
-  return Boolean(table.hasSequenceContent) || table.rows.some((row) => row.some(({ value }) => hasNoticeContent(value)));
+  return Boolean(table.hasSequenceContent) ||
+    table.rows.some((row) => row.some(({ value, href }) => hasNoticeContent(value, Boolean(href))));
 }
 
 /**
@@ -249,12 +251,12 @@ export async function NoticeDetail({
       const nested = "nestedTable" in section ? section.nestedTable : undefined;
       // 기존 필드와 병합된 관계 및 중첩 표 중 표시할 내용이 있는지 반환한다.
       return fields.length > 0 || Boolean(supplemental || contracts.length || relatedNotices?.length || (nested && (
-        ("note" in nested && typeof nested.note === "string" && hasNoticeContent(nested.note)) ||
+        ("note" in nested && typeof nested.note === "string" && hasNoticeContent(nested.note, true)) ||
         hasNoticeTableContent(nested)
       )));
     }
     // 표 안내를 보존하고 문서 표와 일반 표의 실제 데이터에 맞춰 표시 여부를 반환한다.
-    return ("note" in section && typeof section.note === "string" && hasNoticeContent(section.note)) ||
+    return ("note" in section && typeof section.note === "string" && hasNoticeContent(section.note, true)) ||
       (fileKind ? Boolean(files.length || fileFailure) : hasNoticeTableContent(section));
   });
   // 섹션에 표시하지 않는 실패만 아코디언 위에 남겨 같은 안내를 두 번 출력하지 않는다.
@@ -329,7 +331,7 @@ export async function NoticeDetail({
             });
           }
           return "fields" in section ? (
-            <DetailAccordionSection key={title} title={title}>
+            <DetailAccordionSection key={title} value={title} title={decodeHTMLStrict(title)}>
               <dl className="grid gap-4 text-sm">
                 {/* 라벨과 값은 섹션 판정에 사용한 필드 목록에서만 출력한다. */}
                 {fields.map(async ({ label, value, href: fieldHref, details, items }, index) => {
@@ -351,18 +353,18 @@ export async function NoticeDetail({
                       }
                     >
                       {label && (
-                        <dt className="text-muted-foreground">{label}</dt>
+                        <dt className="text-muted-foreground">{decodeHTMLStrict(label)}</dt>
                       )}
                       <dd>
                         {details ? (
                           <details>
-                            <summary className="cursor-pointer underline underline-offset-2">{value}</summary>
+                            <summary className="cursor-pointer underline underline-offset-2">{decodeHTMLStrict(value)}</summary>
                             <dl className="mt-2 grid gap-2">
                               {/* 빈 상세 항목은 앞서 제거해 값이 있는 라벨만 표시한다. */}
                               {details.map((item) => (
                                 <div key={item.label}>
-                                  <dt className="text-muted-foreground">{item.label}</dt>
-                                  <dd>{item.href ? <a className="underline" href={item.href}>{item.value}</a> : <NoticeValue value={item.value} />}</dd>
+                                  <dt className="text-muted-foreground">{decodeHTMLStrict(item.label)}</dt>
+                                  <dd>{item.href ? <a className="underline" href={item.href}>{decodeHTMLStrict(item.value)}</a> : <NoticeValue value={item.value} />}</dd>
                                 </div>
                               ))}
                             </dl>
@@ -372,7 +374,7 @@ export async function NoticeDetail({
                             href={href}
                             className="text-primary underline underline-offset-2"
                           >
-                            {value}
+                            {decodeHTMLStrict(value)}
                           </Link>
                         ) : (
                           <>
@@ -380,7 +382,7 @@ export async function NoticeDetail({
                               <ul className="list-disc pl-5">
                                 {/* 표시값이 있는 목록 항목을 원래 순서대로 출력한다. */}
                                 {items.map((item, index) => (
-                                  <li key={index}>{item}</li>
+                                  <li key={index}>{decodeHTMLStrict(item)}</li>
                                 ))}
                               </ul>
                             ) : label === "발주계획번호" ? (
@@ -402,16 +404,16 @@ export async function NoticeDetail({
                       key={label}
                       className="grid gap-1 sm:grid-cols-[10rem_minmax(0,1fr)]"
                     >
-                      <dt className="text-muted-foreground">{label}</dt>
+                      <dt className="text-muted-foreground">{decodeHTMLStrict(label)}</dt>
                       <dd>
                         <ul className="grid gap-1">
                           {links.map(({ number, revision, text, href }, index) => (
                             <li key={`${number}/${revision}/${index}`}>
                               {href ? (
                                 <Link href={href} className="text-primary underline underline-offset-2">
-                                  {text}
+                                  {decodeHTMLStrict(text)}
                                 </Link>
-                              ) : text}
+                              ) : decodeHTMLStrict(text)}
                             </li>
                           ))}
                         </ul>
@@ -424,22 +426,23 @@ export async function NoticeDetail({
               {/* 빈 중첩 표는 별도 안내가 있을 때만 안내를 출력한다. */}
               {"nestedTable" in section && section.nestedTable && (section.nestedTable.rows.length > 0 ||
                 ("note" in section.nestedTable && typeof section.nestedTable.note === "string" &&
-                  hasNoticeContent(section.nestedTable.note))) && (
+                  hasNoticeContent(section.nestedTable.note, true))) && (
                 <div className="mt-4 grid gap-2">
-                  {"note" in section.nestedTable && typeof section.nestedTable.note === "string" ? (
-                    <p className="text-sm text-muted-foreground">{section.nestedTable.note}</p>
+                  {"note" in section.nestedTable && typeof section.nestedTable.note === "string" &&
+                    hasNoticeContent(section.nestedTable.note, true) ? (
+                    <p className="text-sm text-muted-foreground">{decodeHTMLStrict(section.nestedTable.note)}</p>
                   ) : section.nestedTable.rows.length > 0 && (
-                    <h3 className="text-sm font-semibold">{section.nestedTable.title}</h3>
+                    <h3 className="text-sm font-semibold">{decodeHTMLStrict(section.nestedTable.title)}</h3>
                   )}
                   <NoticeTable {...section.nestedTable} />
                 </div>
               )}
             </DetailAccordionSection>
           ) : (
-            <DetailAccordionSection key={title} title={title}>
-              {"note" in section && typeof section.note === "string" && (
+            <DetailAccordionSection key={title} value={title} title={decodeHTMLStrict(title)}>
+              {"note" in section && typeof section.note === "string" && hasNoticeContent(section.note, true) && (
                 <p className="mb-2 text-sm text-muted-foreground">
-                  {section.note}
+                  {decodeHTMLStrict(section.note)}
                 </p>
               )}
               {/* 연계기관의 첨부파일 섹션에도 기존 공개 문서 표를 표시한다. */}

@@ -31,13 +31,13 @@ export function NoticeTable({ title, columns, rows }: {
   // 순번 열과 원래 데이터 열을 같은 행에 배치한다.
   return (
     <div className="overflow-x-auto rounded-md border">
-      <table className="w-full text-left text-sm" aria-label={title}>
+      <table className="w-full text-left text-sm" aria-label={decodeHTMLStrict(title)}>
         <thead className="bg-secondary">
           <tr>
             <th scope="col" className="px-3 py-2 whitespace-nowrap">No</th>
             {/* 모델의 열 순서를 유지해 각 데이터 셀과 헤더를 대응시킨다. */}
             {columns.map((column) => (
-              <th key={column} scope="col" className="px-3 py-2 whitespace-nowrap">{column}</th>
+              <th key={column} scope="col" className="px-3 py-2 whitespace-nowrap">{decodeHTMLStrict(column)}</th>
             ))}
           </tr>
         </thead>

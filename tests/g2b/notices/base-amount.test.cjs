@@ -43,7 +43,7 @@ test('입찰분류별 기초금액은 공통 순번을 표시하고 빈 표는 �
   // 원본 픽스처를 유지하며 참고사항과 비연속 입찰분류 값을 준비한다.
   const detail = structuredClone(goods);
   detail.result.listBaseEstiPrice[0].rmrkCn = '<strong>참고 문구</strong>';
-  detail.result.listBaseEstiPrice[1].bidClsfNo = '7';
+  detail.result.listBaseEstiPrice[1].bidClsfNo = '7&#40;분류&#41;';
   // 행의 업무 분류와 별개로 표의 첫 번째 셀에 연속 번호를 출력한다.
   const html = await renderMarkup(BaseAmountDetail({
     notice: { ...key, baseAmount: { detail } },
@@ -52,8 +52,8 @@ test('입찰분류별 기초금액은 공통 순번을 표시하고 빈 표는 �
   assert.ok(table);
   assert.deepEqual([...table.matchAll(/<th[^>]*>([^<]+)<\/th>/g)].map(([, label]) => label),
     ['No', '입찰분류', '기초금액', '참고사항']);
-  assert.deepEqual([...table.matchAll(/<tr[^>]*><td[^>]*>(\d+)<\/td><td[^>]*>(\d+)<\/td>/g)]
-    .map(([, sequence, classification]) => [sequence, classification]), [['1', '1'], ['2', '7']]);
+  assert.deepEqual([...table.matchAll(/<tr[^>]*><td[^>]*>(\d+)<\/td><td[^>]*>([^<]+)<\/td>/g)]
+    .map(([, sequence, classification]) => [sequence, classification]), [['1', '1'], ['2', '7(분류)']]);
   // 숫자·한글 금액 및 정제된 참고사항이 기존 방식으로 표시된다.
   assert.match(table.replaceAll('<!-- -->', ''), /28,600,000원<span[^>]*>\(이천팔백육십만\)<\/span>/);
   assert.match(table, /<strong>참고 문구<\/strong>/);
