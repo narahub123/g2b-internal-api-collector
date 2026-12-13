@@ -57,14 +57,15 @@ test('공고 상세는 빈 본문을 숨기고 링크와 첨부 실패를 표시
   // 실제 상세 컴포넌트와 보충 링크를 만들 요소 팩터리를 불러온다.
   const { NoticeDetail } = require('../../../src/entities/notice/ui/NoticeDetail');
   const { createElement } = require('react');
-  // 빈 HTML은 입찰진행을 채우지 않지만 금액 0은 관련금액에 표시된다.
+  // 입찰진행에는 값이 있는 개찰장소와 빈 HTML 비고를 함께 넣고 금액 0은 관련금액에 둔다.
   const number = 'R26BM01076712';
   // 공고와 이전 파일의 첨부 그룹을 일치시킨다.
   const group = '00000000-0000-0000-0000-000000000001';
   const notice = {
     title: '섹션 표시 테스트', number, revision: '000', collectedAt: '2026-01-03',
     payload: { dlUntyBidPbancM: { untyBidPbancNo: number, untyBidPbancOrd: '000',
-      prcmBsneSeCd: '01', rmrkCn: '<p>&nbsp;<br></p>', bgtAmt: 0, untyAtchFileNo: group } },
+      prcmBsneSeCd: '01', onbsPlacNm: '개찰 회의실', rmrkCn: '<p>&nbsp;<br></p>',
+      bgtAmt: 0, untyAtchFileNo: group } },
   };
   // 정상 빈 목록, 조회 실패, 이전 파일을 보존한 실패를 차례로 렌더링한다.
   const files = { dlUntyAtchFileL: [{
@@ -77,10 +78,13 @@ test('공고 상세는 빈 본문을 숨기고 링크와 첨부 실패를 표시
       links: {},
       supplementalRelations: createElement('a', { href: '/relation' }, '보충 링크'),
     }));
-    // 공백 섹션은 숨기고 실제 금액과 보충 링크로 채워진 공고일반은 표시한다.
-    assert.doesNotMatch(html, />입찰진행</);
+    // 입찰진행은 유지하고 값이 있는 필드만 라벨과 함께 표시한다.
+    assert.match(html, />입찰진행<[\s\S]*>개찰장소<[\s\S]*>개찰 회의실</);
+    assert.doesNotMatch(html, />비고<|>입찰서접수 개시일시</);
+    // 실제 금액과 보충 링크로 채워진 공고일반은 표시한다.
     assert.match(html, />관련금액</);
     assert.match(html, />0 원</);
+    assert.doesNotMatch(html, />추정가격</);
     assert.match(html, />공고일반<[\s\S]*href="\/relation"/);
     // 실패한 첨부는 정상 빈 목록 문구 없이 실패를 알리고 보존 파일을 표시한다.
     assert.equal(html.includes('>첨부파일<'), unavailable.length > 0);

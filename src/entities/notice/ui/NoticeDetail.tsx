@@ -45,6 +45,52 @@ function hasNoticeContent(value: string | undefined) {
   return /[^\s\u200b\u200c\u200d]/u.test(decodeHTMLStrict(html === null ? value : html.replace(/<[^>]*>/g, "")));
 }
 
+// 섹션 본문 판정과 렌더링에서 함께 사용하는 필드 데이터다.
+type NoticeDetailField = {
+  /** 화면에 표시할 필드 이름이다. */
+  label?: string;
+  /** 단일 표시값 또는 펼침 상세의 요약이다. */
+  value: string;
+  /** 표시값에 연결할 주소다. */
+  href?: string;
+  /** 공고 유형의 표시 조건에서 필드를 제외할 때 거짓이다. */
+  visible?: boolean;
+  /** 여러 값을 목록으로 표시할 때 사용하는 항목이다. */
+  items?: readonly string[];
+  /** 펼쳤을 때 표시하는 하위 항목의 라벨, 값, 선택적 링크다. */
+  details?: readonly { label: string; value: string; href?: string }[];
+};
+
+/**
+ * 최종 본문에 표시할 필드와 하위 항목을 원래 순서대로 준비한다.
+ * @param field 공고 유형별 변환을 거친 필드와 선택적 하위 내용.
+ * @returns 표시할 필드 배열. 표시할 내용이 없으면 빈 배열.
+ */
+function visibleNoticeField(field: NoticeDetailField): NoticeDetailField[] {
+  // 원본 표시 조건에 따라 숨기는 필드는 하위 내용이 있더라도 제외한다.
+  if (field.visible === false) return [];
+  // 펼침 상세는 실제 요약이나 하위 항목 중 하나라도 표시할 수 있어야 한다.
+  if (field.details) {
+    // 빈 하위 항목은 라벨까지 함께 제거할 수 있도록 표시 배열에서 제외한다.
+    const details = field.details.filter(({ value }) => hasNoticeContent(value));
+    // 고정 열기 문구는 필드 자체의 값으로 세지 않는다.
+    const hasSummary = field.value !== "상세보기" && hasNoticeContent(field.value);
+    // 상세가 남고 요약이 비어 있으면 펼칠 수 있도록 기존 열기 문구를 사용한다.
+    return hasSummary || details.length
+      ? [{ ...field, details, value: hasSummary ? field.value : "상세보기" }]
+      : [];
+  }
+  // 링크가 있는 필드는 현재 렌더링 순서에 따라 목록 대신 단일 값을 표시한다.
+  if (field.items && !field.href) {
+    // 표시값이 없는 목록 항목을 빼고, 목록 전체가 비면 필드도 제외한다.
+    const items = field.items.filter(hasNoticeContent);
+    // 렌더링에는 검사를 통과한 항목만 전달한다.
+    return items.length ? [{ ...field, items }] : [];
+  }
+  // 단일 값이 실제로 표시될 때만 라벨과 함께 렌더링한다.
+  return hasNoticeContent(field.value) ? [field] : [];
+}
+
 /**
  * 표시 모델이 구성한 행에서 본문으로 읽을 수 있는 셀을 찾는다.
  * @param rows 화면에 전달할 표의 행과 셀.
@@ -257,29 +303,17 @@ export async function NoticeDetail({
     const fileFailure = fileKind && !files.length
       ? documentFailures.find(({ kind }) => kind === fileKind)
       : undefined;
-    // 최상위 렌더링에 필요한 정보와 표시 여부를 함께 반환한다.
-    return { section, title, supplemental, contracts, relatedNotices, fileKind, fileFailure, files };
-  }).filter(({ section, supplemental, contracts, relatedNotices, fileKind, fileFailure, files }) => {
+    // 필드와 하위 항목을 한 번 거르고 섹션 판정과 렌더링에 모두 전달한다.
+    const fields = "fields" in section ? section.fields.flatMap(visibleNoticeField) : [];
+    // 최상위 렌더링에 필요한 정보와 표시할 필드를 함께 반환한다.
+    return { section, title, supplemental, contracts, relatedNotices, fileKind, fileFailure, files, fields };
+  }).filter(({ section, supplemental, contracts, relatedNotices, fileKind, fileFailure, files, fields }) => {
     // 관계 정보가 있는 필드 섹션은 원래 필드값이 없어도 표시한다.
     if ("fields" in section) {
-      // 숨겨진 필드를 제외하고 실제 렌더링 분기에 있는 값과 하위 항목을 검사한다.
-      const hasFields = section.fields.some(({ value, ...field }) => {
-        // 원본 표시 조건에서 제외된 필드는 값이나 하위 데이터가 있어도 사용하지 않는다.
-        if ("visible" in field && field.visible === false) return false;
-        // 상세 열기용 고정 문구는 제외하고 실제 요약값과 상세 항목을 확인한다.
-        if ("details" in field && Array.isArray(field.details)) {
-          return (value !== "상세보기" && hasNoticeContent(value)) ||
-            field.details.some((item) => hasNoticeContent(item.value));
-        }
-        // 일반 목록 필드는 실제 출력하는 항목만 검사한다.
-        if ("items" in field && Array.isArray(field.items)) return field.items.some(hasNoticeContent);
-        // 일반 필드의 최종 표시값을 사용한다.
-        return hasNoticeContent(value);
-      });
       // 중첩 표의 제목은 제외하고 안내 문구나 셀이 있을 때 본문으로 간주한다.
       const nested = "nestedTable" in section ? section.nestedTable : undefined;
       // 기존 필드와 병합된 관계 및 중첩 표 중 표시할 내용이 있는지 반환한다.
-      return hasFields || Boolean(supplemental || contracts.length || relatedNotices?.length || (nested && (
+      return fields.length > 0 || Boolean(supplemental || contracts.length || relatedNotices?.length || (nested && (
         ("note" in nested && typeof nested.note === "string" && hasNoticeContent(nested.note)) ||
         hasNoticeTableContent(nested.rows)
       )));
@@ -345,7 +379,7 @@ export async function NoticeDetail({
           <DetailAccordionSection title={relatedNoticeSectionTitle}>{standaloneRelations}</DetailAccordionSection>
         )}
         {/* 표시가 확정된 섹션만 그리며 관련공고 주소는 기존 방식으로 조회한다. */}
-        {visibleSections.map(async ({ section, title, supplemental, contracts, relatedNotices, fileKind, fileFailure }) => {
+        {visibleSections.map(async ({ section, title, supplemental, contracts, relatedNotices, fileKind, fileFailure, fields }) => {
           // 관련공고를 앞에 배치할 수 있도록 계약 관계 목록을 복사한다.
           const relatedLinks = [...contracts];
           // 연결할 공고가 있으면 저장 상세를 조회하고 미수집 공고는 원본 주소를 사용한다.
@@ -362,11 +396,13 @@ export async function NoticeDetail({
           return "fields" in section ? (
             <DetailAccordionSection key={title} title={title}>
               <dl className="grid gap-4 text-sm">
-                {section.fields.map(async ({ label, value, ...rest }, index) => {
+                {/* 라벨과 값은 섹션 판정에 사용한 필드 목록에서만 출력한다. */}
+                {fields.map(async ({ label, value, href: fieldHref, details, items }, index) => {
                   const priorSpecNumber = label === "사전규격등록번호" ? g2bNumber(value) : undefined;
                   const orderPlanUnavailable = label === "발주계획번호" && notice.orderPlanStatus === orderPlanUnprocessableStatus; 
                   const priorSpecUnavailable = priorSpecNumber !== undefined && notice.priorSpecStatus === priorSpecUnavailableStatus;
-                  const href = orderPlanUnavailable || priorSpecUnavailable ? undefined : "href" in rest && typeof rest.href === "string" ? rest.href :
+                  // 표시할 필드에 대해서만 기존 링크와 관련 업무 이동 경로를 찾는다.
+                  const href = orderPlanUnavailable || priorSpecUnavailable ? undefined : typeof fieldHref === "string" ? fieldHref :
                     label === "발주계획번호" && orderPlanNumber
                       ? await links.orderPlanPath(orderPlanNumber)
                       : priorSpecNumber && await links.priorSpecPath(priorSpecNumber);
@@ -383,11 +419,12 @@ export async function NoticeDetail({
                         <dt className="text-muted-foreground">{label}</dt>
                       )}
                       <dd>
-                        {"details" in rest && Array.isArray(rest.details) ? (
+                        {details ? (
                           <details>
                             <summary className="cursor-pointer underline underline-offset-2">{value}</summary>
                             <dl className="mt-2 grid gap-2">
-                              {rest.details.map((item) => (
+                              {/* 빈 상세 항목은 앞서 제거해 값이 있는 라벨만 표시한다. */}
+                              {details.map((item) => (
                                 <div key={item.label}>
                                   <dt className="text-muted-foreground">{item.label}</dt>
                                   <dd>{item.href ? <a className="underline" href={item.href}>{item.value}</a> : <NoticeValue value={item.value} />}</dd>
@@ -404,9 +441,10 @@ export async function NoticeDetail({
                           </Link>
                         ) : (
                           <>
-                            {"items" in rest && Array.isArray(rest.items) ? (
+                            {items ? (
                               <ul className="list-disc pl-5">
-                                {rest.items.map((item, index) => (
+                                {/* 표시값이 있는 목록 항목을 원래 순서대로 출력한다. */}
+                                {items.map((item, index) => (
                                   <li key={index}>{item}</li>
                                 ))}
                               </ul>

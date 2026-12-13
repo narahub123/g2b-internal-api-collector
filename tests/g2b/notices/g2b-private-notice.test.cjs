@@ -8,7 +8,9 @@ initializeRepository();
 
 test('민간공고 21~24는 원본 상세 API를 사용하고 응답을 보존한다', async (t) => {
   const key = { number: 'R26BK01827103', revision: '001' };
-  const detail = { bidPbancNo: key.number, bidPbancOrd: key.revision, bidPbancNm: '외부시설물 설치공사' };
+  // 연락처만 채운 담당 정보로 펼침 상세의 빈 하위 필드를 검증한다.
+  const detail = { bidPbancNo: key.number, bidPbancOrd: key.revision, bidPbancNm: '외부시설물 설치공사',
+    bsneTlphNo: '021234567' };
   const result = { bidPbancMap: detail, pbancOrgMap: { onbsPlacNm: '현장' }, bidPbancItemlist: [] };
   let businessCode = '21';
   mockFetch(t, (path, options) => {
@@ -41,18 +43,21 @@ test('민간공고 21~24는 원본 상세 API를 사용하고 응답을 보존�
   for (const page of [admin, user]) {
     const body = page.props.children.find((child) => child?.props?.notice);
     const html = await renderMarkup(createElement(body.type, { ...body.props, renderActions: undefined }));
-    // 이 응답에서 값이 있는 공고일반과 입찰진행은 사용자·관리자 상세 모두에서 원본 순서로 표시한다.
+    // 값이 있는 공고일반, 입찰진행, 입찰담당정보는 사용자·관리자 상세에서 원본 순서로 표시한다.
     let previousIndex = -1;
-    for (const heading of ['공고일반', '입찰진행']) {
+    for (const heading of ['공고일반', '입찰진행', '입찰담당정보']) {
       const index = html.indexOf(heading, previousIndex + 1);
       assert.ok(index > previousIndex, heading);
       previousIndex = index;
     }
     assert.ok(html.includes('NNBB002_01'));
     // 본문이 비어 있는 고정 섹션과 정상 빈 첨부 목록은 제목까지 숨긴다.
-    for (const heading of ['입찰 및 계약방법', '현장설명회', '입찰담당정보', '파일첨부']) {
+    for (const heading of ['입찰 및 계약방법', '현장설명회', '파일첨부']) {
       assert.ok(!html.includes(heading), heading);
     }
+    // 펼침 상세의 연락처는 남고 값이 없는 나머지 하위 항목은 숨긴다.
+    assert.match(html, />상세보기<[\s\S]*>연락처<[\s\S]*>02-123-4567</);
+    assert.doesNotMatch(html, />담당부서<|>담당자<|>이메일<|>배정예산<|>기준금액</);
   }
 });
 
@@ -129,7 +134,8 @@ test('민간공고 기준금액은 개찰 상태 전까지 비공개 값을 숨�
   const sections = () => getPrivateNoticeDisplay({ bidPbancMap: detail });
   const field = (title, label) => sections().find((s) => s.title === title).fields.find((f) => f.label === label).value;
   assert.equal(field('공고일반', '게시일시'), '공고게시이전입니다.');
-  assert.equal(field('기준금액', '기준금액'), '원');
+  // 비공개 금액은 단위만 남기지 않고 빈 표시값을 전달한다.
+  assert.equal(field('기준금액', '기준금액'), '');
   detail.bidPbancPgstCd = '입160004';
   assert.equal(field('기준금액', '기준금액'), '123,456 원');
 });

@@ -369,12 +369,14 @@ export function getPrivateNoticeDisplay(
               ? " (입찰가격은 부가가치세를 제외한 금액을 제출하셔야 합니다 .)"
               : ""),
         ],
-        ["배정예산", amount(detail.alotBgtAmt) + " 원"],
+        // 금액이 있을 때만 단위를 붙여 빈 배정예산을 표시하지 않도록 한다.
+        ["배정예산", amount(detail.alotBgtAmt, " 원")],
       ]),
       group("기준금액", [
         ["기준금액사용여부", detail.pnprUseYnLtrs],
         ["기준금액공개여부", detail.pnprRlsYnLtrs],
-        ["기준금액", hiddenPrice ? "원" : amount(detail.evlcrtAmt) + " 원"],
+        // 비공개 기준금액과 미입력 기준금액은 표시 모델에서도 빈값으로 전달한다.
+        ["기준금액", hiddenPrice ? "" : amount(detail.evlcrtAmt, " 원")],
       ]),
     );
   }
@@ -428,18 +430,24 @@ export function getPrivateNoticeDisplay(
     ],
   });
   sections.push(contact);
-  if (detail.cvlnOrbySeCd === "민010001")
+  if (detail.cvlnOrbySeCd === "민010001") {
+    // 세대수와 동수가 모두 비어 있으면 구분 기호만 표시하지 않는다.
+    const householdCount = amount(detail.hsmpHshdCnt);
+    // 동수가 있거나 세대수가 있으면 기존 두 값의 위치를 유지한다.
+    const buildingCount = amount(detail.hsmpBldgCnt);
+    // 단지 공고에는 값이 있는 면적과 규모를 기존 순서로 전달한다.
     sections.push(
       group("단지정보", [
         ["단지명", detail.grpNm],
         ["단지주소", detail.untyAddr],
         ["연락처", formatG2bPhone(value(detail.hsmpMngOfceTlphNo))],
         ["홈페이지", detail.hmpgUrl],
-        ["연면적", value(detail.hsmpSqms) + " ㎡"],
-        ["관리비부과면적", value(detail.hsmpMgcsLevySqms) + " ㎡"],
+        // 면적의 기존 표기 형식을 유지하고 값이 있을 때만 단위를 붙인다.
+        ["연면적", value(detail.hsmpSqms).trim() ? value(detail.hsmpSqms) + " ㎡" : ""],
+        ["관리비부과면적", value(detail.hsmpMgcsLevySqms).trim() ? value(detail.hsmpMgcsLevySqms) + " ㎡" : ""],
         [
           "세대수/동수",
-          amount(detail.hsmpHshdCnt) + " / " + amount(detail.hsmpBldgCnt),
+          householdCount || buildingCount ? householdCount + " / " + buildingCount : "",
         ],
         [
           "난방방식",
@@ -448,6 +456,7 @@ export function getPrivateNoticeDisplay(
         ["부대및복리시설", detail.hsmpWefrFcltDtlCn],
       ]),
     );
+  }
   return sections;
 }
 
