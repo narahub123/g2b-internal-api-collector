@@ -2,11 +2,12 @@ import { formatG2bPhone } from "@/shared/lib/g2b-phone";
 import { formatG2bDisplayDateTime } from "@/shared/lib/g2b/g2b-display-format";
 import { constructionSpecificationFiles } from "./construction-specifications";
 import { originalNoticeHref } from "./notice-detail";
+import { agreementNoticeText, inlineRestrictionFields } from "./notice-inline-display";
 import type { Notice } from "./types";
 
 // 원본 화면에서 공용 섹션과 공사 전용 섹션을 배치하는 순서다.
 export const constructionSectionOrder = [
-  "공고안내", "공고일반", "설계서", "투찰제한-일반", "투찰가능한업종", "시평액제한",
+  "공고안내", "공고일반", "설계서", "투찰제한-일반",
   "입찰참가자격 및 참가자등록안내", "공종별 전체지분율", "입찰진행정보", "입찰진행정보 기타",
   "제출서류", "가격", "기초금액공개", "A 정보", "적격심사", "심사", "부공종",
   "평가대상 주력분야", "지명업체", "공고기관 담당자정보", "수요기관 담당자정보 목록",
@@ -80,6 +81,12 @@ export function getConstructionNoticeSections(payload: Notice["payload"], docume
   // 원본은 시평액 표와 허용업종 표를 각각 제한 설정에 따라 표시한다.
   const allowed = Array.isArray(payload.dmItemList6) && payload.dmItemList6.length
     ? payload.dmItemList6 : [{ no: "-", lmtIntpNm: standard ? "해당없음" : "공고서참조" }];
+  // 허용업종 대체 행과 시평액 제한 행은 기존 유형별 공개 조건을 적용한다.
+  const allowedTable = table("투찰가능한업종", license ? allowed : undefined,
+    [["lmtIntpNm", "투찰가능한업종"], ["bidPrmsIntpNm", "허용업종"]], undefined, undefined, "no");
+  // 시평액 안내와 표를 동일한 펼침 항목으로 전달한다.
+  const capacityTable = table("시평액제한", capacity ? payload.dmItemList7 : undefined,
+    [["lmtGupSqnoNm", "그룹"], ["licenseNm", "제한업종"], ["cnscAbltEvlAmt", "시평액(원)"]], undefined, undefined, "no");
   // 주공종 행을 제외하고 남은 배열의 순서를 유지한다.
   const subTrades = Array.isArray(payload.dmItemList4) ? payload.dmItemList4.map(record)
     .filter((row) => !detail.mindCd || row.subIntpCd !== detail.mindCd) : [];
@@ -109,14 +116,15 @@ export function getConstructionNoticeSections(payload: Notice["payload"], docume
         ["title", "공고명"], ["bidMthdNm", "입찰방식"], ["scsbdMthdNm", "낙찰방법"],
         ["scsbdMthdDtlsNm", "낙찰방법세부기준", /^[RT]/.test(String(detail.bidPbancNo))],
       ]),
-      ...fields(guide, [["bulkPbancScsbdMthdCn", " ", standard]]),
+      ...fields(guide, [["bulkPbancScsbdMthdCn", " ", standard, "낙찰방법 안내"]]),
       ...fields(combined, [
         ["stdCtrtMthdNm", "계약방법"], ["ctrtTyNm", "계약구분"], ["dmstcOvrsSeNm", "국제입찰구분"], ["wtoBidRsnNm", "국내/국제입찰사유"],
         ["rbidPrmsYnNm", "재입찰여부"], ["grnteCrdrNm", "채권자명"], ["agreement", "공동수급협정서 제출 및 구성방식"],
         ["pqRqdcRcptElctHdwrSeNm", detail.scsbdMthdCd === "낙030012" ? "적격성심사신청서" : "PQ심사신청서"],
       ]),
-      ...(detail.agrtLcnsLmtExcpYn === "Y" ? [{ label: "공동수급협정서 작성시유의사항",
-        value: "등록하지 않은 면허로 공동이행 협정이 가능하며, 협정서의 유효성은 공고 담당자가 판정합니다." }] : []),
+      // 공사의 기존 면허 예외 조건에 원문 안내를 적용한다.
+      ...fields({ agreementNoticeText }, [["agreementNoticeText", "공동수급협정서 작성시유의사항",
+        detail.agrtLcnsLmtExcpYn === "Y", "공동수급협정서 작성시유의사항"]]),
       ...fields(combined, [
         ["prqdcRcptElctHdwrSeNm", "실적심사신청서"], ["samePrceBidAtmtDrawYnNm", "동가입찰낙찰자 자동추첨프로그램"],
         ["pbancBfssPlacNm", "현장설명장소"], ["pbancBfssDt", "현장설명일시"],
@@ -132,35 +140,40 @@ export function getConstructionNoticeSections(payload: Notice["payload"], docume
         ["cbsarConmAdncPsbltyYnNm", "상호시장진출 허용여부"],
         ["cbsarConmAdncLmtRsn", "상호시장진출허용 제한 사유"],
         ["bidLmtUntyNm", "공사현장"], ["duration", "공사기간"], ["sckrAplcnYnNm", "하도급지킴이 적용여부"],
-        ["coexStlmTrgtYnNm", "상생결제여부"], ["pbancEtcCn", "공고일반기타", standard],
+        ["coexStlmTrgtYnNm", "상생결제여부"], ["pbancEtcCn", "공고일반기타", standard, "공고일반기타"],
       ]),
     ] },
     { title: "설계서", fields: detail.dsdsDwnldPsbltyYn === "Y"
       ? [{ label: "설계서", value: "나라장터에서 이용 조건 확인", href: originalHref }] : [] },
-    { title: "투찰제한-일반", fields: fields(combined, [
+    { title: "투찰제한-일반", fields: [...fields(combined, [
       ["rgnLmtYnNm", "지역제한"], ["regionGuide", " "], ["rgnLmtCn", "참가가능지역"], ["lcnsLmtYnNm", "업종제한"],
-      ["intpLmtCn", "업종제한사항", license], ["intpLmtGuidCn", " ", license], ["cnscAbltEvlAmtLmtGuidCn", " ", capacity],
+    ]),
+    // 제한 유형마다 해당 안내와 표를 묶고, 표가 없는 유형의 기존 안내는 필드로 유지한다.
+    ...inlineRestrictionFields("업종제한사항", license ? displayValue(detail.intpLmtCn) ?? "" : "", [
+      { ...allowedTable, note: displayValue(detail.intpLmtGuidCn) },
+      { ...capacityTable, note: displayValue(detail.cnscAbltEvlAmtLmtGuidCn) },
+    ]),
+    ...fields(combined, [
+      ["intpLmtGuidCn", " ", license && !allowedTable.rows.length],
+      ["cnscAbltEvlAmtLmtGuidCn", " ", capacity && !capacityTable.rows.length],
       ["intpMfldLmtYnNm", "주력분야제한"], ["lisBidYnNm", "내역입찰여부"], ["prfmncLmtYnNm", "실적제한여부"],
       ["bdngAmtRangLmtYnNm", "투찰금액상한액제한"], ["bidPrcpLmtYnNm", "현장설명제한여부"], ["lmtGrdNm", "등급제한"],
       ["rgnDutyJintSyddYnNm", "지역의무공동도급"], ["rgnDutyJintSyddRt", "공동도급비율(%)"],
       ["odnDutyLgdngNm", "공동도급지역"], ["etpsRgnLmtYnNm", "공동수급체구성원 지역제한적용여부"],
       ["etpsCntLmtCn", "공동수급 구성업체수제한"],
-    ]) },
-    table("투찰가능한업종", license ? allowed : undefined, [["lmtIntpNm", "투찰가능한업종"], ["bidPrmsIntpNm", "허용업종"]], undefined, undefined, "no"),
-    table("시평액제한", capacity ? payload.dmItemList7 : undefined,
-      [["lmtGupSqnoNm", "그룹"], ["licenseNm", "제한업종"], ["cnscAbltEvlAmt", "시평액(원)"]], undefined, undefined, "no"),
-    { title: "입찰참가자격 및 참가자등록안내", fields: fields(guide, [["bulkBidPrqfGuidCn", undefined, standard]]) },
+    ])] },
+    { title: "입찰참가자격 및 참가자등록안내", fields: fields(guide, [["bulkBidPrqfGuidCn", undefined, standard, "입찰참가자격 및 참가자등록안내"]]) },
     table("공종별 전체지분율", payload.dmItemList2, [
       ["subIntpNm", "공종"], ["evlTrgtAmt", "금액(추정가격+부가세)"], ["subIntpEvlRt", "비율(%)"],
     ], undefined, undefined, "subIntpSqno"),
-    { title: "입찰진행정보 기타", fields: fields(guide, [["bulkBidPrgrsEtcCn", undefined, standard]]) },
+    { title: "입찰진행정보 기타", fields: fields(guide, [["bulkBidPrgrsEtcCn", undefined, standard, "입찰진행정보 기타"]]) },
     { title: "가격", fields: [
       ...fields(detail, [
         ["lotmCtnuCtrtYnNm", "장기계속계약여부"], ["pnprDcsnMthoNm", "예가방법"], ["prspAmt", "예산금액(추정금액)"],
         ["prspPrce", "추정가격(부가가치세 불포함)"], ["vatAmt", "부가가치세"],
         ["gvspAmt", "관급금액(관급자설치관급자재금액)"], ["etcAmt", "관급금액(도급자설치관급자재금액)"],
       ]),
-      ...fields(guide, [["bulkPbancEtcCn", "예정가격결정 및 입찰금액정보 기타", standard]]),
+      ...fields(guide, [["bulkPbancEtcCn", "예정가격결정 및 입찰금액정보 기타", standard, "예정가격결정 및 입찰금액정보 기타"]]),
     ] },
     { title: "A 정보", fields: detail.aamtInfoYn === "Y" ? [
       ...fields(amount, [["guidCn", undefined, amount.methodCdIsJdgmnClCdYn === "Y"], ["bpfaaRlsDt", "공개시각", released]]),

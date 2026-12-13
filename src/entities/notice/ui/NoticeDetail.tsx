@@ -30,6 +30,7 @@ import { etcNoticeDetail, isMockNotice, noticeAttachmentGroup, noticeDetail, ori
 import type { NumberWithRevision } from "@/shared/lib/g2b/revision-route";
 import { renderNoticeHtml } from "../lib/notice-html";
 import { noticePostRows } from "../model/notice-posts";
+import type { InlineNoticeTable } from "../model/notice-inline-display";
 
 /**
  * 공고 본문으로 출력할 문자열에 읽을 수 있는 내용이 있는지 확인한다.
@@ -61,6 +62,10 @@ type NoticeDetailField = {
   items?: readonly string[];
   /** 펼쳤을 때 표시하는 하위 항목의 라벨, 값, 선택적 링크다. */
   details?: readonly { label: string; value: string; href?: string }[];
+  /** 본문을 펼치는 버튼의 표시명이다. */
+  accordionTitle?: string;
+  /** 업종제한사항 한 필드 안에서 독립적으로 펼치는 유형별 표다. */
+  inlineTables?: readonly InlineNoticeTable[];
 };
 
 /**
@@ -71,6 +76,8 @@ type NoticeDetailField = {
 function visibleNoticeField(field: NoticeDetailField): NoticeDetailField[] {
   // 원본 표시 조건에 따라 숨기는 필드는 하위 내용이 있더라도 제외한다.
   if (field.visible === false) return [];
+  // 기존 데이터나 대체 행이 있는 제한 유형은 공통 안내가 비어 있어도 표시한다.
+  if (field.inlineTables?.length) return [field];
   // 펼침 상세는 실제 요약이나 하위 항목 중 하나라도 표시할 수 있어야 한다.
   if (field.details) {
     // 빈 하위 항목은 라벨까지 함께 제거할 수 있도록 표시 배열에서 제외한다.
@@ -335,7 +342,7 @@ export async function NoticeDetail({
             <DetailAccordionSection key={title} value={title} title={decodeHTMLStrict(title)}>
               <dl className="grid gap-4 text-sm">
                 {/* 라벨과 값은 섹션 판정에 사용한 필드 목록에서만 출력한다. */}
-                {fields.map(async ({ label, value, href: fieldHref, details, items }, index) => {
+                {fields.map(async ({ label, value, href: fieldHref, details, items, accordionTitle, inlineTables }, index) => {
                   const priorSpecNumber = label === "사전규격등록번호" ? g2bNumber(value) : undefined;
                   const orderPlanUnavailable = label === "발주계획번호" && notice.orderPlanStatus === orderPlanUnprocessableStatus; 
                   const priorSpecUnavailable = priorSpecNumber !== undefined && notice.priorSpecStatus === priorSpecUnavailableStatus;
@@ -357,7 +364,24 @@ export async function NoticeDetail({
                         <dt className="text-muted-foreground">{decodeHTMLStrict(label)}</dt>
                       )}
                       <dd>
-                        {details ? (
+                        {inlineTables?.length ? (
+                          <div className="grid gap-1">
+                            {/* 유형별 안내와 표를 함께 열고 공통 안내는 첫 유형에서 한 번만 표시한다. */}
+                            {inlineTables.map((table, tableIndex) => (
+                              <InlineAccordion key={table.title} title={decodeHTMLStrict(table.title)}>
+                                <div className="grid gap-2">
+                                  {tableIndex === 0 && hasNoticeContent(value) && <NoticeValue value={value} />}
+                                  {hasNoticeContent(table.note) && <NoticeValue value={table.note ?? ""} />}
+                                  <NoticeTable {...table} />
+                                </div>
+                              </InlineAccordion>
+                            ))}
+                          </div>
+                        ) : accordionTitle ? (
+                          <InlineAccordion title={decodeHTMLStrict(accordionTitle)}>
+                            <NoticeValue value={value} />
+                          </InlineAccordion>
+                        ) : details ? (
                           <InlineAccordion title={decodeHTMLStrict(value)}>
                             <dl className="grid gap-2">
                               {/* 빈 상세 항목은 앞서 제거해 값이 있는 라벨만 표시한다. */}

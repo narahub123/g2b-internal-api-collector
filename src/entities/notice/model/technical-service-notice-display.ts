@@ -1,3 +1,5 @@
+import { agreementNoticeText, inlineRestrictionFields } from "./notice-inline-display";
+
 // 기술용역 원본 화면 순서로 공통 표와 전용 섹션을 배치한다.
 export const technicalServiceSectionOrder = [
   "공고안내", "공고일반", "입찰자격", "입찰참가자격 및 참가자격등록 안내",
@@ -62,8 +64,8 @@ export function getTechnicalServiceSections(payload: Record<string, unknown>, he
     ].filter(Boolean).join(" "),
     agreementText: [agreement.aagrSbmsnElctHdwrSeNm, agreement.jintSyddCmnMthoNm].map(displayValue).filter(Boolean).join(" / "),
     performanceText: [detail.prqdcRcptElctHdwrSeNm, detail.prfmncLmtYnNm].map(displayValue).filter(Boolean).join(" / "),
-    // 공동이행 면허 예외를 허용한 경우 원본의 담당자 확인 안내를 표시한다.
-    agreementNote: "나라장터에 등록하지 않은 면허로 공동이행 협정을 작성할 수 있습니다. 협정의 유효성은 공고 담당자가 판정하므로, 작성 전에 적용 면허를 담당자에게 확인하시기 바랍니다.",
+    // 공동이행 면허 예외 안내는 다른 공고 유형과 같은 원문을 사용한다.
+    agreementNote: agreementNoticeText,
     pqText: [evaluation.pqRqdcRcptElctHdwrSeNm, detail.pqscTrgtYnNm].map(displayValue).filter(Boolean).join(" / "),
     tpSoqText: [evaluation.evlDocSbmsnElctHdwrSeNm, tp ? detail.tpSrngTrgtYnNm : detail.egnrEvlTrgtYnNm].map(displayValue).filter(Boolean).join(" / "),
   };
@@ -96,30 +98,34 @@ export function getTechnicalServiceSections(payload: Record<string, unknown>, he
         ["scsbdMthdNm", "낙찰방법"], ["scsbdMthdDtlsNm", "낙찰방법세부기준", /^[RT]/.test(String(detail.bidPbancNo))],
         ["scsbdLwlmRat", "낙찰하한율", Number(detail.scsbdLwlmRat) > 0],
       ]),
-      ...fields(guide, [["bulkPbancScsbdMthdCn", " ", standard]]),
+      ...fields(guide, [["bulkPbancScsbdMthdCn", " ", standard, "낙찰방법 안내"]]),
       ...fields(general, [
         ["stdCtrtMthdNm", "계약방법"], ["ctrtTyNm", "계약구분"], ["dmstcOvrsSeNm", "국제입찰구분"],
         ["wtoBidRsnNm", "국내/국제입찰사유"], ["rbidPrmsYnNm", "재입찰여부"], ["grnteCrdrNm", "채권자명"],
         ["agreementText", "공동수급협정서 제출 및 구성방식"], ["performanceText", "실적심사신청서"],
-        ["agreementNote", "공동수급협정서 작성시유의사항", detail.agrtLcnsLmtExcpYn === "Y"],
+        ["agreementNote", "공동수급협정서 작성시유의사항", detail.agrtLcnsLmtExcpYn === "Y", "공동수급협정서 작성시유의사항"],
         ["pqText", "PQ심사신청서", qualified && detail.pqscTrgtYn === "Y"],
         ["tpSoqText", soq ? "SOQ심사신청서" : "TP심사신청서", tp || soq],
         ["samePrceBidAtmtDrawYnNm", "동입찰낙찰자 자동추첨프로그램"], ["fildLgdngCd", "공사현장", !central],
         ["cntstNm", "공사현장기타", !central], ["pbancBfssPlacNm", "현장설명회장소"],
-        ["pbancBfssDt", "현장설명회일시"], ["pbancEtcCn", "공고일반기타", standard],
+        ["pbancBfssDt", "현장설명회일시"], ["pbancEtcCn", "공고일반기타", standard, "공고일반기타"],
       ]),
     ] },
-    { title: "입찰자격", nestedTable: allowedLicenses.rows.length ? allowedLicenses : undefined, fields: [
+    { title: "입찰자격", fields: [
       ...fields({ ...detail, rgnLmtGuidCn }, [
         ["rgnLmtYnNm", "지역제한여부"], ["rgnLmtCn", "참가가능지역", regionLimited], ["rgnLmtGuidCn", " ", regionLimited],
-        ["lcnsLmtYnNm", "업종제한여부"], ["intpLmtCn", "업종사항제한", licenseLimited],
+        ["lcnsLmtYnNm", "업종제한여부"],
+      ]),
+      // 기존 허용업종 표와 대체 행을 업종사항제한에서 함께 표시한다.
+      ...inlineRestrictionFields("업종사항제한", licenseLimited ? displayValue(detail.intpLmtCn) ?? "" : "", [allowedLicenses]),
+      ...fields(detail, [
         ["bdngAmtRangLmtYnNm", "투찰금액상한 제한여부", central], ["prfmncLmtYnNm", "실적제한여부"],
       ]),
       ...fields(agreement, [["etpsRgnLmtYnNm", "공동수급체구성원 지역제한적용여부", !central]]),
       ...fields(detail, [["ffdLmtYnNm", "수행분야제한", detail.lcrtTyCd === "계040003" &&
         ["낙030033", "낙030009"].includes(String(detail.scsbdMthdCd)) && detail.untyNmstUtznInstYn === "Y"]]),
     ] },
-    { title: "입찰진행정보 기타", fields: fields(guide, [["bulkBidPrgrsEtcCn", undefined, standard]]) },
+    { title: "입찰진행정보 기타", fields: fields(guide, [["bulkBidPrgrsEtcCn", undefined, standard, "입찰진행정보 기타"]]) },
     { title: "종합심사낙찰제", fields: comprehensive ? fields(evaluation, [
       ["techAbltEvlRt", "기술능력평가비율(%)"], ["bidPrceEvlRt", "입찰가격평가비율(%)"],
     ]) : [] },
@@ -158,7 +164,7 @@ export function getTechnicalServiceSections(payload: Record<string, unknown>, he
         ["bizAmt", "사업금액 (추정가격 + 부가가치세)"], ["prspPrce", "추정가격"], ["alotBgtAmt", "배정예산"], ["vatAmt", "부가가치세"],
         ["dscg", "설계비", contest], ["dcct", "보상비", contest && detail.dcctGiveTrgtPbcsYn === "Y"],
       ]),
-      ...fields(guide, [["bulkPbancEtcCn", "예정가격결정및입찰금액정보기타", standard]]),
+      ...fields(guide, [["bulkPbancEtcCn", "예정가격결정및입찰금액정보기타", standard, "예정가격결정및입찰금액정보기타"]]),
     ] },
   ];
 }

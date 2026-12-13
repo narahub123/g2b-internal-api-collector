@@ -1,5 +1,6 @@
 import { openingResultQuery } from "@/entities/opening-result/model/opening-result";
 import { noticeBaseAmountRows } from "./base-amount";
+import { agreementNoticeText, inlineRestrictionFields } from "./notice-inline-display";
 import type { Notice } from "./types";
 import { constructionSectionOrder, getConstructionNoticeSections } from "./construction-notice-display";
 import { getTechnicalServiceSections, technicalServiceSectionOrder } from "./technical-service-notice-display";
@@ -21,7 +22,7 @@ import {
 
 type RecordValue = Record<string, unknown>;
 type Column = readonly [key: string, label: string];
-type Field = readonly [key: string, label?: string, visible?: boolean];
+type Field = readonly [key: string, label?: string, visible?: boolean, accordionTitle?: string];
 
 // 연관정보는 일반 필드 외에 관련공고와 계약 목록도 표시하므로 섹션 이름을 공유한다.
 export const relatedNoticeSectionTitle = "연관정보";
@@ -234,11 +235,13 @@ export function record(value: unknown): RecordValue {
  * @returns 표시 조건을 충족하고 값이 있는 필드 목록.
  */
 export function fields(source: RecordValue, definitions: readonly Field[]) {
-  return definitions.flatMap(([key, label, visible = true]) => {
+  return definitions.flatMap(([key, label, visible = true, accordionTitle]) => {
+    // 원본 표시 조건에서 허용하는 값만 변환한다.
     const value = visible ? displayValue(source[key]) : undefined;
     return value === undefined
       ? []
-      : [{ label, value: formatG2bDisplayText(value, fieldFormats[key]) }];
+      : [{ label, value: formatG2bDisplayText(value, fieldFormats[key]),
+        ...(accordionTitle ? { accordionTitle } : {}) }];
   });
 }
 
@@ -450,9 +453,10 @@ function etcNoticeSections(detail: RecordValue) {
     ]) },
     { title: "기타", fields: fixedFields([
       ["rbidPrmsYnNm", "재입찰여부"],
-      ["bulkBidQlfcCn", "입찰자격"],
-      ["rmrkCn", "비고"],
-    ]) },
+    ]).concat(fields(detail, [
+      ["bulkBidQlfcCn", "입찰자격", true, "입찰자격"],
+      ["rmrkCn", "비고", true, "비고"],
+    ])) },
     { title: "파일첨부", columns: [], rows: [] },
   ];
 }
@@ -614,7 +618,7 @@ export function getNoticeDisplay(
         ]),
 
         // 낙찰방법 안내: 원본 JS의 grpScsbdMthd 위치
-        ...fields(guide, [["bulkPbancScsbdMthdCn", " ", standard]]),
+        ...fields(guide, [["bulkPbancScsbdMthdCn", " ", standard, "낙찰방법 안내"]]),
 
         ...fields(detail, [
           [
@@ -637,6 +641,14 @@ export function getNoticeDisplay(
           ["dmstcOvrsSeNm", "국제입찰구분"],
           ["grnteCrdrNm", "채권자명"],
           ["jintCtrtCmnMthoNm", "공동수급협정서 제출 및 구성방식"],
+        ]),
+        // 일반 용역의 자체조달에서 공동이행 면허 예외를 허용한 공고에만 원문 안내를 표시한다.
+        ...fields({ agreementNoticeText }, [[
+          "agreementNoticeText", "공동수급협정서 작성시유의사항",
+          detail.prcmBsneSeCd === "03" && detail.prcmMthoSeCd === "조020002" && detail.agrtLcnsLmtExcpYn === "Y",
+          "공동수급협정서 작성시유의사항",
+        ]]),
+        ...fields(detail, [
           ["wtoBidRsnNm", "국내/국제입찰사유"],
           ["rbidPrmsYnNm", "재입찰여부"],
           ["samePrceBidAtmtDrawYnNm", "동입찰낙찰자 자동추첨프로그램"],
@@ -651,7 +663,7 @@ export function getNoticeDisplay(
         ]),
 
         // 원본 grpEtc는 표준공고문일 때만 표시
-        ...fields(detail, [["pbancEtcCn", "공고일반기타", standard]]),
+        ...fields(detail, [["pbancEtcCn", "공고일반기타", standard, "공고일반기타"]]),
       ],
     },
     {
@@ -676,26 +688,28 @@ export function getNoticeDisplay(
     },
     {
       title: "투찰제한-일반",
-      nestedTable: licenseShares.rows.length ? licenseShares : undefined,
-      fields: fields(detail, [
+      fields: [...fields(detail, [
         ["rgnLmtYnNm", "지역제한"],
         ["rgnLmtCn", "참가가능지역", regionLimited],
         ["rgnLmtGuidCn", " ", regionLimited],
         ["lcnsLmtYnNm", "업종제한"],
-        ["intpLmtCn", "업종제한사항", licenseLimited],
+      ]),
+      // 기존 업종별 지분율과 공통 안내를 업종제한사항 위치에서 함께 펼친다.
+      ...inlineRestrictionFields("업종제한사항", licenseLimited ? displayValue(detail.intpLmtCn) ?? "" : "", [licenseShares]),
+      ...fields(detail, [
         ["bidPrcpLmtYnNm", "현장설명제한여부", showBriefing],
         ["itemClsfBdngLmtAtrbNm", "물품분류제한여부", !showBriefing],
         ["mnftrItemLmtCn", "물품등록구분", !services],
-      ]),
+      ])],
     },
     {
       title: "입찰참가자격 및 참가자격등록 안내",
-      fields: fields(guide, [["bulkBidPrqfGuidCn", undefined, standard]]),
+      fields: fields(guide, [["bulkBidPrqfGuidCn", undefined, standard, "입찰참가자격 및 참가자격등록 안내"]]),
     },
     {
       title: "입찰진행정보 기타",
       fields: fields(guide, [
-        ["bulkBidPrgrsEtcCn", undefined, standard && goods],
+        ["bulkBidPrgrsEtcCn", undefined, standard && goods, "입찰진행정보 기타"],
       ]),
     },
     {
@@ -741,6 +755,7 @@ export function getNoticeDisplay(
             "bulkPrplPrsntnEtcCn",
             "제안서발표순서 기타",
             standard && negotiated,
+            "제안서발표순서 기타",
           ],
         ]),
       ],
@@ -790,7 +805,7 @@ export function getNoticeDisplay(
           ["prspPrce", "추정가격"],
         ]),
         ...fields(guide, [
-          ["bulkPbancEtcCn", "예정가격결정 및 입찰금액정보 기타", standard],
+          ["bulkPbancEtcCn", "예정가격결정 및 입찰금액정보 기타", standard, "예정가격결정 및 입찰금액정보 기타"],
         ]),
       ],
     },
@@ -955,12 +970,15 @@ export function getNoticeDisplay(
   // 기술용역의 전용 필드와 평가 섹션은 업무별 모델에서 구성한다.
   const technicalServiceSections = technicalService
     ? getTechnicalServiceSections(payload, { fields, table, record, displayValue }) : [];
-  // 공사에서 공용 빌더의 헤더나 표 표시 조건이 달라지는 경우 표시 단계에서 조정한다.
-  const sharedSections = [...groups, ...tables].flatMap((section) => {
+  // 공용 필드와 표의 후보를 같은 순서 결정 과정에 전달한다.
+  const sharedCandidates = [...groups, ...tables];
+  // 전용 유형에서 제목이나 필드 순서가 달라지는 후보만 조정한다.
+  const sharedSections = sharedCandidates.flatMap<(typeof sharedCandidates)[number]>((section) => {
     // 기술용역 원본의 담당자 섹션 제목을 적용한다.
     if (technicalService && section.title === "기관담당자정보") return [{ ...section, title: "담당자정보" }];
     // 공사와 기술용역 원본은 발주계획을 사전규격보다 먼저 표시한다.
-    if ((construction || technicalService) && section.title === relatedNoticeSectionTitle && "fields" in section)
+    if ((construction || technicalService) && section.title === relatedNoticeSectionTitle &&
+      "relatedNotices" in section && section.relatedNotices)
       return [{ ...section, fields: [...section.fields].sort((a, b) =>
         Number(b.label === "발주계획번호") - Number(a.label === "발주계획번호")) }];
     // 공용 표시값과 기존 링크를 유지한다.
