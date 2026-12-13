@@ -53,6 +53,34 @@ export function noticeDetail(payload: Record<string, unknown>) {
 }
 
 /**
+ * 공고일반과 상단 제목이 공유하는 상태 강조 문구를 원본 표시 조건으로 결정한다.
+ * @param notice 공고 유형과 상태 플래그를 제공하는 저장 공고.
+ * @returns 긴급공고와 최종공고 안내 중 표시할 문구를 나열한 배열.
+ */
+export function getNoticeTitleHighlights({ payload, documents }: Notice): string[] {
+  // 연계기관과 민간은 제목 상태 강조 대상에서 제외한다.
+  if (documents?.linkedInstitution || privateNoticeResult(payload)) return [];
+  // 기타와 외자 전용 응답은 각각 기존 표시 모델이 선택하는 상세 맵을 우선 사용한다.
+  const etc = etcNoticeDetail(payload);
+  const foreign = documents?.foreignGoods && payload.dlBidPbancM !== undefined
+    ? payload.dlBidPbancM as Record<string, unknown> : undefined;
+  const detail = etc ?? foreign ?? noticeDetail(payload);
+  // 이전 외자 저장본도 업무구분으로 식별하고 기타에는 긴급 표시를 적용하지 않는다.
+  const isForeign = Boolean(foreign) || detail.prcmBsneSeCd === "02";
+  const urgent = !etc && detail.emrgPbancYn === "Y";
+  // 외자와 기타는 값이 있는 비최종 상태에 표시하고 다른 유형은 명시적인 N만 사용한다.
+  const last = detail.lastPbancYn;
+  const nonFinal = etc || isForeign
+    ? typeof last === "string" && last.trim().length > 0 && last !== "Y"
+    : last === "N";
+  // 두 상태가 해당하면 긴급공고 문구를 먼저 전달한다.
+  return [
+    ...(urgent ? ["(긴급공고)"] : []),
+    ...(nonFinal ? ["(최종 공고가 아닙니다.)"] : []),
+  ];
+}
+
+/**
  * 민간공고의 공고종류를 공통코드 이름, 상세의 이름, 원본 코드 순으로 읽는다.
  * 공통코드 응답이 없는 저장본에서도 상세에 표시할 이름을 얻을 수 있다.
  */

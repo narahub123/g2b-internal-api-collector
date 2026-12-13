@@ -26,7 +26,7 @@ import {
 } from "../model/notice-display";
 import { getPrivateNoticeAttachmentFiles, getPrivateNoticeDisplay } from "../model/private-notice-display";
 import type { Notice } from "../model/types";
-import { etcNoticeDetail, isMockNotice, noticeAttachmentGroup, noticeDetail, originalNoticeHref, privateNoticeResult } from "../model/notice-detail";
+import { etcNoticeDetail, getNoticeTitleHighlights, isMockNotice, noticeAttachmentGroup, noticeDetail, originalNoticeHref, privateNoticeResult } from "../model/notice-detail";
 import type { NumberWithRevision } from "@/shared/lib/g2b/revision-route";
 import { renderNoticeHtml } from "../lib/notice-html";
 import { noticePostRows } from "../model/notice-posts";
@@ -64,6 +64,8 @@ type NoticeDetailField = {
   details?: readonly { label: string; value: string; href?: string }[];
   /** 본문을 펼치는 버튼의 표시명이다. */
   accordionTitle?: string;
+  /** 공고일반에서 상단 제목과 같은 상태 문구를 표시하는 원본 공고명이다. */
+  noticeTitle?: boolean;
   /** 업종제한사항 한 필드 안에서 독립적으로 펼치는 유형별 표다. */
   inlineTables?: readonly InlineNoticeTable[];
 };
@@ -211,6 +213,12 @@ export async function NoticeDetail({
     file.attachmentSeq ? previewLookup?.("proposal", file.attachmentGroup, file.attachmentSeq) : undefined,
   ]));
   const detail = noticeDetail(notice.payload);
+  // 상단 제목과 공고일반이 상태 순서와 빨간색 표시를 함께 사용한다.
+  const titleHighlights = getNoticeTitleHighlights(notice);
+  // 상태가 없으면 제목에 보조 요소를 넣지 않고 공고명 본문만 표시한다.
+  const titleSuffix = titleHighlights.length ? titleHighlights.map((label) => (
+    <span key={label} className="text-destructive"> {label}</span>
+  )) : undefined;
   const posts = isEtc ? undefined : notice.posts;
   // 공지사항 컴포넌트와 같은 원본 목록으로 최상위 표시 여부를 결정한다.
   const showPosts = posts && noticePostRows(posts.list).length > 0;
@@ -292,6 +300,7 @@ export async function NoticeDetail({
         interest={isMockNotice(notice) ? undefined : <DetailInterest item={{ type: "notices", number, revision }} />}
         headingLevel="h1"
         title={notice.title}
+        titleSuffix={titleSuffix}
         subtitle={`${number} / ${revision}`}
         business={resolveG2bBusiness(detail?.prcmBsneSeCd, detail?.prcmBsneSeNm)}
         // 전용 상세로 저장된 공고의 제목에 연계기관 배지를 붙인다.
@@ -342,7 +351,7 @@ export async function NoticeDetail({
             <DetailAccordionSection key={title} value={title} title={decodeHTMLStrict(title)}>
               <dl className="grid gap-4 text-sm">
                 {/* 라벨과 값은 섹션 판정에 사용한 필드 목록에서만 출력한다. */}
-                {fields.map(async ({ label, value, href: fieldHref, details, items, accordionTitle, inlineTables }, index) => {
+                {fields.map(async ({ label, value, href: fieldHref, details, items, accordionTitle, inlineTables, noticeTitle }, index) => {
                   const priorSpecNumber = label === "사전규격등록번호" ? g2bNumber(value) : undefined;
                   const orderPlanUnavailable = label === "발주계획번호" && notice.orderPlanStatus === orderPlanUnprocessableStatus; 
                   const priorSpecUnavailable = priorSpecNumber !== undefined && notice.priorSpecStatus === priorSpecUnavailableStatus;
@@ -414,7 +423,7 @@ export async function NoticeDetail({
                                 <NoticeValue value={value} inline />
                               </span>
                             ) : (
-                              <NoticeValue value={value} />
+                              <NoticeValue value={value} suffix={title === "공고일반" && noticeTitle ? titleSuffix : undefined} />
                             )}
                             {priorSpecUnavailable && <p className="text-muted-foreground">{priorSpecUnavailableMessage}</p>}
                           </>

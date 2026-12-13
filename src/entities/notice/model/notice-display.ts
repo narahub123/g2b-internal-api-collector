@@ -241,6 +241,7 @@ export function fields(source: RecordValue, definitions: readonly Field[]) {
     return value === undefined
       ? []
       : [{ label, value: formatG2bDisplayText(value, fieldFormats[key]),
+        ...(key === "bidPbancNm" ? { noticeTitle: true } : {}),
         ...(accordionTitle ? { accordionTitle } : {}) }];
   });
 }
@@ -423,13 +424,15 @@ function etcNoticeSections(detail: RecordValue) {
   const values: RecordValue = {
     ...detail,
     kindAndStatus: kind && status ? `${kind}(${status})` : kind ?? status,
-    bidPbancNm: title && detail.lastPbancYn !== "Y" ? `${title} (최종 공고가 아닙니다.)` : title,
+    bidPbancNm: title,
     bidFee: fee === undefined ? undefined : `${formatG2bDisplayText(fee, "integer")} 원`,
     related: related.join("\n"),
   };
   const fixedFields = (definitions: readonly Field[]) => definitions.map(([key, label]) => ({
     label,
     value: displayFieldValue(key, values[key]) ?? "",
+    // 상태 문구를 붙이는 기타 공고의 원본 공고명 필드를 식별한다.
+    ...(key === "bidPbancNm" ? { noticeTitle: true } : {}),
   }));
   return [
     { title: "공고일반", fields: fixedFields([

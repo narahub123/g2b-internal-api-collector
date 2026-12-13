@@ -36,8 +36,6 @@ export function getForeignGoodsNoticeSections(
   const display = {
     ...detail,
     kind: [detail.pbancKndNm, detail.pbancSttsNm && `(${detail.pbancSttsNm})`].filter(Boolean).join(" "),
-    title: [detail.bidPbancNm, detail.emrgPbancYn === "Y" && "(긴급공고)",
-      detail.lastPbancYn === "N" && "(최종 공고가 아닙니다.)"].filter(Boolean).join(" "),
     contact: [detail.pbancPicNm, phone && `(☎ ${phone})`].filter(Boolean).join(" "),
     blind: detail.blndEvlAplcnYn === "Y" ? "예" : detail.blndEvlAplcnYn === "N" ? "아니오" : "공고서참조",
   };
@@ -61,7 +59,7 @@ export function getForeignGoodsNoticeSections(
         ...fields(display, [["kind", "공고종류"], ["pbancPstgDt", "게시일시"], ["bidPbancNoOrd", "입찰공고번호"]]),
         reference,
         ...fields(display, [
-          ["title", "공고명"], ["pbancInstUntyGrpNm", "공고기관"], ["dmstUntyGrpNm", "수요기관"],
+          ["bidPbancNm", "공고명"], ["pbancInstUntyGrpNm", "공고기관"], ["dmstUntyGrpNm", "수요기관"],
           ["stdCtrtMthdNm", "계약방법"], ["ctrtTyCdNm", "계약구분"],
           ["oderPlanUntyNo", "발주계획번호"], ["bidMthdNm", "입찰방식"],
           ["specRlsDt", "규격공개일자"], ["bfSpecRegNo", "사전규격등록번호"],

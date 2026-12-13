@@ -43,8 +43,6 @@ export function getConstructionNoticeSections(payload: Notice["payload"], docume
   const combined = {
     ...detail,
     kind: [detail.pbancKndNm, detail.pbancSttsNm].map(displayValue).filter(Boolean).join(" "),
-    title: [detail.bidPbancNm, detail.emrgPbancYn === "Y" && "(긴급공고)",
-      detail.lastPbancYn === "N" && "(최종 공고가 아닙니다.)"].filter(Boolean).join(" "),
     agreement: [detail.aagrSbmsnElctHdwrSeNm, detail.jintSyddCmnMthoNm].map(displayValue).filter(Boolean).join(" / "),
     constructionLaw: [detail.faciAplcnYnNm, detail.cbsarSeNm].map(displayValue).filter(Boolean).join(" / "),
     duration: [
@@ -113,7 +111,7 @@ export function getConstructionNoticeSections(payload: Notice["payload"], docume
     { title: "공고일반", fields: [
       ...fields(combined, [
         ["kind", "공고종류"], ["pbancPstgDt", "게시일시"], ["bidPbancText", "입찰공고번호"], ["usrDocNoVal", "참조번호"],
-        ["title", "공고명"], ["bidMthdNm", "입찰방식"], ["scsbdMthdNm", "낙찰방법"],
+        ["bidPbancNm", "공고명"], ["bidMthdNm", "입찰방식"], ["scsbdMthdNm", "낙찰방법"],
         ["scsbdMthdDtlsNm", "낙찰방법세부기준", /^[RT]/.test(String(detail.bidPbancNo))],
       ]),
       ...fields(guide, [["bulkPbancScsbdMthdCn", " ", standard, "낙찰방법 안내"]]),

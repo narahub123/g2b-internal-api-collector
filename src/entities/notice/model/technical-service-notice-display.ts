@@ -57,11 +57,6 @@ export function getTechnicalServiceSections(payload: Record<string, unknown>, he
     ...detail,
     kind: [displayValue(detail.pbancKndNm), displayValue(detail.pbancSttsNm)].filter(Boolean).map((value, index) =>
       index === 0 ? value : `( ${value} )`).join(" "),
-    bidPbancNm: [
-      displayValue(detail.bidPbancNm),
-      detail.emrgPbancYn === "Y" ? "(긴급공고)" : undefined,
-      detail.lastPbancYn === "N" ? "(최종 공고가 아닙니다.)" : undefined,
-    ].filter(Boolean).join(" "),
     agreementText: [agreement.aagrSbmsnElctHdwrSeNm, agreement.jintSyddCmnMthoNm].map(displayValue).filter(Boolean).join(" / "),
     performanceText: [detail.prqdcRcptElctHdwrSeNm, detail.prfmncLmtYnNm].map(displayValue).filter(Boolean).join(" / "),
     // 공동이행 면허 예외 안내는 다른 공고 유형과 같은 원문을 사용한다.
