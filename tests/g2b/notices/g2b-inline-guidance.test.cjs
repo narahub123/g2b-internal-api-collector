@@ -29,6 +29,43 @@ function inlineTitles(html) {
     .map(([, title]) => title);
 }
 
+/** 입찰진행정보 표의 원문 안내가 대상 공고의 실제 표 바로 아래에만 표시되는지 검증한다. */
+test('입찰진행정보 표 아래에 공통 안내 세 문구를 순서와 색상대로 표시한다', async () => {
+  // 진행정보 행과 별도로 표시할 세 문구의 원문과 색상을 준비한다.
+  const rows = [{ subject: '입찰서 제출' }];
+  const guidance = [
+    '<p class="text-destructive">입찰진행정보의 순번은 통상적인 업무처리 순서에 따라 설정되어 있으므로 실제 시작 및 종료일시에 따라 입찰업무를 진행하여야 합니다.</p>',
+    '<p class="text-blue-600 dark:text-blue-400">보증서 접수마감일시를 입력하지 않은 경우에는, 입찰서 접수마감일 전일 18시까지 제출이 가능합니다. (단, 입찰보증금지급각서로 대체하는 경우 보증금이 면제됩니다.)</p>',
+    '<p class="text-destructive">※ 입찰보증금 납부대상자(입찰공고문 참조)는 반드시 납부해야 하며, 미납 시 입찰무효로 처리됩니다.</p>',
+  ];
+  // 동일한 원본 일정이 네 대상 유형에서 각각 공통 안내와 함께 표시된다.
+  for (const [payload, documents] of [
+    [{ dmItemMap: {}, dmItemList1: rows }],
+    [{ dmItemMap: { prcmBsneSeCd: '07' }, dmItemList1: rows }, { construction: {} }],
+    [{ dmItemMap: { prcmBsneSeCd: '05' }, dmItemList1: rows }, { technicalService: true }],
+    [{ dlBidPbancM: {}, dlBidPgstL: rows }, { foreignGoods: true }],
+  ]) {
+    // 기존 표와 그 직후의 안내를 함께 검사하고 다른 위치의 중복을 확인한다.
+    const html = await renderNotice(payload, documents);
+    const table = /<table[^>]*aria-label="입찰진행정보"[^>]*>[\s\S]*?입찰서 제출[\s\S]*?<\/table><\/div><div class="mt-2 space-y-1 text-sm">/.exec(html);
+    assert.ok(table);
+    assert.ok(html.slice(table.index + table[0].length).startsWith(guidance.join('')));
+    for (const paragraph of guidance) assert.equal(html.split(paragraph).length - 1, 1);
+  }
+  // 입찰진행현황이나 입찰진행정보 기타만 있는 공고와 적용 제외 유형의 화면을 비교한다.
+  for (const [payload, documents] of [
+    [{ dmItemMap: { prcmBsneSeCd: '01', stdPbancDocAplcnYn: 'Y' }, dmItemList1: [],
+      dmItemGuidMap: { bulkBidPrgrsEtcCn: '기타 안내' }, dlBidBasePgstL: [{ bidPbancNm: '진행현황 공고' }] }],
+    [{ dlUntyBidPbancM: { onbsPlacNm: '개찰 장소' }, dmItemList1: rows }],
+    [{ dlUntyBidPbancM: { onbsPlacNm: '개찰 장소' }, dmItemList1: rows }, { linkedInstitution: true }],
+    [{ result: { bidPbancMap: {}, pbancOrgMap: { onbsPlacNm: '개찰 장소' } }, dmItemList1: rows }],
+  ]) {
+    // 표가 없거나 대상이 아니면 고정 안내가 나타나지 않는다.
+    const html = await renderNotice(payload, documents);
+    for (const paragraph of guidance) assert.ok(!html.includes(paragraph));
+  }
+});
+
 /** 원본 표시 조건을 유지하면서 안내를 길이만으로 제외하지 않는지 확인한다. */
 test('공고 안내는 기존 조건을 적용한 후 짧은 내용과 HTML을 접어서 표시한다', async () => {
   // 물품 표준 공고의 안내와 협상 방식에서 사용하는 발표 안내를 준비한다.

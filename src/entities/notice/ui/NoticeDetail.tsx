@@ -32,6 +32,22 @@ import { renderNoticeHtml } from "../lib/notice-html";
 import { noticePostRows } from "../model/notice-posts";
 import type { InlineNoticeTable } from "../model/notice-inline-display";
 
+// 입찰진행정보 표 아래에 원본 순서대로 표시하는 공통 안내와 글자색이다.
+const bidScheduleGuidance = [
+  {
+    text: "입찰진행정보의 순번은 통상적인 업무처리 순서에 따라 설정되어 있으므로 실제 시작 및 종료일시에 따라 입찰업무를 진행하여야 합니다.",
+    className: "text-destructive",
+  },
+  {
+    text: "보증서 접수마감일시를 입력하지 않은 경우에는, 입찰서 접수마감일 전일 18시까지 제출이 가능합니다. (단, 입찰보증금지급각서로 대체하는 경우 보증금이 면제됩니다.)",
+    className: "text-blue-600 dark:text-blue-400",
+  },
+  {
+    text: "※ 입찰보증금 납부대상자(입찰공고문 참조)는 반드시 납부해야 하며, 미납 시 입찰무효로 처리됩니다.",
+    className: "text-destructive",
+  },
+];
+
 /**
  * 공고 본문으로 출력할 문자열에 읽을 수 있는 내용이 있는지 확인한다.
  * HTML은 화면과 같은 정책으로 정제한 뒤 태그와 공백만 남은 경우를 제외한다.
@@ -504,7 +520,19 @@ export async function NoticeDetail({
                   </BaseAmountPanel>
                 </BaseAmountDisclosure>
               ) : (
-                <NoticeTable {...section} />
+                <>
+                  <NoticeTable {...section} />
+                  {/* 대상 공고의 입찰진행정보 표가 표시될 때만 표 바로 아래에 안내를 붙인다. */}
+                  {title === "입찰진행정보" && section.rows.length > 0 &&
+                    !isEtc && !privateResult && !notice.documents?.linkedInstitution && (
+                      <div className="mt-2 space-y-1 text-sm">
+                        {/* 업무 진행 순서와 보증 관련 두 안내를 각각 원본 순서와 색상으로 표시한다. */}
+                        {bidScheduleGuidance.map(({ text, className }) => (
+                          <p key={text} className={className}>{text}</p>
+                        ))}
+                      </div>
+                    )}
+                </>
               )}
             </DetailAccordionSection>
           );
