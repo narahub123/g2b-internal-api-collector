@@ -164,7 +164,7 @@ export async function NoticeDetail({
   // 기존 공고 연관정보에서 제공하지 않은 관리자 관계 링크다.
   supplementalRelations?: ReactNode;
   renderActions?: (input: { number: string; revision: string; methodCode: string }) => ReactNode;
-  /** 사용자 상세에서만 전달하는 현장설명일시 값 옆의 참가조회 버튼이다. */
+  /** 조회 대상 공고의 현장설명일시 값 옆에 표시하는 참가조회 버튼이다. */
   briefingParticipationAction?: ReactNode;
 }) {
   const contractLinks = [
@@ -208,7 +208,7 @@ export async function NoticeDetail({
     notice.documents,
     (key) => openingPaths.get(JSON.stringify([key.number, key.revision])),
     contractLinks.length > 0,
-    // 사용자 상세가 버튼을 전달한 경우에만 과거 저장 공고의 일시 행을 보완한다.
+    // 호출 화면에서 버튼을 전달한 경우에만 과거 저장 공고의 일시 행을 보완한다.
     Boolean(briefingParticipationAction),
   );
   const attachmentFiles = privateResult ? getPrivateNoticeAttachmentFiles(notice) : getNoticeAttachmentFiles(

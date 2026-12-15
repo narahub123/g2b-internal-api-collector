@@ -68,20 +68,28 @@ test("거짓 수집 표식은 유효한 공고 업무 코드와 충돌하지 않
   }), false);
 });
 
-test("참가조회 버튼은 사용자 상세의 현장설명일시 값 옆에만 표시한다", async (t) => {
+test("사용자·관리자 상세에서 참가조회 버튼을 대상 공고의 현장설명일시 옆에 표시한다", async (t) => {
   // 실제 화면의 저장소 조회만 대체하고 공통 상세와 Dialog는 그대로 렌더링한다.
   const repositoryPath = require.resolve("../../../src/server/g2b/repository");
   const original = require.cache[repositoryPath];
   let notice;
   require.cache[repositoryPath] = {
     id: repositoryPath, filename: repositoryPath, loaded: true,
-    exports: { getG2bRepository: () => ({ find: async () => notice }) },
+    exports: {
+      getG2bRepository: () => ({
+        find: async () => notice,
+        collectionAttempts: { latestNoticeFailure: async () => undefined },
+      }),
+      getG2bDatabase: () => ({ dialect: "postgres", prepare: () => ({ all: async () => [] }) }),
+    },
   };
   t.after(() => {
     if (original) require.cache[repositoryPath] = original;
     else delete require.cache[repositoryPath];
   });
   const { G2bDetailPage } = require("../../../src/_pages/g2b/ui/G2bDetailPage");
+  const { NoticeDetailPage } = require("../../../src/_pages/admin/g2b/notices/ui/NoticeDetailPage");
+  const { NoticeDetail } = require("../../../src/entities/notice/ui/NoticeDetail");
   const detailProps = { section: "notices", params: Promise.resolve(key), searchParams: Promise.resolve({}) };
 
   /** @returns 사용자 페이지가 구성한 상세 본문. 라우터가 필요한 목록 복귀 버튼은 제외한다. */
@@ -98,10 +106,14 @@ test("참가조회 버튼은 사용자 상세의 현장설명일시 값 옆에�
     assert.match(markup, /<dt[^>]*>현장설명회?일시<\/dt><dd><div[^>]*><div[^>]*>2026\/12\/15 10:00<\/div><button[^>]*>현장설명참가조회<\/button>/);
     assert.equal(markup.match(/>현장설명참가조회<\/button>/g)?.length, 1);
 
-    // 관리자와 같은 방식으로 값 옆 슬롯을 전달하지 않으면 날짜만 출력한다.
-    const commonMarkup = await renderMarkup(React.cloneElement(detail, { briefingParticipationAction: undefined }));
-    assert.match(commonMarkup, /<dt[^>]*>현장설명회?일시<\/dt><dd><div[^>]*>2026\/12\/15 10:00<\/div><\/dd>/);
-    assert.doesNotMatch(commonMarkup, />현장설명참가조회<\/button>/);
+    // 관리자도 같은 위치에 표시하며 제목 액션은 기존 재수집 버튼을 유지한다.
+    const adminPage = await NoticeDetailPage({ params: detailProps.params });
+    const adminDetail = React.Children.toArray(adminPage.props.children).find((child) => child.type === NoticeDetail);
+    assert.equal(adminDetail.props.renderActions(key).props.children.type.name, "RecollectButton");
+    // 제목 액션의 관리자 컨텍스트를 생략해 공통 상세의 일시 행을 확인한다.
+    const adminMarkup = await renderMarkup(React.cloneElement(adminDetail, { renderActions: undefined }));
+    assert.match(adminMarkup, /<dt[^>]*>현장설명회?일시<\/dt><dd><div[^>]*><div[^>]*>2026\/12\/15 10:00<\/div><button[^>]*>현장설명참가조회<\/button>/);
+    assert.equal(adminMarkup.match(/>현장설명참가조회<\/button>/g)?.length, 1);
   }
 
   // 전용 수집 표식이 없는 과거 저장 공고에서도 일시 값과 버튼이 한 행에 표시된다.
@@ -113,7 +125,7 @@ test("참가조회 버튼은 사용자 상세의 현장설명일시 값 옆에�
     assert.match(markup, /<dt[^>]*>현장설명회일시<\/dt><dd><div[^>]*><div[^>]*>2026\/12\/15 10:00<\/div><button[^>]*>현장설명참가조회<\/button>/);
     assert.equal(markup.match(/>현장설명참가조회<\/button>/g)?.length, 1);
 
-    // 관리자처럼 슬롯을 제공하지 않으면 과거 공고의 기존 표시를 유지한다.
+    // 슬롯을 제공하지 않는 호출에서는 과거 공고의 기존 표시를 유지한다.
     const commonMarkup = await renderMarkup(React.cloneElement(detail, { briefingParticipationAction: undefined }));
     assert.doesNotMatch(commonMarkup, /현장설명회?일시|>현장설명참가조회<\/button>/);
   }
@@ -125,6 +137,10 @@ test("참가조회 버튼은 사용자 상세의 현장설명일시 값 옆에�
   const excludedMarkup = await renderMarkup(await loadDetail());
   assert.match(excludedMarkup, />2026\/12\/15 10:00<\/div>/);
   assert.doesNotMatch(excludedMarkup, />현장설명참가조회<\/button>/);
+  // 관리자 상세도 같은 유형 충돌 검사로 조회 버튼을 제외한다.
+  const excludedAdmin = await NoticeDetailPage({ params: detailProps.params });
+  const excludedAdminDetail = React.Children.toArray(excludedAdmin.props.children).find((child) => child.type === NoticeDetail);
+  assert.equal(excludedAdminDetail.props.briefingParticipationAction, undefined);
 });
 
 test("등록 상태와 실제 응답에 포함된 신청 항목만 표시한다", () => {
