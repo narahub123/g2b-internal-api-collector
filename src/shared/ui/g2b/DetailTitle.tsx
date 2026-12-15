@@ -10,6 +10,8 @@ import { BusinessBadge } from "./BusinessBadge";
  */
 interface DetailTitleProps {
   title: string;
+  /** 제목 텍스트 뒤에 표시할 업무별 보조 문구다. */
+  titleSuffix?: ReactNode;
   subtitle: string;
   business?: G2bBusiness;
   // 호출부에서 결정한 업무별 배지를 기존 업무구분 배지 뒤에 표시한다.
@@ -31,6 +33,7 @@ interface DetailTitleProps {
  */
 export function DetailTitle({
   title,
+  titleSuffix,
   subtitle,
   business,
   additionalBadges,
@@ -49,6 +52,8 @@ export function DetailTitle({
         <div className="min-w-0">
           <Heading className="wrap-anywhere text-xl font-semibold">
             {decodeHTMLStrict(title)}
+            {/* 제목 글꼴을 유지하면서 호출부가 지정한 제목 보조 문구를 붙인다. */}
+            {titleSuffix}
           </Heading>
           <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
             <span className="min-w-0 wrap-anywhere">{subtitle}</span>

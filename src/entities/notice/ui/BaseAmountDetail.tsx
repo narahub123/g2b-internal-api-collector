@@ -1,4 +1,5 @@
 import { AttachmentLink } from "@/shared/ui/g2b/AttachmentLink";
+import { decodeHTMLStrict } from "entities";
 import { Fragment, type ReactNode } from "react";
 import { revisionRoute } from "@/shared/lib/g2b/revision-route";
 import type { AttachmentPreviewLookup } from "@/shared/model/g2b/attachment-extraction";
@@ -10,8 +11,7 @@ import type { Notice } from "../model/types";
 import { BaseAmountHelp } from "./BaseAmountDisclosure";
 import { NoticePostsSection } from "./NoticePostsSection";
 import { NoticeValue } from "./NoticeValue";
-
-type BaseAmountView = ReturnType<typeof getBaseAmountDisplay>;
+import { NoticeTable } from "./NoticeTable";
 
 const cellStyle = "min-w-20 px-3 py-2";
 const partLabels = { detail: "기초금액 상세", posts: "공지사항", adjustment: "조사금액 조정사유서" };
@@ -24,35 +24,6 @@ const sectionGroups = [
   ["tag1"],
   ["prcmBsneSe5", "prcmBsneSe6"],
 ];
-
-/** 원본의 물품 기초금액 표를 입찰분류와 금액·비고 순서로 표시한다. */
-function BaseAmountGrid({ rows }: { rows: BaseAmountView["rows"] }) {
-  return (
-    <div className="overflow-x-auto rounded-md border">
-      <table className="w-full text-left text-sm" aria-label="입찰분류별 기초금액">
-        <thead className="bg-secondary">
-          <tr>
-            {["No", "입찰분류", "기초금액", "참고사항"].map((label) => (
-              <th key={label} scope="col" className="whitespace-nowrap px-3 py-2">{label}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.length ? rows.map((row, index) => (
-            <tr key={index} className="border-t align-top">
-              <td className={cellStyle}>{index + 1}</td>
-              <td className={cellStyle}>{row.bidClsfNo}</td>
-              <td className={cellStyle}>
-                {row.bsamt}원{row.bsamtKor && <span className="ml-2">({row.bsamtKor})</span>}
-              </td>
-              <td className={cellStyle}><NoticeValue value={row.rmrkCn} /></td>
-            </tr>
-          )) : <tr><td className="p-3 text-center" colSpan={4}>데이터가 없음</td></tr>}
-        </tbody>
-      </table>
-    </div>
-  );
-}
 
 function tableRowGroups(children: BaseAmountNode[]): BaseAmountNode[][] {
   const groups: BaseAmountNode[][] = [];
@@ -105,7 +76,15 @@ export function BaseAmountDetail({ notice, previewLookup }: {
       ?.map((child, index) => <Fragment key={child.id ?? index}>{render(child)}</Fragment>);
     switch (node.kind) {
       case "posts": return posts;
-      case "grid": return <BaseAmountGrid rows={view.rows} />;
+      // 원본 금액 서식과 참고사항을 유지하고 목록 순번은 공통 표에 위임한다.
+      case "grid": return <NoticeTable title="입찰분류별 기초금액"
+        columns={["입찰분류", "기초금액", "참고사항"]}
+        rows={view.rows.map((row) => [
+          { content: decodeHTMLStrict(row.bidClsfNo) },
+          { content: <>{decodeHTMLStrict(row.bsamt)}원{row.bsamtKor && <span className="ml-2">({decodeHTMLStrict(row.bsamtKor)})</span>}</> },
+          { value: row.rmrkCn },
+        ])}
+      />;
       case "table": {
         const groups = tableRowGroups(node.children ?? []);
         if (!groups.length) return null;
@@ -143,7 +122,8 @@ export function BaseAmountDetail({ notice, previewLookup }: {
         </th>
       );
       case "cell": return <td colSpan={node.colSpan} rowSpan={node.rowSpan} className={cellStyle}>{children}</td>;
-      case "heading": return <h3 className="text-base font-semibold">{node.text}</h3>;
+      // 제목은 기존 HTML 본문과 구분하여 해석한 문자열을 출력한다.
+      case "heading": return <h3 className="text-base font-semibold">{decodeHTMLStrict(node.text ?? "")}</h3>;
       case "text": return <NoticeValue value={node.text ?? ""} inline />;
       case "list": return <ul className="list-disc pl-5">{children}</ul>;
       case "item": return <li>{children}</li>;
@@ -152,10 +132,10 @@ export function BaseAmountDetail({ notice, previewLookup }: {
       case "download": {
         const adjustment = node.id === "btnInvsAmtAdjsSmrs";
         return adjustment && adjustmentHref ? (
-          <AttachmentLink className="mr-3 text-primary underline underline-offset-2" href={adjustmentHref}>{node.text}</AttachmentLink>
+          <AttachmentLink className="mr-3 text-primary underline underline-offset-2" href={adjustmentHref}>{decodeHTMLStrict(node.text ?? "")}</AttachmentLink>
         ) : (
-          <span className="mr-3 text-muted-foreground" title={adjustment ? undefined : view.standardFilename}>
-            {node.text} (다운로드 불가)
+          <span className="mr-3 text-muted-foreground" title={adjustment || !view.standardFilename ? undefined : decodeHTMLStrict(view.standardFilename)}>
+            {decodeHTMLStrict(node.text ?? "")} (다운로드 불가)
           </span>
         );
       }
@@ -184,7 +164,7 @@ export function BaseAmountDetail({ notice, previewLookup }: {
       {(sections.length > 0 || posts) && (
         <Accordion type="multiple" defaultValue={[...sections.map(({ id }) => id), "공지사항"]} className="min-w-0 border-t">
           {sections.map(({ id, title, nodes }) => (
-            <DetailAccordionSection key={id} value={id} title={title} heading="h4">
+            <DetailAccordionSection key={id} value={id} title={decodeHTMLStrict(title)} heading="h4">
               <div className="grid min-w-0 gap-2">
                 {id === "taskClCd3" ? (
                   <>

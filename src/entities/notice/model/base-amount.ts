@@ -22,9 +22,17 @@ export type BaseAmountNode = Pick<BaseAmountLayoutNode, "kind" | "id" | "colSpan
   children?: BaseAmountNode[];
 };
 
-/** 원본 공고 상세에서 기초금액조회 버튼을 제공하는 행을 반환한다. */
-export function noticeBaseAmountRows(payload: RawResponse): RawResponse[] {
-  const detail = noticePostRecord(payload.dmItemMap);
+/**
+ * 가격결정방법에 따라 기초금액공개와 상세 수집에 사용할 원본 행을 선택한다.
+ * @param payload 기초금액 목록을 포함하는 공고 원본.
+ * @param detail 표시 모델에서 해석한 상세 정보. 생략하면 수집 경로에서 사용하는 기본 상세 맵을 읽는다.
+ * @returns 공개할 원본 행. 비예가 공고이거나 목록이 없으면 빈 배열.
+ */
+export function noticeBaseAmountRows(
+  payload: RawResponse,
+  detail = noticePostRecord(payload.dmItemMap),
+): RawResponse[] {
+  // 저장된 금액 행이 남아 있어도 비예가 공고에서는 공개 대상으로 사용하지 않는다.
   return detail.pnprDcsnMthoCd !== "예050001" && Array.isArray(payload.dmItemBaseAmtList)
     ? payload.dmItemBaseAmtList
     : [];

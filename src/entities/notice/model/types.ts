@@ -2,6 +2,7 @@ import type { ContractRequestKey } from '@/entities/contract-request/model/contr
 import type { ContractKey } from '@/entities/contract/model/contract';
 import type { NoticeBaseAmount } from './base-amount';
 import type { NoticePosts } from './notice-posts';
+import type { NoticeGuidanceResult } from './conditional-guidance';
 import type { orderPlanUnprocessableStatus } from '@/shared/config/g2b-order-plan';
 import type { priorSpecUnavailableStatus } from '@/shared/config/g2b-prior-spec';
 
@@ -24,6 +25,8 @@ export type Notice = NoticeSummary & {
   priorSpecStatus?: typeof priorSpecUnavailableStatus;
   posts?: NoticePosts;
   baseAmount?: NoticeBaseAmount;
+  /** 부가 조회를 포함해 수집 시점에 확정한 조건부 안내다. 이전 저장본에는 없다. */
+  conditionalGuidance?: NoticeGuidanceResult;
   // 누리장터 변경·취소 공지의 원본 조회 응답이다.
   privatePosts?: { list: Record<string, unknown>; details: ({ raw: Record<string, unknown>; attachments?: Record<string, unknown> } | undefined)[] };
   privateCodeNames?: Record<string, Record<string, string>>;

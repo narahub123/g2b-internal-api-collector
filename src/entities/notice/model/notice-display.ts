@@ -1,5 +1,6 @@
 import { openingResultQuery } from "@/entities/opening-result/model/opening-result";
 import { noticeBaseAmountRows } from "./base-amount";
+import { agreementNoticeText, inlineRestrictionFields } from "./notice-inline-display";
 import type { Notice } from "./types";
 import { constructionSectionOrder, getConstructionNoticeSections } from "./construction-notice-display";
 import { getTechnicalServiceSections, technicalServiceSectionOrder } from "./technical-service-notice-display";
@@ -21,7 +22,7 @@ import {
 
 type RecordValue = Record<string, unknown>;
 type Column = readonly [key: string, label: string];
-type Field = readonly [key: string, label?: string, visible?: boolean];
+type Field = readonly [key: string, label?: string, visible?: boolean, accordionTitle?: string];
 
 // 연관정보는 일반 필드 외에 관련공고와 계약 목록도 표시하므로 섹션 이름을 공유한다.
 export const relatedNoticeSectionTitle = "연관정보";
@@ -64,7 +65,6 @@ const schedule = [
 
 // 구매대상물품 표의 기본 열 정의다. 자체물품 분류 사용 여부에 따라 열이 추가된다.
 const itemColumns = [
-  ["no", "No"],
   ["bidClsfNo", "분류"],
   ["dmstUntyGrpNm", "수요기관"],
   ["dtlsPrnmNm", "세부품명"],
@@ -235,11 +235,16 @@ export function record(value: unknown): RecordValue {
  * @returns 표시 조건을 충족하고 값이 있는 필드 목록.
  */
 export function fields(source: RecordValue, definitions: readonly Field[]) {
-  return definitions.flatMap(([key, label, visible = true]) => {
+  return definitions.flatMap(([key, label, visible = true, accordionTitle]) => {
+    // 원본 표시 조건에서 허용하는 값만 변환한다.
     const value = visible ? displayValue(source[key]) : undefined;
     return value === undefined
       ? []
-      : [{ label, value: formatG2bDisplayText(value, fieldFormats[key]) }];
+      : [{ label, value: formatG2bDisplayText(value, fieldFormats[key]),
+        ...(key === "bidPbancNm" ? { noticeTitle: true } : {}),
+        // 유형마다 라벨이 다르므로 원본 키로 현장설명일시 필드를 식별한다.
+        ...(key === "pbancBfssDt" ? { briefingDateTime: true } : {}),
+        ...(accordionTitle ? { accordionTitle } : {}) }];
   });
 }
 
@@ -250,6 +255,7 @@ export function fields(source: RecordValue, definitions: readonly Field[]) {
  * @param columns 표시할 필드와 열 제목.
  * @param linkForRow 지정된 열에 표시할 링크를 구성하는 함수.
  * @param linkColumn 링크를 붙일 필드.
+ * @param sequenceSource 기존 순번 때문에 유지하던 행의 조건. 참이면 모든 원본 행, 문자열이면 해당 원본 필드에 값이 있는 행을 유지한다.
  * @returns 정의 순서로 구성한 표. 값이 없는 열과 행은 제외한다.
  */
 export function table(
@@ -258,22 +264,33 @@ export function table(
   columns: readonly Column[],
   linkForRow?: (row: RecordValue) => string | undefined,
   linkColumn = "orgnlAtchFileNm",
+  sequenceSource?: true | string,
 ) {
   const rows = Array.isArray(source) ? source.map(record) : [];
   const visible = columns.filter(([key]) =>
     rows.some((row) => displayValue(row[key]) !== undefined),
   );
+  /**
+   * 기존 순번이 있었는지 확인해 순번 외의 값이 없는 행도 같은 기준으로 유지한다.
+   * @param row 원본 행의 표시 필드.
+   * @returns 기존 순번이 이 행의 표시 근거였다면 참.
+   */
+  const keepSequenceRow = (row: RecordValue) => sequenceSource === true ||
+    (typeof sequenceSource === "string" && displayValue(row[sequenceSource]) !== undefined);
   return {
     title,
     columns: visible.map(([, label]) => label),
-    rows: rows
-      .map((row) =>
-        visible.map(([key]) => ({
-          value: displayFieldValue(key, row[key]),
-          href: key === linkColumn ? linkForRow?.(row) : undefined,
-        })),
-      )
-      .filter((row) => row.some(({ value }) => value !== undefined)),
+    // 기존 순번만으로 표시되던 표는 공통 번호를 데이터 셀에 넣지 않고도 본문을 유지한다.
+    hasSequenceContent: rows.some(keepSequenceRow),
+    rows: rows.flatMap((row) => {
+      // 각 행에 표시할 데이터 열과 링크를 원래 순서대로 구성한다.
+      const cells = visible.map(([key]) => ({
+        value: displayFieldValue(key, row[key]),
+        href: key === linkColumn ? linkForRow?.(row) : undefined,
+      }));
+      // 데이터값이 있거나 기존 순번에 의해 유지하던 행만 표시 후보로 넘긴다.
+      return keepSequenceRow(row) || cells.some(({ value }) => value !== undefined) ? [cells] : [];
+    }),
   };
 }
 
@@ -409,13 +426,15 @@ function etcNoticeSections(detail: RecordValue) {
   const values: RecordValue = {
     ...detail,
     kindAndStatus: kind && status ? `${kind}(${status})` : kind ?? status,
-    bidPbancNm: title && detail.lastPbancYn !== "Y" ? `${title} (최종 공고가 아닙니다.)` : title,
+    bidPbancNm: title,
     bidFee: fee === undefined ? undefined : `${formatG2bDisplayText(fee, "integer")} 원`,
     related: related.join("\n"),
   };
   const fixedFields = (definitions: readonly Field[]) => definitions.map(([key, label]) => ({
     label,
     value: displayFieldValue(key, values[key]) ?? "",
+    // 상태 문구를 붙이는 기타 공고의 원본 공고명 필드를 식별한다.
+    ...(key === "bidPbancNm" ? { noticeTitle: true } : {}),
   }));
   return [
     { title: "공고일반", fields: fixedFields([
@@ -439,9 +458,10 @@ function etcNoticeSections(detail: RecordValue) {
     ]) },
     { title: "기타", fields: fixedFields([
       ["rbidPrmsYnNm", "재입찰여부"],
-      ["bulkBidQlfcCn", "입찰자격"],
-      ["rmrkCn", "비고"],
-    ]) },
+    ]).concat(fields(detail, [
+      ["bulkBidQlfcCn", "입찰자격", true, "입찰자격"],
+      ["rmrkCn", "비고", true, "비고"],
+    ])) },
     { title: "파일첨부", columns: [], rows: [] },
   ];
 }
@@ -506,13 +526,15 @@ export function getRelatedNoticeKeys(payload: RecordValue) {
  * @param documents 문서 API의 원본 응답. 이전에 저장한 공고에는 없을 수 있다.
  * @param openingResultPath 연결된 개찰결과의 주소를 만든다. 주소가 없으면 표에는 원래 값만 표시한다.
  * @param hasContractLinks 연결된 계약요청 또는 계약현황이 있으면 관련 공고 정보 섹션을 표시한다.
- * @returns 원본 화면 순서대로 배열한 필드 및 표 섹션.
+ * @param showBriefingParticipationDate 참가조회 버튼이 제공되면 전용 표시가 없는 과거 공고에도 원본 현장설명일시를 표시한다.
+ * @returns 원본 화면 순서대로 배열한 섹션 후보. 실제 본문 노출은 공통 상세에서 결정한다.
  */
 export function getNoticeDisplay(
   payload: RecordValue,
   documents: Notice["documents"],
   openingResultPath: (key: { number: string; revision: string }) => string | undefined,
   hasContractLinks = false,
+  showBriefingParticipationDate = false,
 ) {
   const etc = etcNoticeDetail(payload);
   // 같은 응답 맵을 사용하는 기존 통합 자료와 전용 연계기관 화면을 수집 출처로 구분한다.
@@ -556,6 +578,8 @@ export function getNoticeDisplay(
   // 원본은 자체조달 일반용역에서만 현장설명회 행과 참가 제한을 노출한다.
   // 현장설명회 관련 필드는 자체조달 일반용역에서만 표시한다.
   const showBriefing = services && own;
+  // 조회 대상인 과거 공사·기술용역의 일반 상세에는 일시 행만 보완한다. 전용 상세는 기존 일시 행을 사용한다.
+  const showBriefingDate = showBriefing || (showBriefingParticipationDate && !construction && !technicalService);
   const showPresentationDetails =
     negotiated &&
     evaluation.evlDocSbmsnElctHdwrSeCd === "전010001" &&
@@ -572,12 +596,11 @@ export function getNoticeDisplay(
     "업종별 지분율",
     licenseLimited ? payload.dmItemLmtList3 : undefined,
     [
-      ["no", "No"],
       ["lmtGupSqno", "그룹"],
       ["bidLmtUntyNm", "업종"],
       ["prspAmt", "금액(원)"],
       ["prspRt", "비율(%)"],
-    ],
+    ], undefined, undefined, "no",
   );
 
   // 일반 필드 섹션을 구성한다. 여기의 선언 순서와 최종 화면 순서는 별개다.
@@ -604,7 +627,7 @@ export function getNoticeDisplay(
         ]),
 
         // 낙찰방법 안내: 원본 JS의 grpScsbdMthd 위치
-        ...fields(guide, [["bulkPbancScsbdMthdCn", " ", standard]]),
+        ...fields(guide, [["bulkPbancScsbdMthdCn", " ", standard, "낙찰방법 안내"]]),
 
         ...fields(detail, [
           [
@@ -627,6 +650,14 @@ export function getNoticeDisplay(
           ["dmstcOvrsSeNm", "국제입찰구분"],
           ["grnteCrdrNm", "채권자명"],
           ["jintCtrtCmnMthoNm", "공동수급협정서 제출 및 구성방식"],
+        ]),
+        // 일반 용역의 자체조달에서 공동이행 면허 예외를 허용한 공고에만 원문 안내를 표시한다.
+        ...fields({ agreementNoticeText }, [[
+          "agreementNoticeText", "공동수급협정서 작성시유의사항",
+          detail.prcmBsneSeCd === "03" && detail.prcmMthoSeCd === "조020002" && detail.agrtLcnsLmtExcpYn === "Y",
+          "공동수급협정서 작성시유의사항",
+        ]]),
+        ...fields(detail, [
           ["wtoBidRsnNm", "국내/국제입찰사유"],
           ["rbidPrmsYnNm", "재입찰여부"],
           ["samePrceBidAtmtDrawYnNm", "동입찰낙찰자 자동추첨프로그램"],
@@ -635,13 +666,13 @@ export function getNoticeDisplay(
           ["fctrRspbText", "하자담보기간", !own],
           ["fctrRspbRmrkCn", "하자담보비고내용", !own],
           ["pbancBfssPlacNm", "현장설명회장소", showBriefing],
-          ["pbancBfssDt", "현장설명회일시", showBriefing],
+          ["pbancBfssDt", "현장설명회일시", showBriefingDate],
           ["wtoItmltNm", "WTO 품목번호", services],
           ["sckrAplcnYnNm", "하도급지킴이 적용 여부", services],
         ]),
 
         // 원본 grpEtc는 표준공고문일 때만 표시
-        ...fields(detail, [["pbancEtcCn", "공고일반기타", standard]]),
+        ...fields(detail, [["pbancEtcCn", "공고일반기타", standard, "공고일반기타"]]),
       ],
     },
     {
@@ -666,26 +697,28 @@ export function getNoticeDisplay(
     },
     {
       title: "투찰제한-일반",
-      nestedTable: licenseShares.rows.length ? licenseShares : undefined,
-      fields: fields(detail, [
+      fields: [...fields(detail, [
         ["rgnLmtYnNm", "지역제한"],
         ["rgnLmtCn", "참가가능지역", regionLimited],
         ["rgnLmtGuidCn", " ", regionLimited],
         ["lcnsLmtYnNm", "업종제한"],
-        ["intpLmtCn", "업종제한사항", licenseLimited],
+      ]),
+      // 기존 업종별 지분율과 공통 안내를 업종제한사항 위치에서 함께 펼친다.
+      ...inlineRestrictionFields("업종제한사항", licenseLimited ? displayValue(detail.intpLmtCn) ?? "" : "", [licenseShares]),
+      ...fields(detail, [
         ["bidPrcpLmtYnNm", "현장설명제한여부", showBriefing],
         ["itemClsfBdngLmtAtrbNm", "물품분류제한여부", !showBriefing],
         ["mnftrItemLmtCn", "물품등록구분", !services],
-      ]),
+      ])],
     },
     {
       title: "입찰참가자격 및 참가자격등록 안내",
-      fields: fields(guide, [["bulkBidPrqfGuidCn", undefined, standard]]),
+      fields: fields(guide, [["bulkBidPrqfGuidCn", undefined, standard, "입찰참가자격 및 참가자격등록 안내"]]),
     },
     {
       title: "입찰진행정보 기타",
       fields: fields(guide, [
-        ["bulkBidPrgrsEtcCn", undefined, standard && goods],
+        ["bulkBidPrgrsEtcCn", undefined, standard && goods, "입찰진행정보 기타"],
       ]),
     },
     {
@@ -731,6 +764,7 @@ export function getNoticeDisplay(
             "bulkPrplPrsntnEtcCn",
             "제안서발표순서 기타",
             standard && negotiated,
+            "제안서발표순서 기타",
           ],
         ]),
       ],
@@ -780,7 +814,7 @@ export function getNoticeDisplay(
           ["prspPrce", "추정가격"],
         ]),
         ...fields(guide, [
-          ["bulkPbancEtcCn", "예정가격결정 및 입찰금액정보 기타", standard],
+          ["bulkPbancEtcCn", "예정가격결정 및 입찰금액정보 기타", standard, "예정가격결정 및 입찰금액정보 기타"],
         ]),
       ],
     },
@@ -808,58 +842,41 @@ export function getNoticeDisplay(
         ],
       ),
     },
-  ].filter(
-    (group) =>
-      group.fields.length > 0 ||
-      group.nestedTable ||
-      (group.title === relatedNoticeSectionTitle && (relatedNotices.length > 0 || hasContractLinks)),
-  );
+  ].filter((group) =>
+    // 보충 링크만 있을 때 기존의 별도 연관정보 위치를 유지하도록 병합 대상만 선별한다.
+    group.title !== relatedNoticeSectionTitle ||
+    group.fields.length > 0 || relatedNotices.length > 0 || hasContractLinks);
 
   // 일반 첨부파일과 공개 제안요청 문서를 서로 다른 데이터 원본에서 추린다.
   const attachments = documentRows(documents);
   const proposal = getPublicProposalRows(payload, documents);
-  const baseAmounts = Array.isArray(payload.dmItemBaseAmtList)
-    ? payload.dmItemBaseAmtList.map(record)
-    : [];
-  const baseAmountPublishedAt = displayFieldValue("inptDt", baseAmounts[0]?.inptDt);
-  // 표 섹션을 구성한다. 행이 없는 표는 아래 필터에서 제외한다.
+  // 일반·공사·기술용역에 같은 공개 조건을 적용해 표에 사용할 기초금액 행을 구한다.
+  const baseAmounts = noticeBaseAmountRows(payload, detail);
+  // 공개시각은 표에 표시할 첫 행에서만 읽는다.
+  const baseAmountPublishedAt = displayFieldValue("inptDt", record(baseAmounts[0]).inptDt);
+  // 원본 순서의 표 후보를 구성하고 실제 본문 노출은 공통 상세에서 결정한다.
   const tables = [
-    // 공사와 기술용역 상세는 입찰 일정의 순번을 첫 열에 함께 표시한다.
-    table("입찰진행정보", payload.dmItemList1, construction || technicalService ? [["ord", "No"], ...schedule] : schedule),
+    // 전용 상세에서 원본 일정 순번만으로 유지하던 행을 보존한다.
+    table("입찰진행정보", payload.dmItemList1, schedule, undefined, undefined, construction || technicalService ? "ord" : undefined),
     table(
       "구매대상물품",
-      (() => {
-        const itemRows =
-          services && own
-            ? undefined
-            : internalItems
-              ? payload.dmItrlItemItemList
-              : payload.dmItemItemList;
-
-        return Array.isArray(itemRows)
-          ? itemRows.map((row, index) => ({
-              ...record(row),
-              no: index + 1,
-            }))
-          : undefined;
-      })(),
+      services && own ? undefined : internalItems ? payload.dmItrlItemItemList : payload.dmItemItemList,
       internalItems
         ? [
-            ...itemColumns.slice(0, 4),
+            ...itemColumns.slice(0, 3),
             ["iritemClsfNm", "자체물품명"],
-            ...itemColumns.slice(4, 12),
+            ...itemColumns.slice(3, 11),
             ["iritemClsfNo", "자체물품번호"],
-            ...itemColumns.slice(12),
+            ...itemColumns.slice(11),
           ]
         : itemColumns,
+      undefined, undefined, true,
     ),
-    // 기술용역 담당자 그리드는 별도 응답 배열과 순번 열을 사용한다.
+    // 기술용역 담당자 목록은 별도 응답 배열의 모든 행을 원래 순서대로 유지한다.
     table(
       "담당자정보 목록",
-      technicalService && Array.isArray(payload.dmItemList2)
-        ? payload.dmItemList2.map((row, index) => ({ ...record(row), no: index + 1 }))
-        : undefined,
-      [["no", "No"], ...contactColumns],
+      technicalService ? payload.dmItemList2 : undefined,
+      contactColumns, undefined, undefined, true,
     ),
     table(
       "수요기관담당자정보 목록",
@@ -871,13 +888,11 @@ export function getNoticeDisplay(
     {
       ...table(
         "기초금액공개",
-        noticeBaseAmountRows(payload).map((row, index) => ({
+        baseAmounts.map((row) => ({
               ...row,
-              no: index + 1,
               baseAmountDetail: "기초금액조회",
             })),
         [
-          ["no", "No"],
           // 전용 상세 화면에는 입찰분류 열이 없다.
           ...(!construction && !technicalService ? [["bidClsfNo", "입찰분류"]] as const : []),
           ["baseAmt", "기초금액(원)"],
@@ -891,25 +906,17 @@ export function getNoticeDisplay(
     },
     table(
       "지명업체",
-      detail.stdCtrtMthdCd === "계030002"
-        ? (payload.dmEtpsGrpList as Record<string, unknown>[] | undefined)?.map(
-            (row, index) => ({ ...row, no: index + 1 }),
-          )
-        : undefined,
+      detail.stdCtrtMthdCd === "계030002" ? payload.dmEtpsGrpList : undefined,
       [
-        ["no", "NO"],
         ["bzmnRegNo", "사업자등록번호"],
         ["etpsUntyGrpNm", "업체명"],
         ["rprsvNm", "대표자명"],
-      ],
+      ], undefined, undefined, true,
     ),
     table(
       "입찰진행현황",
-      (construction || technicalService) && Array.isArray(payload.dlBidBasePgstL)
-        ? payload.dlBidBasePgstL.map((row, index) => ({ ...record(row), no: index + 1 })) : payload.dlBidBasePgstL,
+      payload.dlBidBasePgstL,
       [
-        // 전용 상세 화면에는 입찰진행현황의 순번이 있다.
-        ...(construction || technicalService ? [["no", "순번"]] as const : []),
         ["bidPbancNoOrd", "입찰공고번호"],
         ["bidPrgrsOrd", "재입찰번호"],
         ["bidPbancNm", "공고명"],
@@ -921,6 +928,7 @@ export function getNoticeDisplay(
         if (query) return openingResultPath(query);
       },
       "bidPgstNm",
+      construction || technicalService ? true : undefined,
     ),
     table(
       "제안요청정보",
@@ -955,7 +963,10 @@ export function getNoticeDisplay(
       // 기존 다운로드 URL 생성 로직을 그대로 사용한다.
       (attachment) => attachmentDownloadUrl(detail, attachment),
     ),
-  ].filter((entry) => entry.rows.length > 0);
+  ].filter(({ title, rows }) =>
+    // 문서 표의 조회 실패만으로 섹션이 생기거나 기초금액 공개시각만 남는 경우를 막는다.
+    (title !== "파일첨부" && title !== "제안요청정보" && title !== "기초금액공개") ||
+    rows.length > 0);
 
   // 외자 화면은 일반 섹션 정의 대신 검증한 전용 순서를 사용하고 첨부·제안요청 표를 재사용한다.
   if (foreignGoods) {
@@ -968,14 +979,15 @@ export function getNoticeDisplay(
   // 기술용역의 전용 필드와 평가 섹션은 업무별 모델에서 구성한다.
   const technicalServiceSections = technicalService
     ? getTechnicalServiceSections(payload, { fields, table, record, displayValue }) : [];
-  // 공사에서 공용 빌더의 헤더나 표 표시 조건이 달라지는 경우 표시 단계에서 조정한다.
-  const sharedSections = [...groups, ...tables].flatMap((section) => {
-    // 공사와 기술용역 원본에서 비예가일 때 기초금액을 숨긴다.
-    if ((construction || technicalService) && section.title === "기초금액공개" && detail.pnprDcsnMthoCd === "예050001") return [];
+  // 공용 필드와 표의 후보를 같은 순서 결정 과정에 전달한다.
+  const sharedCandidates = [...groups, ...tables];
+  // 전용 유형에서 제목이나 필드 순서가 달라지는 후보만 조정한다.
+  const sharedSections = sharedCandidates.flatMap<(typeof sharedCandidates)[number]>((section) => {
     // 기술용역 원본의 담당자 섹션 제목을 적용한다.
     if (technicalService && section.title === "기관담당자정보") return [{ ...section, title: "담당자정보" }];
     // 공사와 기술용역 원본은 발주계획을 사전규격보다 먼저 표시한다.
-    if ((construction || technicalService) && section.title === relatedNoticeSectionTitle && "fields" in section)
+    if ((construction || technicalService) && section.title === relatedNoticeSectionTitle &&
+      "relatedNotices" in section && section.relatedNotices)
       return [{ ...section, fields: [...section.fields].sort((a, b) =>
         Number(b.label === "발주계획번호") - Number(a.label === "발주계획번호")) }];
     // 공용 표시값과 기존 링크를 유지한다.
@@ -983,13 +995,11 @@ export function getNoticeDisplay(
   });
   // 전용 섹션이 제목을 덮어쓰면 그 섹션의 표시 조건을 사용한다.
   const byTitle = new Map([...sharedSections, ...constructionSections, ...technicalServiceSections].map((section) => [section.title, section]));
-  // sectionOrder에 있는 섹션 중 실제로 구성된 섹션만 순서대로 반환한다.
+  // 유형별 순서에 있는 후보를 반환하고 최종 본문 판정은 공통 상세에 맡긴다.
   return (construction ? constructionSectionOrder : technicalService ? technicalServiceSectionOrder : sectionOrder).flatMap((title) => {
+    // 공용 또는 전용 모델에서 구성한 후보를 제목으로 조회한다.
     const section = byTitle.get(title);
-    // 전용 화면은 표시할 필드·하위 표·연관 정보가 있는 섹션만 추가한다.
-    return section && ((!construction && !technicalService) || ("fields" in section
-      ? section.fields.length || ("nestedTable" in section && section.nestedTable) ||
-        (section.title === relatedNoticeSectionTitle && (relatedNotices.length || hasContractLinks))
-      : section.rows.length)) ? [section] : [];
+    // 유형별 모델에 정의되지 않은 섹션은 후보에 추가하지 않는다.
+    return section ? [section] : [];
   });
 }

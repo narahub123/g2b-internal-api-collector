@@ -6,17 +6,6 @@ import type { fields, getRelatedNoticeKeys, record, table } from "./notice-displ
 type Source = Record<string, unknown>;
 
 /**
- * 원본 표가 행 위치로 표시하는 순번을 추가한다.
- * @param source 전용 응답의 표 데이터.
- * @param asRecord 공통 응답 행 변환기.
- * @returns 순번이 있는 표시용 행 목록.
- */
-function numbered(source: unknown, asRecord: typeof record) {
-  // 순번은 원본 배열 순서를 따르며 배열이 없는 응답에는 빈 표를 반환한다.
-  return Array.isArray(source) ? source.map((row, index) => ({ ...asRecord(row), no: index + 1 })) : [];
-}
-
-/**
  * 물품 외자 상세를 원본 화면 순서에 맞춰 구성한다.
  * 조달방식과 계약 조건을 먼저 판별하고 공고 정보, 구매 물품, 평가 및 진행 정보를 조합한다.
  * @param payload 물품 외자 전용 API 원본.
@@ -47,8 +36,6 @@ export function getForeignGoodsNoticeSections(
   const display = {
     ...detail,
     kind: [detail.pbancKndNm, detail.pbancSttsNm && `(${detail.pbancSttsNm})`].filter(Boolean).join(" "),
-    title: [detail.bidPbancNm, detail.emrgPbancYn === "Y" && "(긴급공고)",
-      detail.lastPbancYn === "N" && "(최종 공고가 아닙니다.)"].filter(Boolean).join(" "),
     contact: [detail.pbancPicNm, phone && `(☎ ${phone})`].filter(Boolean).join(" "),
     blind: detail.blndEvlAplcnYn === "Y" ? "예" : detail.blndEvlAplcnYn === "N" ? "아니오" : "공고서참조",
   };
@@ -72,7 +59,7 @@ export function getForeignGoodsNoticeSections(
         ...fields(display, [["kind", "공고종류"], ["pbancPstgDt", "게시일시"], ["bidPbancNoOrd", "입찰공고번호"]]),
         reference,
         ...fields(display, [
-          ["title", "공고명"], ["pbancInstUntyGrpNm", "공고기관"], ["dmstUntyGrpNm", "수요기관"],
+          ["bidPbancNm", "공고명"], ["pbancInstUntyGrpNm", "공고기관"], ["dmstUntyGrpNm", "수요기관"],
           ["stdCtrtMthdNm", "계약방법"], ["ctrtTyCdNm", "계약구분"],
           ["oderPlanUntyNo", "발주계획번호"], ["bidMthdNm", "입찰방식"],
           ["specRlsDt", "규격공개일자"], ["bfSpecRegNo", "사전규격등록번호"],
@@ -100,34 +87,32 @@ export function getForeignGoodsNoticeSections(
         ].join("\n") },
       ],
     }] : []),
-    table("구매 대상물품", numbered(payload.dlBidPbancItemL, record), [
-      ["no", "No"], ["bidClsfNo", "분류"], ["hskCd", "HSK번호"], ["dtlsPrnmNo", "세부품명번호"],
+    table("구매 대상물품", payload.dlBidPbancItemL, [
+      ["bidClsfNo", "분류"], ["hskCd", "HSK번호"], ["dtlsPrnmNo", "세부품명번호"],
       ["dtlsPrnmNm", "세부품명"], ["prchsDtlItemQty", "수량"], ["frcpItemUntVal", "단위"],
       ["alotAmt", "배정금액"], ["crnyCd", "통화국코드"],
-    ]),
+    ], undefined, undefined, true),
     // 협상계약에서만 공개 제안요청 문서를 본문에 배치한다.
     ...documents.filter(({ title }) => negotiation && title === "제안요청정보"),
     ...(negotiation || twoStage ? [{ title: negotiation ? "협상에의한 계약" : "규격가격동시/2단계경쟁", fields: evaluation }] : []),
     // 공고 첨부는 평가 정보 뒤와 지명업체 표 사이에 배치한다.
     ...documents.filter(({ title }) => title === "파일첨부"),
     table("지명업체", detail.stdCtrtMthdCd === "계030002" ? payload.dmEtpsGrpList : undefined, [
-      ["no", "NO"], ["bzmnRegNo", "사업자등록번호"], ["etpsUntyGrpNm", "업체명"], ["rprsvNm", "대표자명"],
-    ]),
-    table("입찰진행정보", numbered(payload.dlBidPgstL, record), [
-      ["no", "No"], ["subject", "진행명"], ["prgNm", "진행방법"], ["startDt", "시작일시"],
+      ["bzmnRegNo", "사업자등록번호"], ["etpsUntyGrpNm", "업체명"], ["rprsvNm", "대표자명"],
+    ], undefined, undefined, "no"),
+    table("입찰진행정보", payload.dlBidPgstL, [
+      ["subject", "진행명"], ["prgNm", "진행방법"], ["startDt", "시작일시"],
       ["endDt", "종료일시"], ["placNm", "장소"],
-    ]),
-    table("입찰진행현황", numbered(payload.dlBidBasePgstL, record), [
-      ["no", "순번"], ["bidPbancNoOrd", "입찰공고번호"], ["bidPrgrsOrd", "재입찰번호"],
+    ], undefined, undefined, true),
+    table("입찰진행현황", payload.dlBidBasePgstL, [
+      ["bidPbancNoOrd", "입찰공고번호"], ["bidPrgrsOrd", "재입찰번호"],
       ["bidPbancNm", "공고명"], ["onbsPrnmntDt", "개찰일시"], ["bidPgstNm", "진행현황"],
     ], (row) => {
       // 개찰 결과가 있는 진행 상태에만 기존 상세 이동 경로를 제공한다.
       const query = openingResultQuery(row, detail);
       return query ? openingResultPath(query) : undefined;
-    }, "bidPgstNm"),
+    }, "bidPgstNm", true),
   ];
-  // 값이 있는 필드·관련공고 또는 표 행을 본문에 표시한다.
-  return sections.filter((section) => "fields" in section
-    ? section.fields.length || ("relatedNotices" in section && section.relatedNotices?.length)
-    : section.rows.length);
+  // 유형별 순서의 섹션 후보를 전달하고 최종 본문 판정은 공통 상세에 맡긴다.
+  return sections;
 }

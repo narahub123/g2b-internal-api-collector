@@ -4,7 +4,9 @@ import { ContractRequestDetail } from "@/entities/contract-request/ui/ContractRe
 import { contractRevision } from "@/entities/contract/model/contract";
 import { ContractDetail } from "@/entities/contract/ui/ContractDetail";
 import { isMockNotice } from "@/entities/notice/model/notice-detail";
+import { canLookUpBriefingParticipation } from "@/entities/notice/model/briefing-participation";
 import { NoticeDetail } from "@/entities/notice/ui/NoticeDetail";
+import { NoticeBriefingDialog } from "@/features/notice-briefing/NoticeBriefingDialog";
 import { openingResultNoticeKey } from "@/entities/opening-result/model/opening-result-display";
 import { openingResultHeader } from "@/entities/opening-result/model/opening-result-header";
 import { OpeningResultDetail } from "@/entities/opening-result/ui/OpeningResultDetail";
@@ -83,8 +85,13 @@ async function loadDetail(section: CollectionSection, { number, revision = "" }:
       if (!/^\d{3}$/.test(revision)) notFound();
       const notice = await repository.find(key);
       if (!notice || isMockNotice(notice)) notFound();
+      // 대상 공고의 사용자 상세에만 현장설명일시 옆의 Dialog 버튼을 전달한다.
+      const briefingParticipationAction = canLookUpBriefingParticipation(notice)
+        ? <NoticeBriefingDialog key={`${number}/${revision}`} number={number} revision={revision} />
+        : undefined;
       return <NoticeDetail
         notice={notice}
+        briefingParticipationAction={briefingParticipationAction}
         orderPlanNumber={notice.orderPlanNumber ?? getNoticeOrderPlanNumber(notice.payload)}
         links={{
           noticePath: async (reference) => {

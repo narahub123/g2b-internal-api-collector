@@ -12,6 +12,7 @@ import {
 import { getG2bCommonCodeName } from "@/shared/lib/g2b/common-codes";
 import type { Notice } from "./types";
 import { noticePostRecord as record } from "./notice-posts";
+import { inlineRestrictionFields, type InlineNoticeTable } from "./notice-inline-display";
 
 /** 저장된 상세 응답을 화면에 표시할 때 사용하는 최소 자료 구조. 원본 응답 자체는 변경하지 않는다. */
 type Row = Record<string, unknown>;
@@ -19,12 +20,18 @@ type Cell = { value: string; href?: string; colSpan?: number };
 type Field = Cell & {
   label?: string;
   details?: { label: string; value: string; href?: string }[];
+  /** 인라인 안내를 열 때 사용하는 제목이다. */
+  accordionTitle?: string;
+  /** 제한 조건을 통과한 유형별 안내 표다. */
+  inlineTables?: InlineNoticeTable[];
 };
 type Group = { title: string; fields: Field[]; nestedTable?: Table };
 type Table = {
   title: string;
   columns: string[];
   rows: Cell[][];
+  /** 기존 순번만 있던 행도 표의 표시 근거로 사용한다. */
+  hasSequenceContent?: boolean;
   note?: string;
 };
 type Section = Group | Table;
@@ -54,14 +61,26 @@ function group(title: string, fields: [string | undefined, unknown][]): Group {
   };
 }
 
-/** 원본 목록의 행과 지정된 열 정의를 이용해 표시용 표를 구성한다. */
-function columnTable(title: string, input: unknown, columns: Column[]): Table {
+/**
+ * 원본 목록을 지정된 순서의 데이터 열로 변환하고 기존 행 표시 조건을 보존한다.
+ * @param title 화면에 표시할 표 제목.
+ * @param input 원본 목록 데이터.
+ * @param columns 값 변환을 포함한 데이터 열 정의.
+ * @param keepSequenceRows 기존 순번만으로도 표시되던 행을 보존할 때 참.
+ * @returns 공통 표에 전달할 데이터 열과 행.
+ */
+function columnTable(title: string, input: unknown, columns: Column[], keepSequenceRows = false): Table {
+  // 원본 순서에 따라 데이터 열과 셀 표시값을 구성한다.
+  const sourceRows = rows(input);
+  // 순번 열을 제외한 표시 모델을 반환한다.
   return {
     title,
     columns: columns.map(([label]) => label),
-    rows: rows(input).map((row, index) =>
+    hasSequenceContent: keepSequenceRows && sourceRows.length > 0,
+    rows: sourceRows.map((row) =>
       columns.map(([, key, format]) => {
-        const raw = key === "#" ? String(index + 1) : value(row[key]);
+        // 원본 데이터값에 기존 열별 표시 형식을 적용한다.
+        const raw = value(row[key]);
         return { value: format ? format(raw, row) : raw };
       }),
     ),
@@ -147,7 +166,6 @@ function attachmentHref(number: string, revision: string, seq: string) {
 /** 민간공고 상세의 업무코드에 따라 물품·공사·용역 표의 열을 선택한다. */
 const itemColumns: Record<string, Column[]> = {
   조070001: [
-    ["No", "#"],
     ["품명", "ibxItemCfnm"],
     ["수량", "ibxCvlnPbancQty", (v) => amount(v)],
     ["단위", "sbxPrchsDtlItemUntVal"],
@@ -156,13 +174,11 @@ const itemColumns: Record<string, Column[]> = {
     ["인도조건", "sbxDevyCndtCd"],
   ],
   조070004: [
-    ["No", "#"],
     ["공사명", "ibxCstrnNm"],
     ["준공기한", "calCmcnTermYmd", (v) => formatG2bDisplayDate(v, "date")],
     ["공사현장명", "ibxCntstNm"],
   ],
   조070002: [
-    ["No", "#"],
     ["용역명", "ibxSrvNm"],
     ["완수기한", "calFlmtTermYmd", (v) => formatG2bDisplayDate(v, "date")],
     ["용역현장명", "ibxSrstNm"],
@@ -321,7 +337,7 @@ export function getPrivateNoticeDisplay(
                 (input) => (input ? code("인01PN007", input) : "선택"),
               ]
             : column,
-        ),
+        ), true,
       ),
     );
   if (
@@ -330,7 +346,6 @@ export function getPrivateNoticeDisplay(
   ) {
     sections.push(
       columnTable("지명경쟁업체", raw.bidPstmNomnEtpsList, [
-        ["No", "#"],
         [
           "사업자등록번호",
           "ibxBzmnRegNo",
@@ -338,7 +353,7 @@ export function getPrivateNoticeDisplay(
         ],
         ["조달업체명", "ibxGrpNm"],
         ["대표자명", "ibxRprsvNm"],
-      ]),
+      ], true),
     );
   }
   if (detail.scsbdMthdCd === "낙030001")
@@ -369,12 +384,14 @@ export function getPrivateNoticeDisplay(
               ? " (입찰가격은 부가가치세를 제외한 금액을 제출하셔야 합니다 .)"
               : ""),
         ],
-        ["배정예산", amount(detail.alotBgtAmt) + " 원"],
+        // 금액이 있을 때만 단위를 붙여 빈 배정예산을 표시하지 않도록 한다.
+        ["배정예산", amount(detail.alotBgtAmt, " 원")],
       ]),
       group("기준금액", [
         ["기준금액사용여부", detail.pnprUseYnLtrs],
         ["기준금액공개여부", detail.pnprRlsYnLtrs],
-        ["기준금액", hiddenPrice ? "원" : amount(detail.evlcrtAmt) + " 원"],
+        // 비공개 기준금액과 미입력 기준금액은 표시 모델에서도 빈값으로 전달한다.
+        ["기준금액", hiddenPrice ? "" : amount(detail.evlcrtAmt, " 원")],
       ]),
     );
   }
@@ -400,19 +417,18 @@ export function getPrivateNoticeDisplay(
     ["지역제한", limits.rgnLmtYnNm],
     ["참가가능지역", limits.rgnLmtCn],
     ["업종제한", limits.lcnsLmtYnNm],
-    ...(showLicenseDetails
-      ? [["업종제한사항", limits.intpLmtCn] as [string, unknown]]
-      : []),
   ]);
   if (showLicenseDetails) {
     const license = columnTable("투찰가능한업종", raw.dmLcnsLmtPrmsIntpList, [
-      ["No", "#"],
       ["투찰가능한업종", "lmtIntpNm"],
       ["허용업종", "bidPrmsIntpNm"],
-    ]);
+    ], true);
     license.note =
       "업종명을 클릭시 관련 근거법령을 조회하실수 있습니다. []안의 업종제한은 시스템상에 입력된 제한사항으로 공고서와 상이할 수도 있습니다. 입찰에 참여하시기 전에 반드시 공고서를 숙지하여 정확한 제한 업종을 확인하시기 바랍니다. 아래는 제한된 업종에 대해 투찰가능한 허용업종 상황을 보여줍니다. 확인하시기 바랍니다.";
-    generalLimits.nestedTable = license;
+    // 데이터가 있는 표는 기존 안내와 함께 업종제한사항의 펼침 항목으로 이동한다.
+    generalLimits.fields.push(...inlineRestrictionFields("업종제한사항", value(limits.intpLmtCn), [license]));
+    // 빈 표의 안내만 남던 기존 화면에서는 접이식 표 없이 안내를 유지한다.
+    if (!license.rows.length) generalLimits.nestedTable = license;
   }
   sections.push(generalLimits);
   const contact = group("입찰담당정보", [
@@ -428,18 +444,24 @@ export function getPrivateNoticeDisplay(
     ],
   });
   sections.push(contact);
-  if (detail.cvlnOrbySeCd === "민010001")
+  if (detail.cvlnOrbySeCd === "민010001") {
+    // 세대수와 동수가 모두 비어 있으면 구분 기호만 표시하지 않는다.
+    const householdCount = amount(detail.hsmpHshdCnt);
+    // 동수가 있거나 세대수가 있으면 기존 두 값의 위치를 유지한다.
+    const buildingCount = amount(detail.hsmpBldgCnt);
+    // 단지 공고에는 값이 있는 면적과 규모를 기존 순서로 전달한다.
     sections.push(
       group("단지정보", [
         ["단지명", detail.grpNm],
         ["단지주소", detail.untyAddr],
         ["연락처", formatG2bPhone(value(detail.hsmpMngOfceTlphNo))],
         ["홈페이지", detail.hmpgUrl],
-        ["연면적", value(detail.hsmpSqms) + " ㎡"],
-        ["관리비부과면적", value(detail.hsmpMgcsLevySqms) + " ㎡"],
+        // 면적의 기존 표기 형식을 유지하고 값이 있을 때만 단위를 붙인다.
+        ["연면적", value(detail.hsmpSqms).trim() ? value(detail.hsmpSqms) + " ㎡" : ""],
+        ["관리비부과면적", value(detail.hsmpMgcsLevySqms).trim() ? value(detail.hsmpMgcsLevySqms) + " ㎡" : ""],
         [
           "세대수/동수",
-          amount(detail.hsmpHshdCnt) + " / " + amount(detail.hsmpBldgCnt),
+          householdCount || buildingCount ? householdCount + " / " + buildingCount : "",
         ],
         [
           "난방방식",
@@ -448,6 +470,7 @@ export function getPrivateNoticeDisplay(
         ["부대및복리시설", detail.hsmpWefrFcltDtlCn],
       ]),
     );
+  }
   return sections;
 }
 

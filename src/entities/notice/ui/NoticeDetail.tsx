@@ -1,4 +1,3 @@
-import { AttachmentLink } from "@/shared/ui/g2b/AttachmentLink";
 import type { ReactNode } from "react";
 import { decodeHTMLStrict } from "entities";
 import Link from "next/link";
@@ -6,6 +5,7 @@ import { g2bNumber } from "@/shared/model/g2b/g2b-number";
 import { orderPlanUnavailableMessage, orderPlanUnprocessableStatus } from "@/shared/config/g2b-order-plan";
 import { priorSpecUnavailableMessage, priorSpecUnavailableStatus } from "@/shared/config/g2b-prior-spec";
 import { Accordion } from "@/shared/ui/accordion";
+import { InlineAccordion } from "@/shared/ui/inline-accordion";
 import { NoticePostsSection } from "./NoticePostsSection";
 import type { AttachmentPreviewLookup } from "@/shared/model/g2b/attachment-extraction";
 import { AttachmentTable } from "@/shared/ui/g2b/AttachmentTable";
@@ -15,7 +15,9 @@ import { LinkedInstitutionBadge } from "./LinkedInstitutionBadge";
 import { DetailInterest } from "@/features/g2b-interest/DetailInterest";
 import { resolveG2bBusiness } from "@/shared/lib/g2b/g2b-business";
 import { NoticeValue } from "./NoticeValue";
-import { BaseAmountButton, BaseAmountDisclosure, BaseAmountPanel } from "./BaseAmountDisclosure";
+import { NoticeTable } from "./NoticeTable";
+import { NoticeConditionalGuidance } from "./NoticeConditionalGuidance";
+import { BaseAmountDisclosure, BaseAmountPanel } from "./BaseAmountDisclosure";
 import { BaseAmountDetail } from "./BaseAmountDetail";
 import {
   getNoticeAttachmentFiles,
@@ -25,72 +27,109 @@ import {
 } from "../model/notice-display";
 import { getPrivateNoticeAttachmentFiles, getPrivateNoticeDisplay } from "../model/private-notice-display";
 import type { Notice } from "../model/types";
-import { etcNoticeDetail, isMockNotice, noticeAttachmentGroup, noticeDetail, originalNoticeHref, privateNoticeResult } from "../model/notice-detail";
+import { etcNoticeDetail, getNoticeTitleHighlights, isMockNotice, noticeAttachmentGroup, noticeDetail, originalNoticeHref, privateNoticeResult } from "../model/notice-detail";
 import type { NumberWithRevision } from "@/shared/lib/g2b/revision-route";
+import { renderNoticeHtml } from "../lib/notice-html";
+import { noticePostRows } from "../model/notice-posts";
+import type { InlineNoticeTable } from "../model/notice-inline-display";
+
+// 입찰진행정보 표 아래에 원본 순서대로 표시하는 공통 안내와 글자색이다.
+const bidScheduleGuidance = [
+  {
+    text: "입찰진행정보의 순번은 통상적인 업무처리 순서에 따라 설정되어 있으므로 실제 시작 및 종료일시에 따라 입찰업무를 진행하여야 합니다.",
+    className: "text-destructive",
+  },
+  {
+    text: "보증서 접수마감일시를 입력하지 않은 경우에는, 입찰서 접수마감일 전일 18시까지 제출이 가능합니다. (단, 입찰보증금지급각서로 대체하는 경우 보증금이 면제됩니다.)",
+    className: "text-blue-600 dark:text-blue-400",
+  },
+  {
+    text: "※ 입찰보증금 납부대상자(입찰공고문 참조)는 반드시 납부해야 하며, 미납 시 입찰무효로 처리됩니다.",
+    className: "text-destructive",
+  },
+];
 
 /**
- * 공고 상세의 표 데이터를 원본 열 순서대로 표시한다.
- * 기초금액공개 표의 상세보기 열은 표 아래 영역을 제어하는 버튼으로 표시한다.
- * @param props 표 제목, 열 이름과 행 데이터.
- * @returns 공고 상세 표.
+ * 공고 본문으로 출력할 문자열에 읽을 수 있는 내용이 있는지 확인한다.
+ * HTML은 화면과 같은 정책으로 정제한 뒤 태그와 공백만 남은 경우를 제외한다.
+ * @param value 표시 모델이 제공한 필드값, 표 셀 또는 안내 문구.
+ * @param plainText 링크 등에서 태그를 문자 그대로 표시하면 참.
+ * @returns 화면에서 읽을 수 있는 내용이 있으면 참.
  */
-function NoticeTable({
-  title,
-  columns,
-  rows,
-  showEmpty = false,
-}: {
-  title: string;
-  showEmpty?: boolean;
-  columns: string[];
-  rows: { value?: string; href?: string; colSpan?: number }[][];
-}) {
-  return (
-    <div className="overflow-x-auto rounded-md border">
-      <table className="w-full text-left text-sm" aria-label={title}>
-        <thead className="bg-secondary">
-          <tr>
-            {columns.map((column) => (
-              <th
-                key={column}
-                scope="col"
-                className="px-3 py-2 whitespace-nowrap"
-              >
-                {column}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {showEmpty && !rows.length && (
-            <tr><td colSpan={columns.length} className="p-3 text-center">데이터가 없음</td></tr>
-          )}
-          {rows.map((row, index) => (
-            <tr key={index} className="border-t align-top">
-              {row.map(({ value, href, colSpan }, column) => (
-                <td key={columns[column]} colSpan={colSpan} className="min-w-20 px-3 py-2">
-                  {title === "기초금액공개" &&
-                  columns[column] === "상세보기" &&
-                  value === "기초금액조회" ? (
-                    <BaseAmountButton />
-                  ) : value === undefined ? null : href ? (
-                    <AttachmentLink
-                      href={href}
-                      className="wrap-anywhere text-primary underline underline-offset-2"
-                    >
-                      {decodeHTMLStrict(value)}
-                    </AttachmentLink>
-                  ) : (
-                    <NoticeValue value={value ?? ""} />
-                  )}
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
+function hasNoticeContent(value: string | undefined, plainText = false) {
+  // 값이 없는 셀은 섹션 본문을 구성하지 않는다.
+  if (value === undefined) return false;
+  // 일반 텍스트와 정제된 HTML의 텍스트를 구분해 원본의 문자 표기를 보존한다.
+  const html = plainText ? null : renderNoticeHtml(value);
+  // 엔티티를 해석한 뒤 공백과 보이지 않는 구분 문자만 남았는지 확인한다.
+  return /[^\s\u200b\u200c\u200d]/u.test(decodeHTMLStrict(html === null ? value : html.replace(/<[^>]*>/g, "")));
+}
+
+// 섹션 본문 판정과 렌더링에서 함께 사용하는 필드 데이터다.
+type NoticeDetailField = {
+  /** 화면에 표시할 필드 이름이다. */
+  label?: string;
+  /** 단일 표시값 또는 펼침 상세의 요약이다. */
+  value: string;
+  /** 표시값에 연결할 주소다. */
+  href?: string;
+  /** 공고 유형의 표시 조건에서 필드를 제외할 때 거짓이다. */
+  visible?: boolean;
+  /** 여러 값을 목록으로 표시할 때 사용하는 항목이다. */
+  items?: readonly string[];
+  /** 펼쳤을 때 표시하는 하위 항목의 라벨, 값, 선택적 링크다. */
+  details?: readonly { label: string; value: string; href?: string }[];
+  /** 본문을 펼치는 버튼의 표시명이다. */
+  accordionTitle?: string;
+  /** 공고일반에서 상단 제목과 같은 상태 문구를 표시하는 원본 공고명이다. */
+  noticeTitle?: boolean;
+  /** 참가조회 버튼을 값 옆에 둘 수 있는 원본 현장설명일시 필드다. */
+  briefingDateTime?: boolean;
+  /** 업종제한사항 한 필드 안에서 독립적으로 펼치는 유형별 표다. */
+  inlineTables?: readonly InlineNoticeTable[];
+};
+
+/**
+ * 최종 본문에 표시할 필드와 하위 항목을 원래 순서대로 준비한다.
+ * @param field 공고 유형별 변환을 거친 필드와 선택적 하위 내용.
+ * @returns 표시할 필드 배열. 표시할 내용이 없으면 빈 배열.
+ */
+function visibleNoticeField(field: NoticeDetailField): NoticeDetailField[] {
+  // 원본 표시 조건에 따라 숨기는 필드는 하위 내용이 있더라도 제외한다.
+  if (field.visible === false) return [];
+  // 기존 데이터나 대체 행이 있는 제한 유형은 공통 안내가 비어 있어도 표시한다.
+  if (field.inlineTables?.length) return [field];
+  // 펼침 상세는 실제 요약이나 하위 항목 중 하나라도 표시할 수 있어야 한다.
+  if (field.details) {
+    // 빈 하위 항목은 라벨까지 함께 제거할 수 있도록 표시 배열에서 제외한다.
+    const details = field.details.filter(({ value, href }) => hasNoticeContent(value, Boolean(href)));
+    // 고정 열기 문구는 필드 자체의 값으로 세지 않는다.
+    const hasSummary = field.value !== "상세보기" && hasNoticeContent(field.value, true);
+    // 상세가 남고 요약이 비어 있으면 펼칠 수 있도록 기존 열기 문구를 사용한다.
+    return hasSummary || details.length
+      ? [{ ...field, details, value: hasSummary ? field.value : "상세보기" }]
+      : [];
+  }
+  // 링크가 있는 필드는 현재 렌더링 순서에 따라 목록 대신 단일 값을 표시한다.
+  if (field.items && !field.href) {
+    // 표시값이 없는 목록 항목을 빼고, 목록 전체가 비면 필드도 제외한다.
+    const items = field.items.filter((item) => hasNoticeContent(item, true));
+    // 렌더링에는 검사를 통과한 항목만 전달한다.
+    return items.length ? [{ ...field, items }] : [];
+  }
+  // 단일 값이 실제로 표시될 때만 라벨과 함께 렌더링한다.
+  return hasNoticeContent(field.value, Boolean(field.href)) ? [field] : [];
+}
+
+/**
+ * 표시 모델이 구성한 행에서 본문으로 읽을 수 있는 셀을 찾는다.
+ * @param table 화면에 전달할 행·셀과 기존 순번으로 유지되는 행의 상태.
+ * @returns 표시할 셀 값이나 기존 순번으로 유지할 행이 있으면 참.
+ */
+function hasNoticeTableContent(table: { rows: { value?: string; href?: string }[][]; hasSequenceContent?: boolean }) {
+  // 기존 순번만으로 유지하던 행과 실제 셀 값이 있는 표를 표시한다.
+  return Boolean(table.hasSequenceContent) ||
+    table.rows.some((row) => row.some(({ value, href }) => hasNoticeContent(value, Boolean(href))));
 }
 
 /**
@@ -99,7 +138,7 @@ function NoticeTable({
  * 발주계획번호 항목은 공고 원본의 값을 표시한다. 나라장터에서 미존재를 확인한 경우 번호 아래에 안내한다.
  * 사전규격 상세를 조회할 수 없었던 공고는 등록번호 아래에 조회 불가를 안내한다.
  * 관련공고는 저장된 상세로 연결하며, 미수집 공고는 나라장터 원본 상세로 연결한다.
- * @param props 공고 데이터, 저장된 발주계획번호, 연관 업무 링크와 제목 영역의 동작.
+ * @param props 공고 데이터, 연관 업무 링크, 제목 동작과 현장설명일시 옆의 선택적 참가조회 버튼.
  * @returns 공고 상세 본문과 조건에 따른 관련 정보 및 첨부 목록.
  */
 export async function NoticeDetail({
@@ -108,6 +147,7 @@ export async function NoticeDetail({
   orderPlanNumber,
   links,
   renderActions,
+  briefingParticipationAction,
   supplementalRelations,
 }: {
   notice: Notice;
@@ -124,6 +164,8 @@ export async function NoticeDetail({
   // 기존 공고 연관정보에서 제공하지 않은 관리자 관계 링크다.
   supplementalRelations?: ReactNode;
   renderActions?: (input: { number: string; revision: string; methodCode: string }) => ReactNode;
+  /** 조회 대상 공고의 현장설명일시 값 옆에 표시하는 참가조회 버튼이다. */
+  briefingParticipationAction?: ReactNode;
 }) {
   const contractLinks = [
     {
@@ -166,10 +208,9 @@ export async function NoticeDetail({
     notice.documents,
     (key) => openingPaths.get(JSON.stringify([key.number, key.revision])),
     contractLinks.length > 0,
+    // 호출 화면에서 버튼을 전달한 경우에만 과거 저장 공고의 일시 행을 보완한다.
+    Boolean(briefingParticipationAction),
   );
-  // 원본 연관정보가 없는 공고에서만 추가 영역을 기본으로 펼친다.
-  const showSupplementalSection = Boolean(supplementalRelations) && !sections.some(({ title }) =>
-    title === relatedNoticeSectionTitle || (isEtc && title === "공고일반"));
   const attachmentFiles = privateResult ? getPrivateNoticeAttachmentFiles(notice) : getNoticeAttachmentFiles(
     notice.payload,
     notice.documents,
@@ -196,7 +237,77 @@ export async function NoticeDetail({
     file.attachmentSeq ? previewLookup?.("proposal", file.attachmentGroup, file.attachmentSeq) : undefined,
   ]));
   const detail = noticeDetail(notice.payload);
+  // 상단 제목과 공고일반이 상태 순서와 빨간색 표시를 함께 사용한다.
+  const titleHighlights = getNoticeTitleHighlights(notice);
+  // 상태가 없으면 제목에 보조 요소를 넣지 않고 공고명 본문만 표시한다.
+  const titleSuffix = titleHighlights.length ? titleHighlights.map((label) => (
+    <span key={label} className="text-destructive"> {label}</span>
+  )) : undefined;
   const posts = isEtc ? undefined : notice.posts;
+  // 공지사항 컴포넌트와 같은 원본 목록으로 최상위 표시 여부를 결정한다.
+  const showPosts = posts && noticePostRows(posts.list).length > 0;
+  // 보충 관계는 원래 공고 유형에서 사용하던 관계 영역에 한 번만 합친다.
+  const supplementalTarget = sections.find(({ title }) =>
+    title === relatedNoticeSectionTitle || (isEtc && title === "공고일반"));
+  // 병합할 대상이 없을 때만 기존 위치의 별도 연관정보 영역을 사용한다.
+  const standaloneRelations = supplementalTarget ? undefined : supplementalRelations;
+  // 수집 실패 문구는 파일이 남았는지와 관계없이 기존 상태 정보로 구성한다.
+  const documentFailures = notice.documents?.unavailable?.map((kind) => ({
+    kind,
+    message: kind === "proposal" && notice.documents?.proposalAccessDenied
+      ? "나라장터에서 제안요청정보 조회를 거부했습니다(403)."
+      : `${kind === "attachments" ? "파일첨부" : "제안요청정보"}를 가져오지 못했습니다.`,
+  })) ?? [];
+  // 유형별 표시 모델에 관계와 첨부의 실제 표시 상태를 더한 뒤 최상위 본문을 판정한다.
+  const visibleSections = sections.map((section) => {
+    // 제목은 원본 순서를 유지하면서 관계 및 문서 분기를 찾는 데 사용한다.
+    const { title } = section;
+    // 보충 링크를 병합한 결과를 판정과 렌더링에서 함께 사용한다.
+    const supplemental = section === supplementalTarget ? supplementalRelations : undefined;
+    // 계약 링크는 기존 유형에 지정된 위치에 표시한다.
+    const contracts = title === relatedNoticeSectionTitle || (isEtc && title === "공고일반")
+      ? contractLinks
+      : [];
+    // 관련공고가 실제 본문에 들어가는 경우에만 링크 키를 사용한다.
+    const relatedNotices = "fields" in section && "relatedNotices" in section ? section.relatedNotices : undefined;
+    // 특수 문서 표는 표시 모델의 행 대신 실제 첨부 목록을 렌더링한다.
+    const fileKind = title === "제안요청정보" ? "proposal"
+      : title === "파일첨부" || (notice.documents?.linkedInstitution && title === "첨부파일") ? "attachments"
+      : undefined;
+    // 조회 실패 표시는 섹션이 유형별 모델에 존재할 때만 표시 근거가 된다.
+    const files = fileKind === "proposal" ? proposalFiles : attachmentFiles;
+    // 보존된 파일이 없으면 빈 목록 대신 기존 실패 문구를 섹션 본문에 둔다.
+    const fileFailure = fileKind && !files.length
+      ? documentFailures.find(({ kind }) => kind === fileKind)
+      : undefined;
+    // 필드와 하위 항목을 한 번 거르고 섹션 판정과 렌더링에 모두 전달한다.
+    const fields = "fields" in section ? section.fields.flatMap(visibleNoticeField) : [];
+    // 최상위 렌더링에 필요한 정보와 표시할 필드를 함께 반환한다.
+    return { section, title, supplemental, contracts, relatedNotices, fileKind, fileFailure, files, fields };
+  }).filter(({ section, supplemental, contracts, relatedNotices, fileKind, fileFailure, files, fields }) => {
+    // 관계 정보가 있는 필드 섹션은 원래 필드값이 없어도 표시한다.
+    if ("fields" in section) {
+      // 중첩 표의 제목은 제외하고 안내 문구나 셀이 있을 때 본문으로 간주한다.
+      const nested = "nestedTable" in section ? section.nestedTable : undefined;
+      // 기존 필드와 병합된 관계 및 중첩 표 중 표시할 내용이 있는지 반환한다.
+      return fields.length > 0 || Boolean(supplemental || contracts.length || relatedNotices?.length || (nested && (
+        ("note" in nested && typeof nested.note === "string" && hasNoticeContent(nested.note, true)) ||
+        hasNoticeTableContent(nested)
+      )));
+    }
+    // 표 안내를 보존하고 문서 표와 일반 표의 실제 데이터에 맞춰 표시 여부를 반환한다.
+    return ("note" in section && typeof section.note === "string" && hasNoticeContent(section.note, true)) ||
+      (fileKind ? Boolean(files.length || fileFailure) : hasNoticeTableContent(section));
+  });
+  // 섹션에 표시하지 않는 실패만 아코디언 위에 남겨 같은 안내를 두 번 출력하지 않는다.
+  const standaloneFailures = documentFailures.filter((failure) =>
+    !visibleSections.some(({ fileFailure }) => fileFailure === failure));
+  // 렌더링에 사용하는 항목과 같은 순서로 기본 펼침 대상을 지정한다.
+  const openSections = [
+    ...(showPosts ? ["공지사항"] : []),
+    ...(standaloneRelations ? [relatedNoticeSectionTitle] : []),
+    ...visibleSections.map(({ title }) => title),
+  ];
   const methodCode =
     typeof detail?.scsbdMthdCd === "string" ? detail.scsbdMthdCd : "";
 
@@ -213,6 +324,7 @@ export async function NoticeDetail({
         interest={isMockNotice(notice) ? undefined : <DetailInterest item={{ type: "notices", number, revision }} />}
         headingLevel="h1"
         title={notice.title}
+        titleSuffix={titleSuffix}
         subtitle={`${number} / ${revision}`}
         business={resolveG2bBusiness(detail?.prcmBsneSeCd, detail?.prcmBsneSeNm)}
         // 전용 상세로 저장된 공고의 제목에 연계기관 배지를 붙인다.
@@ -220,24 +332,21 @@ export async function NoticeDetail({
         originalHref={originalHref}
         actions={renderActions?.({ number, revision, methodCode })}
       />
-      {notice.documents?.unavailable?.map((kind) => (
+      {/* 기존·제외 공고에는 안내가 없으며 이 화면은 수집 시 저장한 판정만 표시한다. */}
+      <NoticeConditionalGuidance entries={notice.conditionalGuidance?.entries} />
+      {/* 파일을 보존했거나 유형별 섹션이 없는 조회 실패는 기존 위치에 표시한다. */}
+      {standaloneFailures.map(({ kind, message }) => (
         <p key={kind} className="text-sm text-muted-foreground">
-          {kind === "proposal" && notice.documents?.proposalAccessDenied
-            ? "나라장터에서 제안요청정보 조회를 거부했습니다(403)."
-            : `${kind === "attachments" ? "파일첨부" : "제안요청정보"}를 가져오지 못했습니다.`}
+          {message}
           {notice.documents?.[kind] && " 이전에 수집한 목록을 표시합니다."}
         </p>
       ))}
       <Accordion
         type="multiple"
-        defaultValue={[
-          ...(posts?.entries.length ? ["공지사항"] : []),
-          ...sections.map(({ title }) => title),
-          ...(showSupplementalSection ? [relatedNoticeSectionTitle] : []),
-        ]}
+        defaultValue={openSections}
         className="min-w-0 border-t"
       >
-        {posts && (
+        {showPosts && (
           <NoticePostsSection
             posts={posts}
             previewLookup={previewLookup}
@@ -246,18 +355,18 @@ export async function NoticeDetail({
           />
         )}
         {/* 원본에 연관정보 영역이 없으면 제목과 함께 추가 관계를 표시한다. */}
-        {showSupplementalSection && (
-          <DetailAccordionSection title={relatedNoticeSectionTitle}>{supplementalRelations}</DetailAccordionSection>
+        {standaloneRelations && (
+          <DetailAccordionSection title={relatedNoticeSectionTitle}>{standaloneRelations}</DetailAccordionSection>
         )}
-        {sections.map(async (section) => {
-          const { title } = section;
-          const relatedLinks = title === relatedNoticeSectionTitle || (isEtc && title === "공고일반")
-            ? [...contractLinks]
-            : [];
-          if ("relatedNotices" in section && section.relatedNotices?.length) {
+        {/* 표시가 확정된 섹션만 그리며 관련공고 주소는 기존 방식으로 조회한다. */}
+        {visibleSections.map(async ({ section, title, supplemental, contracts, relatedNotices, fileKind, fileFailure, fields }) => {
+          // 관련공고를 앞에 배치할 수 있도록 계약 관계 목록을 복사한다.
+          const relatedLinks = [...contracts];
+          // 연결할 공고가 있으면 저장 상세를 조회하고 미수집 공고는 원본 주소를 사용한다.
+          if (relatedNotices?.length) {
             relatedLinks.unshift({
               label: "관련공고",
-              links: await Promise.all(section.relatedNotices.map(async (key) => ({
+              links: await Promise.all(relatedNotices.map(async (key) => ({
                 ...key,
                 text: `${key.number}-${key.revision}`,
                 href: await links.noticePath(key) ?? originalNoticeHref(key),
@@ -265,13 +374,15 @@ export async function NoticeDetail({
             });
           }
           return "fields" in section ? (
-            <DetailAccordionSection key={title} title={title}>
+            <DetailAccordionSection key={title} value={title} title={decodeHTMLStrict(title)}>
               <dl className="grid gap-4 text-sm">
-                {section.fields.map(async ({ label, value, ...rest }, index) => {
+                {/* 라벨과 값은 섹션 판정에 사용한 필드 목록에서만 출력한다. */}
+                {fields.map(async ({ label, value, href: fieldHref, details, items, accordionTitle, inlineTables, noticeTitle, briefingDateTime }, index) => {
                   const priorSpecNumber = label === "사전규격등록번호" ? g2bNumber(value) : undefined;
-                  const orderPlanUnavailable = label === "발주계획번호" && notice.orderPlanStatus === orderPlanUnprocessableStatus;
+                  const orderPlanUnavailable = label === "발주계획번호" && notice.orderPlanStatus === orderPlanUnprocessableStatus; 
                   const priorSpecUnavailable = priorSpecNumber !== undefined && notice.priorSpecStatus === priorSpecUnavailableStatus;
-                  const href = orderPlanUnavailable || priorSpecUnavailable ? undefined : "href" in rest && typeof rest.href === "string" ? rest.href :
+                  // 표시할 필드에 대해서만 기존 링크와 관련 업무 이동 경로를 찾는다.
+                  const href = orderPlanUnavailable || priorSpecUnavailable ? undefined : typeof fieldHref === "string" ? fieldHref :
                     label === "발주계획번호" && orderPlanNumber
                       ? await links.orderPlanPath(orderPlanNumber)
                       : priorSpecNumber && await links.priorSpecPath(priorSpecNumber);
@@ -285,42 +396,66 @@ export async function NoticeDetail({
                       }
                     >
                       {label && (
-                        <dt className="text-muted-foreground">{label}</dt>
+                        <dt className="text-muted-foreground">{decodeHTMLStrict(label)}</dt>
                       )}
                       <dd>
-                        {"details" in rest && Array.isArray(rest.details) ? (
-                          <details>
-                            <summary className="cursor-pointer underline underline-offset-2">{value}</summary>
-                            <dl className="mt-2 grid gap-2">
-                              {rest.details.map((item) => (
+                        {inlineTables?.length ? (
+                          <div className="grid gap-1">
+                            {/* 유형별 안내와 표를 함께 열고 공통 안내는 첫 유형에서 한 번만 표시한다. */}
+                            {inlineTables.map((table, tableIndex) => (
+                              <InlineAccordion key={table.title} title={decodeHTMLStrict(table.title)}>
+                                <div className="grid gap-2">
+                                  {tableIndex === 0 && hasNoticeContent(value) && <NoticeValue value={value} />}
+                                  {hasNoticeContent(table.note) && <NoticeValue value={table.note ?? ""} />}
+                                  <NoticeTable {...table} />
+                                </div>
+                              </InlineAccordion>
+                            ))}
+                          </div>
+                        ) : accordionTitle ? (
+                          <InlineAccordion title={decodeHTMLStrict(accordionTitle)}>
+                            <NoticeValue value={value} />
+                          </InlineAccordion>
+                        ) : details ? (
+                          <InlineAccordion title={decodeHTMLStrict(value)}>
+                            <dl className="grid gap-2">
+                              {/* 빈 상세 항목은 앞서 제거해 값이 있는 라벨만 표시한다. */}
+                              {details.map((item) => (
                                 <div key={item.label}>
-                                  <dt className="text-muted-foreground">{item.label}</dt>
-                                  <dd>{item.href ? <a className="underline" href={item.href}>{item.value}</a> : <NoticeValue value={item.value} />}</dd>
+                                  <dt className="text-muted-foreground">{decodeHTMLStrict(item.label)}</dt>
+                                  <dd>{item.href ? <a className="underline" href={item.href}>{decodeHTMLStrict(item.value)}</a> : <NoticeValue value={item.value} />}</dd>
                                 </div>
                               ))}
                             </dl>
-                          </details>
+                          </InlineAccordion>
                         ) : href ? (
                           <Link
                             href={href}
                             className="text-primary underline underline-offset-2"
                           >
-                            {value}
+                            {decodeHTMLStrict(value)}
                           </Link>
                         ) : (
                           <>
-                            {"items" in rest && Array.isArray(rest.items) ? (
+                            {items ? (
                               <ul className="list-disc pl-5">
-                                {rest.items.map((item, index) => (
-                                  <li key={index}>{item}</li>
+                                {/* 표시값이 있는 목록 항목을 원래 순서대로 출력한다. */}
+                                {items.map((item, index) => (
+                                  <li key={index}>{decodeHTMLStrict(item)}</li>
                                 ))}
                               </ul>
                             ) : label === "발주계획번호" ? (
                               <span title={orderPlanUnavailable ? orderPlanUnavailableMessage : "아직 수집된 발주계획이 없습니다."}>
                                 <NoticeValue value={value} inline />
                               </span>
+                            ) : briefingDateTime && briefingParticipationAction ? (
+                              // 기존 일시 표시와 독립된 Dialog 버튼을 같은 값 영역에 배치한다.
+                              <div className="flex flex-wrap items-center gap-2">
+                                <NoticeValue value={value} />
+                                {briefingParticipationAction}
+                              </div>
                             ) : (
-                              <NoticeValue value={value} />
+                              <NoticeValue value={value} suffix={title === "공고일반" && noticeTitle ? titleSuffix : undefined} />
                             )}
                             {priorSpecUnavailable && <p className="text-muted-foreground">{priorSpecUnavailableMessage}</p>}
                           </>
@@ -334,16 +469,16 @@ export async function NoticeDetail({
                       key={label}
                       className="grid gap-1 sm:grid-cols-[10rem_minmax(0,1fr)]"
                     >
-                      <dt className="text-muted-foreground">{label}</dt>
+                      <dt className="text-muted-foreground">{decodeHTMLStrict(label)}</dt>
                       <dd>
                         <ul className="grid gap-1">
                           {links.map(({ number, revision, text, href }, index) => (
                             <li key={`${number}/${revision}/${index}`}>
                               {href ? (
                                 <Link href={href} className="text-primary underline underline-offset-2">
-                                  {text}
+                                  {decodeHTMLStrict(text)}
                                 </Link>
-                              ) : text}
+                              ) : decodeHTMLStrict(text)}
                             </li>
                           ))}
                         </ul>
@@ -352,34 +487,40 @@ export async function NoticeDetail({
                   ))}
               </dl>
               {/* 기존 관계 필드 뒤에 중복 없는 추가 링크를 표시한다. */}
-              {(title === relatedNoticeSectionTitle || (isEtc && title === "공고일반")) && supplementalRelations}
-              {"nestedTable" in section && section.nestedTable && (
+               {supplemental}
+              {/* 빈 중첩 표는 별도 안내가 있을 때만 안내를 출력한다. */}
+              {"nestedTable" in section && section.nestedTable && (section.nestedTable.rows.length > 0 ||
+                ("note" in section.nestedTable && typeof section.nestedTable.note === "string" &&
+                  hasNoticeContent(section.nestedTable.note, true))) && (
                 <div className="mt-4 grid gap-2">
-                  {"note" in section.nestedTable && typeof section.nestedTable.note === "string" ? (
-                    <p className="text-sm text-muted-foreground">{section.nestedTable.note}</p>
-                  ) : (
-                    <h3 className="text-sm font-semibold">{section.nestedTable.title}</h3>
+                  {"note" in section.nestedTable && typeof section.nestedTable.note === "string" &&
+                    hasNoticeContent(section.nestedTable.note, true) ? (
+                    <p className="text-sm text-muted-foreground">{decodeHTMLStrict(section.nestedTable.note)}</p>
+                  ) : section.nestedTable.rows.length > 0 && (
+                    <h3 className="text-sm font-semibold">{decodeHTMLStrict(section.nestedTable.title)}</h3>
                   )}
-                  <NoticeTable {...section.nestedTable} showEmpty={Boolean(privateResult)} />
+                  <NoticeTable {...section.nestedTable} />
                 </div>
               )}
             </DetailAccordionSection>
           ) : (
-            <DetailAccordionSection key={title} title={title}>
-              {"note" in section && typeof section.note === "string" && (
+            <DetailAccordionSection key={title} value={title} title={decodeHTMLStrict(title)}>
+              {"note" in section && typeof section.note === "string" && hasNoticeContent(section.note, true) && (
                 <p className="mb-2 text-sm text-muted-foreground">
-                  {section.note}
+                  {decodeHTMLStrict(section.note)}
                 </p>
               )}
               {/* 연계기관의 첨부파일 섹션에도 기존 공개 문서 표를 표시한다. */}
-              {title === "파일첨부" || (notice.documents?.linkedInstitution && title === "첨부파일") ? (
+              {fileFailure ? (
+                <p className="text-sm text-muted-foreground">{fileFailure.message}</p>
+              ) : fileKind === "attachments" ? (
                 <AttachmentTable
                   files={attachmentFiles}
                   getAttachmentPreview={previewLookup && ((seq) => attachmentPdfBySeq.get(seq))}
                   showDocumentType={!isEtc}
                   getDownloadHref={(file) => attachmentHrefBySeq.get(file.seq)}
                 />
-              ) : title === "제안요청정보" ? (
+              ) : fileKind === "proposal" ? (
                 <AttachmentTable
                   files={proposalFiles}
                   getAttachmentPreview={previewLookup && ((seq) => proposalPdfBySeq.get(seq))}
@@ -395,7 +536,19 @@ export async function NoticeDetail({
                   </BaseAmountPanel>
                 </BaseAmountDisclosure>
               ) : (
-                <NoticeTable {...section} showEmpty={Boolean(privateResult)} />
+                <>
+                  <NoticeTable {...section} />
+                  {/* 대상 공고의 입찰진행정보 표가 표시될 때만 표 바로 아래에 안내를 붙인다. */}
+                  {title === "입찰진행정보" && section.rows.length > 0 &&
+                    !isEtc && !privateResult && !notice.documents?.linkedInstitution && (
+                      <div className="mt-2 space-y-1 text-sm">
+                        {/* 업무 진행 순서와 보증 관련 두 안내를 각각 원본 순서와 색상으로 표시한다. */}
+                        {bidScheduleGuidance.map(({ text, className }) => (
+                          <p key={text} className={className}>{text}</p>
+                        ))}
+                      </div>
+                    )}
+                </>
               )}
             </DetailAccordionSection>
           );

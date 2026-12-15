@@ -12,6 +12,7 @@ import { createG2bSession } from "@/shared/api/g2b/g2b-session";
 import { findMaintenance, throwIfMaintenance } from "@/shared/api/g2b/g2b-maintenance";
 import { attachmentGroup } from "@/shared/model/g2b/g2b-attachments";
 import { postG2b, G2bAccessDenied } from "./request";
+import { collectNoticeGuidance } from "./notice-guidance";
 import { collectDocumentList, collectAttachments } from "./attachments";
 import { fetchWorkProgress } from "./work-progress";
 import { collectNoticeOpeningResults, type OpeningCollectionReport } from "./opening-results";
@@ -446,6 +447,10 @@ export async function collectNotice(
   const postsRequest = isEtc || privateSource ? undefined : collectNoticePosts(key, recordFailure, false, progress);
   const privatePostsRequest = privateSource
     ? fetchPrivateNoticePosts(key, detail.pbancSttsCd, privateSource.request, recordFailure, progress) : undefined;
+  // 검증된 상세가 적용 유형이면 이번 수집에서만 조건부 안내를 판정한다.
+  const guidanceType = isEtc || privateSource || linkedInstitutionKey ? undefined
+    : construction ? "construction" : technicalService ? "technical" : foreignGoods ? "foreign"
+    : detail.prcmBsneSeCd === "01" ? "goods" : undefined;
   // 일반 부가 조회 오류는 공고 저장을 허용하지만 점검이 있으면 공고 저장을 보류한다.
   const outcomes = await Promise.allSettled([
     progress ? progress.observe("body", attachmentRequest, (attachments) => ({ documents: { attachments } })) : attachmentRequest,
@@ -472,11 +477,12 @@ export async function collectNotice(
       submissionPrefix + "sbmPbancAplcnPotm",
       { dmParam: { bidPbancNo: key.number, bidPbancOrd: key.revision, ctrtCd: "PNPE221", pritmVal: "0001" } },
     ) : undefined,
+    guidanceType ? collectNoticeGuidance(guidanceType, detail, payload.dmItemItemList, recordFailure) : undefined,
   ]);
   // 모든 분기가 종료되면 시작된 등록을 마쳐 실행권 밖에 쓰기를 남기지 않는다.
   await progress?.flush();
   // 부가 조회별 결과를 분리해 기존 저장 항목과 규격서 목록에 반영한다.
-  const [attachments, proposal, contractLinks, openingResults, posts, orderPlan, priorSpec, privatePosts, privateCodeNames, baseAmount, specifications, mainTradeRate] = outcomes;
+  const [attachments, proposal, contractLinks, openingResults, posts, orderPlan, priorSpec, privatePosts, privateCodeNames, baseAmount, specifications, mainTradeRate, guidance] = outcomes;
   const collectedOrderPlan = orderPlan.status === "fulfilled" ? orderPlan.value : undefined;
   if (recordFailure) {
     if (collectedOrderPlan?.attachmentFailure) recordFailure(collectedOrderPlan.attachmentFailure.reason);
@@ -543,6 +549,8 @@ export async function collectNotice(
       posts: posts.status === "fulfilled" ? posts.value : undefined,
       documents,
       baseAmount: baseAmount.status === "fulfilled" ? baseAmount.value : undefined,
+      // 새 수집에서 판정한 안내만 공고 JSON에 붙이고 기존 원본 맵은 유지한다.
+      conditionalGuidance: guidance.status === "fulfilled" ? guidance.value : undefined,
       ...(contractLinks.status === "fulfilled" ? contractLinks.value : {}),
     },
   };
