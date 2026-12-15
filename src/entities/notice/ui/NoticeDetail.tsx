@@ -208,6 +208,8 @@ export async function NoticeDetail({
     notice.documents,
     (key) => openingPaths.get(JSON.stringify([key.number, key.revision])),
     contractLinks.length > 0,
+    // 사용자 상세가 버튼을 전달한 경우에만 과거 저장 공고의 일시 행을 보완한다.
+    Boolean(briefingParticipationAction),
   );
   const attachmentFiles = privateResult ? getPrivateNoticeAttachmentFiles(notice) : getNoticeAttachmentFiles(
     notice.payload,

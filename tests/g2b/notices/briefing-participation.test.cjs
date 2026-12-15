@@ -104,6 +104,20 @@ test("참가조회 버튼은 사용자 상세의 현장설명일시 값 옆에�
     assert.doesNotMatch(commonMarkup, />현장설명참가조회<\/button>/);
   }
 
+  // 전용 수집 표식이 없는 과거 저장 공고에서도 일시 값과 버튼이 한 행에 표시된다.
+  for (const [code, businessCode] of [["07", undefined], ["05", undefined], [undefined, "07"], [undefined, "05"]]) {
+    notice = { ...savedNotice(code), title: "과거 저장 공고", businessCode };
+    assert.equal(canLookUpBriefingParticipation(notice), true);
+    const detail = await loadDetail();
+    const markup = await renderMarkup(detail);
+    assert.match(markup, /<dt[^>]*>현장설명회일시<\/dt><dd><div[^>]*><div[^>]*>2026\/12\/15 10:00<\/div><button[^>]*>현장설명참가조회<\/button>/);
+    assert.equal(markup.match(/>현장설명참가조회<\/button>/g)?.length, 1);
+
+    // 관리자처럼 슬롯을 제공하지 않으면 과거 공고의 기존 표시를 유지한다.
+    const commonMarkup = await renderMarkup(React.cloneElement(detail, { briefingParticipationAction: undefined }));
+    assert.doesNotMatch(commonMarkup, /현장설명회?일시|>현장설명참가조회<\/button>/);
+  }
+
   // 일시가 숨겨지는 공고와 유형 충돌로 조회가 제외된 공고에는 버튼이 없다.
   notice = { ...savedNotice("03", ""), title: "현장설명 일시 없음" };
   assert.doesNotMatch(await renderMarkup(await loadDetail()), />현장설명참가조회<\/button>/);

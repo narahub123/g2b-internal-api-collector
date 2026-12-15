@@ -526,6 +526,7 @@ export function getRelatedNoticeKeys(payload: RecordValue) {
  * @param documents 문서 API의 원본 응답. 이전에 저장한 공고에는 없을 수 있다.
  * @param openingResultPath 연결된 개찰결과의 주소를 만든다. 주소가 없으면 표에는 원래 값만 표시한다.
  * @param hasContractLinks 연결된 계약요청 또는 계약현황이 있으면 관련 공고 정보 섹션을 표시한다.
+ * @param showBriefingParticipationDate 참가조회 버튼이 제공되면 전용 표시가 없는 과거 공고에도 원본 현장설명일시를 표시한다.
  * @returns 원본 화면 순서대로 배열한 섹션 후보. 실제 본문 노출은 공통 상세에서 결정한다.
  */
 export function getNoticeDisplay(
@@ -533,6 +534,7 @@ export function getNoticeDisplay(
   documents: Notice["documents"],
   openingResultPath: (key: { number: string; revision: string }) => string | undefined,
   hasContractLinks = false,
+  showBriefingParticipationDate = false,
 ) {
   const etc = etcNoticeDetail(payload);
   // 같은 응답 맵을 사용하는 기존 통합 자료와 전용 연계기관 화면을 수집 출처로 구분한다.
@@ -576,6 +578,8 @@ export function getNoticeDisplay(
   // 원본은 자체조달 일반용역에서만 현장설명회 행과 참가 제한을 노출한다.
   // 현장설명회 관련 필드는 자체조달 일반용역에서만 표시한다.
   const showBriefing = services && own;
+  // 조회 대상인 과거 공사·기술용역의 일반 상세에는 일시 행만 보완한다. 전용 상세는 기존 일시 행을 사용한다.
+  const showBriefingDate = showBriefing || (showBriefingParticipationDate && !construction && !technicalService);
   const showPresentationDetails =
     negotiated &&
     evaluation.evlDocSbmsnElctHdwrSeCd === "전010001" &&
@@ -662,7 +666,7 @@ export function getNoticeDisplay(
           ["fctrRspbText", "하자담보기간", !own],
           ["fctrRspbRmrkCn", "하자담보비고내용", !own],
           ["pbancBfssPlacNm", "현장설명회장소", showBriefing],
-          ["pbancBfssDt", "현장설명회일시", showBriefing],
+          ["pbancBfssDt", "현장설명회일시", showBriefingDate],
           ["wtoItmltNm", "WTO 품목번호", services],
           ["sckrAplcnYnNm", "하도급지킴이 적용 여부", services],
         ]),
