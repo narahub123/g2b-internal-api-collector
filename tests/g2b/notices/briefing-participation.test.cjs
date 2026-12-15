@@ -1,7 +1,6 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const React = require("react");
-const { mockBusinessSession } = require("../../helpers/mock-business-session.cjs");
 // 기존 테스트의 TypeScript·JSX 설정을 사용하고 저장소 초기화는 생략한다.
 const { renderMarkup } = require("../../helpers/g2b-test-setup.cjs");
 
@@ -11,6 +10,19 @@ const { toBriefingResult } = require("../../../src/features/notice-briefing/mode
 // 조회에 사용하는 공고 키와 사업자등록번호다.
 const key = { number: "R26BK01619004", revision: "000" };
 const businessNumber = "6168122531";
+// 제공된 두 업체 조회 사례의 번호와 응답 공통 문구다.
+const registeredNumber = "6078178313";
+const registeredGroup = "CN0100000228663";
+const unregisteredGroup = "CN0100000000005";
+const sharedMessage = "아래와 같이 설명회 참가업체 명단에 등록되었습니다. 이 공고 건은 설명회 참가여부로 투찰제한을 하지 않습니다.";
+const unregisteredDetail = { msg: sharedMessage, docExcStatCd: "공670003", presentStaffId: "C7007785G0002", bidPrcpLmtYn: "Y", table: 3 };
+// 실제 등록 응답의 식별자와 신청정보를 보존해 빈 응답과 비교한다.
+const registeredDetail = {
+  ...unregisteredDetail, bidPbancNo: key.number, bidPbancOrd: key.revision, etpsUntyGrpNo: registeredGroup,
+  jbttlNm: "이사", prntNm: "전재민", techQlfcCn: "실내건축공사업", etpsNm: "&#40;주&#41;항도건설", rprsvNm: "전응선",
+};
+const unrestrictedNotice = "이 공고 건은 설명회 참가여부로 투찰제한을 하지 않습니다.";
+const checkNotice = "현장설명회 참가 여부에 따른 투찰제한은 공고문을 확인해 주세요.";
 
 /**
  * 유형과 날짜를 바꿔 조회 조건을 검사할 저장 공고를 만든다.
@@ -144,21 +156,39 @@ test("사용자·관리자 상세에서 참가조회 버튼을 대상 공고의 
 });
 
 test("등록 상태와 실제 응답에 포함된 신청 항목만 표시한다", () => {
+  // 실제 등록 사례와 같은 기대 식별자로 정상·부분·불일치 응답을 변환한다.
+  const target = { ...key, groupNumber: registeredGroup };
   // 공개 전에는 신청 정보 값이 들어 있어도 반환하지 않는다.
-  assert.deepEqual(toBriefingResult({ table: "1", prntNm: "참가 담당자" }), { status: "preparing", fields: [] });
-  // 등록 확인에서는 빈값과 투찰제한 관련 원본 값을 제외한다.
+  assert.deepEqual(toBriefingResult({ table: "1", prntNm: "참가 담당자", bidPrcpLmtYn: "Y" }, target),
+    { status: "preparing", fields: [], bidRestrictionNotice: checkNotice });
+  // 요청 식별자가 일치하면 일부 신청정보만 있어도 등록 상태와 표시할 필드를 반환한다.
   assert.deepEqual(toBriefingResult({
-    table: "3", jbttlNm: "", prntNm: " 참가 담당자 ", etpsNm: "업체", bidPrcpLmtYn: "Y", msg: "원본 안내",
-  }), { status: "registered", fields: [{ label: "참가자 성명", value: "참가 담당자" }, { label: "업체명", value: "업체" }] });
+    table: "3", bidPbancNo: key.number, bidPbancOrd: key.revision, etpsUntyGrpNo: registeredGroup,
+    jbttlNm: "&#160;", etpsNm: "&#40;주&#41;항도건설", bidPrcpLmtYn: "Y", msg: sharedMessage,
+  }, target), {
+    status: "registered", fields: [{ label: "업체명", value: "(주)항도건설" }], bidRestrictionNotice: unrestrictedNotice,
+  });
+  // 식별자와 값 중 한쪽이 불완전하면 확인 불가로 표시하고 신청정보를 전달하지 않는다.
+  for (const detail of [
+    { ...registeredDetail, bidPbancOrd: undefined },
+    { ...unregisteredDetail, bidPbancNo: key.number, bidPbancOrd: key.revision, etpsUntyGrpNo: registeredGroup },
+  ]) {
+    assert.deepEqual(toBriefingResult(detail, target), { status: "unconfirmed", fields: [], bidRestrictionNotice: unrestrictedNotice });
+  }
+  // 공고번호, 차수 또는 업체가 다른 응답은 오류 처리한다.
+  for (const field of ["bidPbancNo", "bidPbancOrd", "etpsUntyGrpNo"]) {
+    assert.throws(() => toBriefingResult({ ...registeredDetail, [field]: "다른 값" }, target), { status: 502 });
+  }
   // 그 외 값은 미참가가 아니라 표시할 결과가 없는 상태로 변환한다.
   for (const result of [undefined, {}, { table: 2 }, { table: 4 }]) {
-    assert.deepEqual(toBriefingResult(result), { status: "unavailable", fields: [] });
+    assert.deepEqual(toBriefingResult(result, target), { status: "unavailable", fields: [] });
   }
 });
 
 test("조회 API가 사용자 범위, 요청 형식 및 업체 응답 실패를 처리한다", async (t) => {
   // DB 연결 없이 사용자 범위와 조회 대상 검증을 실제 라우트에서 검사한다.
-  const session = mockBusinessSession("USER");
+  // 관리자 상세 테스트가 먼저 불러온 인증 가드도 동일한 세션 모듈을 참조한다.
+  const session = require("../../../src/server/auth/business-session");
   t.mock.method(session, "verifyBusinessUser", async () => ({ status: "authenticated", user: { id: "member" } }));
   const repositoryPath = require.resolve("../../../src/server/g2b/repository");
   const businessStorePath = require.resolve("../../../src/server/g2b/repository/business-information");
@@ -181,11 +211,13 @@ test("조회 API가 사용자 범위, 요청 형식 및 업체 응답 실패를 
   const url = "http://localhost/api/notices/R26BK01619004/000/briefing-participation";
   const context = { params: Promise.resolve(key) };
   /** @returns 직접 입력 형식으로 작성한 참가조회 요청. */
-  function request(value = "616-81-22531") {
+  function request(value = "607-81-78313") {
     return new Request(url, { method: "POST", body: JSON.stringify({ businessNumber: value }) });
   }
-  // 익명 세션과 참가조회만 허용하는 HTTP 모의 응답을 등록한다.
+  // 익명 세션 발급과 두 API의 호출 순서 및 유형을 검사한다.
   const paths = [];
+  const businessSearchPath = "/fu/fuu/fuua/PrsnMbrOgdp/selectEtpsListTotCnt.do";
+  const participationPath = "/pb/pba/pbab/FildBfssPrcpAply/selectFildBfssPtcpEtps.do";
   let outcome = "registered";
   t.mock.method(globalThis, "fetch", async (address, init) => {
     const path = new URL(address).pathname;
@@ -194,22 +226,47 @@ test("조회 API가 사용자 범위, 요청 형식 및 업체 응답 실패를 
       if (outcome === "session") return new Response("", { status: 500 });
       return new Response("", { headers: { "Set-Cookie": "JSESSIONID=test; Path=/" } });
     }
-    // 실제 요청 계약에서 빈 단체번호와 세 자리 차수가 보존되는지 확인한다.
-    assert.equal(path, "/pb/pba/pbab/FildBfssPrcpAply/selectFildBfssPtcpEtps.do");
+    // 두 호출 모두 같은 익명 세션과 공통 JSON 헤더를 사용한다.
     assert.equal(init.method, "POST");
     assert.equal(init.headers.get("content-type"), "application/json;charset=UTF-8");
     assert.equal(init.headers.get("accept"), "application/json");
     assert.equal(init.headers.get("submissionid"), "sbmSrch");
     assert.equal(init.headers.get("cookie"), "JSESSIONID=test");
+    assert.equal(init.headers.get("origin"), "https://www.g2b.go.kr");
+    assert.equal(init.headers.get("referer"), "https://www.g2b.go.kr/");
+    assert.equal(init.headers.get("usr-id"), "null");
+    // 현재 요청에 맞는 실제 업체 번호와 통합단체번호를 반환한다.
+    const queriedNumber = outcome === "unregistered" ? businessNumber : registeredNumber;
+    const groupNumber = outcome === "unregistered" ? unregisteredGroup : registeredGroup;
+    if (path === businessSearchPath) {
+      assert.deepEqual(JSON.parse(init.headers.get("menu-info")), {
+        menuNo: "02569", menuCangVal: "FACA109_01", bsneClsfCd: "%EC%97%85130023", scrnNo: "05806",
+      });
+      assert.deepEqual(JSON.parse(init.body), { dlParamM: {
+        bzmnRegNo: queriedNumber, grpNm: "", currentPage: 1, kfsmJoinYn: "", usrNm: "", usrId: "", recordCountPerPage: "10", totCnt: "",
+      } });
+      const match = { bzmnRegNo: queriedNumber, untyGrpNo: groupNumber };
+      const other = { bzmnRegNo: "2208162517", untyGrpNo: "다른 업체" };
+      if (outcome === "lookup-business") return Response.json({ ErrorCode: 99 });
+      if (outcome === "lookup-absent") return Response.json({ ErrorCode: 0, dlResult: [other] });
+      if (outcome === "lookup-duplicate") return Response.json({ ErrorCode: 0, dlResult: [match, match] });
+      if (outcome === "lookup-no-id") return Response.json({ ErrorCode: 0, dlResult: [{ ...match, untyGrpNo: " " }] });
+      if (outcome === "lookup-malformed") return Response.json({ ErrorCode: 0, dlResult: {} });
+      // 첫 행이 요청 업체가 아니어도 다음 행의 정확한 일치 값을 선택한다.
+      return Response.json({ ErrorCode: 0, dlResult: [other, match] });
+    }
+    // 참가조회에는 확인된 통합단체번호와 세 자리 차수를 전달한다.
+    assert.equal(path, participationPath);
     assert.deepEqual(JSON.parse(init.body), {
-      dlBfssPtcpEtpsInfoM: { bidPbancNo: key.number, bidPbancOrd: key.revision, etpsUntyGrpNo: "", bzmnRegNo: businessNumber },
+      dlBfssPtcpEtpsInfoM: { bidPbancNo: key.number, bidPbancOrd: key.revision, etpsUntyGrpNo: groupNumber, bzmnRegNo: queriedNumber },
     });
     // 업무, 통신과 형식 오류를 각각 재현한다.
     if (outcome === "network") throw new TypeError("connection lost");
     if (outcome === "malformed") return new Response("<html>오류</html>");
     if (outcome === "business") return Response.json({ ErrorCode: 99, ErrorMsg: "비공개 원문" });
     if (outcome === "maintenance") return new Response("<html><title>시스템 점검 안내</title><p>현재 웹 서비스가 중단되고 있음을 알려드립니다.</p></html>");
-    return Response.json({ ErrorCode: 0, dlPtcpEtpsInqRsltM: { table: 3 } });
+    if (outcome === "mismatch") return Response.json({ ErrorCode: 0, dlPtcpEtpsInqRsltM: { ...registeredDetail, etpsUntyGrpNo: unregisteredGroup } });
+    return Response.json({ ErrorCode: 0, dlPtcpEtpsInqRsltM: outcome === "unregistered" ? unregisteredDetail : registeredDetail });
   });
 
   // 저장된 업체가 0건, 1건, 여러 건일 때 현재 사용자에게 필요한 번호와 이름만 반환한다.
@@ -230,14 +287,32 @@ test("조회 API가 사용자 범위, 요청 형식 및 업체 응답 실패를 
   assert.equal((await POST(request(), context)).status, 401);
   assert.deepEqual(paths, []);
 
-  // 정상 호출은 홈페이지와 참가조회 API만 호출한다.
+  // 실제 등록 응답의 신청 항목과 투찰제한 안내를 정해진 순서로 반환한다.
   const response = await POST(request(), context);
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { status: "registered", fields: [] });
-  assert.deepEqual(paths, ["/", "/pb/pba/pbab/FildBfssPrcpAply/selectFildBfssPtcpEtps.do"]);
+  assert.deepEqual(await response.json(), { status: "registered", bidRestrictionNotice: unrestrictedNotice, fields: [
+    { label: "참가자 직책", value: "이사" }, { label: "참가자 성명", value: "전재민" }, { label: "참가자 기술자격", value: "실내건축공사업" },
+    { label: "대표자명", value: "전응선" }, { label: "업체명", value: "(주)항도건설" },
+  ] });
+  assert.deepEqual(paths.splice(0), ["/", businessSearchPath, participationPath]);
+
+  // 실제 미등록 응답은 같은 문구와 table 값에도 미등록으로 반환한다.
+  outcome = "unregistered";
+  const unregistered = await POST(request("616-81-22531"), context);
+  assert.equal(unregistered.status, 200);
+  assert.deepEqual(await unregistered.json(), { status: "unregistered", fields: [], bidRestrictionNotice: unrestrictedNotice });
+  assert.deepEqual(paths.splice(0), ["/", businessSearchPath, participationPath]);
+
+  // 업체 조회 단계에서 대상을 특정할 수 없으면 참가조회 요청을 보내지 않는다.
+  for (const [failure, status] of [["lookup-business", 502], ["lookup-absent", 404], ["lookup-duplicate", 502], ["lookup-no-id", 502], ["lookup-malformed", 502]]) {
+    outcome = failure;
+    const rejected = await POST(request(), context);
+    assert.equal(rejected.status, status);
+    assert.deepEqual(paths.splice(0), ["/", businessSearchPath]);
+  }
 
   // 업무·통신·세션·형식·점검 실패를 정상 빈 결과와 구분한다.
-  for (const [failure, status] of [["business", 502], ["network", 503], ["session", 503], ["malformed", 503], ["maintenance", 503]]) {
+  for (const [failure, status] of [["business", 502], ["network", 503], ["session", 503], ["malformed", 503], ["maintenance", 503], ["mismatch", 502]]) {
     outcome = failure;
     const rejected = await POST(request(), context);
     assert.equal(rejected.status, status);
@@ -351,9 +426,17 @@ test("Dialog는 번호 선택과 직접 입력을 지원하고 지난 응답과 
   queries[2].resolve(Response.json({ status: "registered", fields: [{ label: "업체명", value: "현재 업체" }] }));
   await retry;
   assert.match(JSON.stringify(render()), /현재 업체/);
+  // 미등록 상태도 투찰제한 안내와 별도로 표시하고 이전 업체 정보는 비운다.
+  const unregistered = submit();
+  queries[3].resolve(Response.json({ status: "unregistered", fields: [], bidRestrictionNotice: unrestrictedNotice }));
+  await unregistered;
+  const shown = JSON.stringify(render());
+  assert.match(shown, /미등록/);
+  assert.ok(shown.includes(unrestrictedNotice));
+  assert.doesNotMatch(shown, /등록 확인|현재 업체/);
   // 닫았다 다시 열면 입력과 이전 결과가 정리된다.
   await changeOpen(false);
   await changeOpen(true);
-  assert.doesNotMatch(JSON.stringify(render()), /현재 업체/);
+  assert.doesNotMatch(JSON.stringify(render()), /현재 업체|미등록|투찰제한 안내/);
   assert.equal(find(render(), Select).props.value, "");
 });

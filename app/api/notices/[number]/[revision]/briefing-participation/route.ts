@@ -2,6 +2,7 @@ import { canLookUpBriefingParticipation } from "@/entities/notice/model/briefing
 import type { NoticeKey } from "@/entities/notice";
 import { normalizeBusinessNumber } from "@/features/business-information/server/registration";
 import { lookUpBriefingParticipation } from "@/features/notice-briefing/server";
+import { BriefingLookupError } from "@/features/notice-briefing/model";
 import { withBusinessAccess } from "@/server/auth/business-access";
 import { verifyBusinessUser } from "@/server/auth/business-session";
 import { getG2bDatabase, getG2bRepository } from "@/server/g2b/repository";
@@ -94,6 +95,8 @@ async function postParticipation(request: Request, context: BriefingContext) {
     // 공통 점검 상태와 안내를 캐시 금지 응답에 유지한다.
     const maintenance = maintenanceResponse(error);
     if (maintenance) return reply(await maintenance.json(), maintenance.status);
+    // 업체 검색 결과나 반환 식별자를 검증하지 못한 경우 정제된 안내만 반환한다.
+    if (error instanceof BriefingLookupError) return reply({ error: error.message }, error.status);
     // 원본 업무 오류 내용은 화면에 전달하지 않고 공통 진단의 단계만 확인한다.
     const { step } = describeCollectionError(error);
     if (step === "나라장터 업무 응답") {

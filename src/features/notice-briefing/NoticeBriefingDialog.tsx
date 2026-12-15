@@ -204,7 +204,7 @@ export function NoticeBriefingDialog({ number, revision }: NoticeKey) {
         <Button type="button" variant="outline" size="sm">현장설명참가조회</Button>
       </DialogTrigger>
       {/* 업체 선택과 조회 결과를 같은 Dialog에 제공한다. */}
-      <DialogContent>
+      <DialogContent className="sm:max-w-3xl">
         <DialogTitle>현장설명참가조회</DialogTitle>
         <DialogDescription>사업자등록번호로 이 공고의 현장설명회 참가 정보를 조회합니다.</DialogDescription>
         {/* 클릭과 Enter가 같은 검증과 진행 상태를 사용하도록 제출 경로를 통합한다. */}
@@ -255,6 +255,10 @@ export function NoticeBriefingDialog({ number, revision }: NoticeKey) {
           {result && (
             <div className="grid gap-2 text-sm">
               <p role="status">{briefingStatusLabel[result.status]}</p>
+              {/* 참가 상태와 별도로 서버에서 해석한 투찰제한 안내를 표시한다. */}
+              {result.bidRestrictionNotice && (
+                <p className="text-muted-foreground">투찰제한 안내 · {result.bidRestrictionNotice}</p>
+              )}
               {result.fields.length > 0 && (
                 <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2">
                   {result.fields.map(({ label, value }) => (
