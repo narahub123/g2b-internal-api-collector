@@ -16,6 +16,7 @@ import { DetailInterest } from "@/features/g2b-interest/DetailInterest";
 import { resolveG2bBusiness } from "@/shared/lib/g2b/g2b-business";
 import { NoticeValue } from "./NoticeValue";
 import { NoticeTable } from "./NoticeTable";
+import { NoticeConditionalGuidance } from "./NoticeConditionalGuidance";
 import { BaseAmountDisclosure, BaseAmountPanel } from "./BaseAmountDisclosure";
 import { BaseAmountDetail } from "./BaseAmountDetail";
 import {
@@ -324,6 +325,8 @@ export async function NoticeDetail({
         originalHref={originalHref}
         actions={renderActions?.({ number, revision, methodCode })}
       />
+      {/* 기존·제외 공고에는 안내가 없으며 이 화면은 수집 시 저장한 판정만 표시한다. */}
+      <NoticeConditionalGuidance entries={notice.conditionalGuidance?.entries} />
       {/* 파일을 보존했거나 유형별 섹션이 없는 조회 실패는 기존 위치에 표시한다. */}
       {standaloneFailures.map(({ kind, message }) => (
         <p key={kind} className="text-sm text-muted-foreground">
