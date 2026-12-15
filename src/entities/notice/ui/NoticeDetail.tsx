@@ -83,6 +83,8 @@ type NoticeDetailField = {
   accordionTitle?: string;
   /** 공고일반에서 상단 제목과 같은 상태 문구를 표시하는 원본 공고명이다. */
   noticeTitle?: boolean;
+  /** 참가조회 버튼을 값 옆에 둘 수 있는 원본 현장설명일시 필드다. */
+  briefingDateTime?: boolean;
   /** 업종제한사항 한 필드 안에서 독립적으로 펼치는 유형별 표다. */
   inlineTables?: readonly InlineNoticeTable[];
 };
@@ -136,7 +138,7 @@ function hasNoticeTableContent(table: { rows: { value?: string; href?: string }[
  * 발주계획번호 항목은 공고 원본의 값을 표시한다. 나라장터에서 미존재를 확인한 경우 번호 아래에 안내한다.
  * 사전규격 상세를 조회할 수 없었던 공고는 등록번호 아래에 조회 불가를 안내한다.
  * 관련공고는 저장된 상세로 연결하며, 미수집 공고는 나라장터 원본 상세로 연결한다.
- * @param props 공고 데이터, 저장된 발주계획번호, 연관 업무 링크와 제목 영역의 동작.
+ * @param props 공고 데이터, 연관 업무 링크, 제목 동작과 현장설명일시 옆의 선택적 참가조회 버튼.
  * @returns 공고 상세 본문과 조건에 따른 관련 정보 및 첨부 목록.
  */
 export async function NoticeDetail({
@@ -145,6 +147,7 @@ export async function NoticeDetail({
   orderPlanNumber,
   links,
   renderActions,
+  briefingParticipationAction,
   supplementalRelations,
 }: {
   notice: Notice;
@@ -161,6 +164,8 @@ export async function NoticeDetail({
   // 기존 공고 연관정보에서 제공하지 않은 관리자 관계 링크다.
   supplementalRelations?: ReactNode;
   renderActions?: (input: { number: string; revision: string; methodCode: string }) => ReactNode;
+  /** 사용자 상세에서만 전달하는 현장설명일시 값 옆의 참가조회 버튼이다. */
+  briefingParticipationAction?: ReactNode;
 }) {
   const contractLinks = [
     {
@@ -370,7 +375,7 @@ export async function NoticeDetail({
             <DetailAccordionSection key={title} value={title} title={decodeHTMLStrict(title)}>
               <dl className="grid gap-4 text-sm">
                 {/* 라벨과 값은 섹션 판정에 사용한 필드 목록에서만 출력한다. */}
-                {fields.map(async ({ label, value, href: fieldHref, details, items, accordionTitle, inlineTables, noticeTitle }, index) => {
+                {fields.map(async ({ label, value, href: fieldHref, details, items, accordionTitle, inlineTables, noticeTitle, briefingDateTime }, index) => {
                   const priorSpecNumber = label === "사전규격등록번호" ? g2bNumber(value) : undefined;
                   const orderPlanUnavailable = label === "발주계획번호" && notice.orderPlanStatus === orderPlanUnprocessableStatus; 
                   const priorSpecUnavailable = priorSpecNumber !== undefined && notice.priorSpecStatus === priorSpecUnavailableStatus;
@@ -441,6 +446,12 @@ export async function NoticeDetail({
                               <span title={orderPlanUnavailable ? orderPlanUnavailableMessage : "아직 수집된 발주계획이 없습니다."}>
                                 <NoticeValue value={value} inline />
                               </span>
+                            ) : briefingDateTime && briefingParticipationAction ? (
+                              // 기존 일시 표시와 독립된 Dialog 버튼을 같은 값 영역에 배치한다.
+                              <div className="flex flex-wrap items-center gap-2">
+                                <NoticeValue value={value} />
+                                {briefingParticipationAction}
+                              </div>
                             ) : (
                               <NoticeValue value={value} suffix={title === "공고일반" && noticeTitle ? titleSuffix : undefined} />
                             )}
