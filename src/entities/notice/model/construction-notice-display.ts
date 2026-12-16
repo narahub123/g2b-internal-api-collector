@@ -188,7 +188,7 @@ export function getConstructionNoticeSections(payload: Notice["payload"], docume
       [showTradeRate ? "intpEvlRt" : "mindVatAmt", showTradeRate ? "주공종 업종평가비율(%)" : "주공종 부가가치세(원)"],
       ["adtnRgnCn", "가산지역(지역업체참여도)"], ["intpMfldEvlYnNm", "주력분야평가여부"],
     ]) },
-    table("부공종", subTrades, [["subIntpNm", "부공종"], ["subIntpEvlRt", "업종평가비율(%)"], ["subIntpPrspPrce", "추정가격(원)"]], undefined, undefined, true),
+    table("부공종", subTrades, [["subIntpCd", "부공종코드"], ["subIntpNm", "부공종"], ["subIntpEvlRt", "업종평가비율(%)"], ["subIntpPrspPrce", "추정가격(원)"]], undefined, undefined, true),
     table("평가대상 주력분야", focus, [
       ["ctknTyNm", "구분"],
       ["evlTrgtIntpDisplayNm", detail.cbsarConmAdncPsbltyYn === "Y" && detail.cbsarSeCd === "건060001" ? "당해업종-상호시장허용업종" : "전문업종"],

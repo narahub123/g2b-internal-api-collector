@@ -33,13 +33,58 @@ export function NoticeTable({ title, columns, rows }: {
     <div className="overflow-x-auto rounded-md border">
       <table className="w-full text-left text-sm" aria-label={decodeHTMLStrict(title)}>
         <thead className="bg-secondary">
-          <tr>
-            <th scope="col" className="px-3 py-2 whitespace-nowrap">No</th>
-            {/* 모델의 열 순서를 유지해 각 데이터 셀과 헤더를 대응시킨다. */}
-            {columns.map((column) => (
-              <th key={column} scope="col" className="px-3 py-2 whitespace-nowrap">{decodeHTMLStrict(column)}</th>
-            ))}
-          </tr>
+          {title === "평가대상 주력분야" ? (() => {
+            const industryColumns = columns.filter((column) =>
+              ["구분", "전문업종", "당해업종-상호시장허용업종"].includes(column)
+            );
+            const focusColumns = columns.filter((column) =>
+              !industryColumns.includes(column)
+            );
+
+            return (
+              <>
+                <tr>
+                  <th scope="col" rowSpan={2} className="px-3 py-2 whitespace-nowrap">No</th>
+                  {industryColumns.length > 0 && (
+                    <th scope="colgroup" colSpan={industryColumns.length} className="px-3 py-2 whitespace-nowrap text-center">
+                      평가대상 업종
+                    </th>
+                  )}
+                  {focusColumns.length > 0 && (
+                    <th scope="colgroup" colSpan={focusColumns.length} className="px-3 py-2 whitespace-nowrap text-center">
+                      평가대상 주력분야
+                    </th>
+                  )}
+                </tr>
+                <tr>
+                  {columns.map((column) => (
+                    <th key={column} scope="col" className="px-3 py-2 whitespace-nowrap">
+                      {decodeHTMLStrict(column)}
+                    </th>
+                  ))}
+                </tr>
+              </>
+            );
+          })() : (
+            <tr>
+              <th scope="col" className="px-3 py-2 whitespace-nowrap">No</th>
+              {/* 모델의 열 순서를 유지해 각 데이터 셀과 헤더를 대응시킨다. */}
+              {columns.map((column) => {
+                const mergeSubTrade = title === "부공종" && columns.includes("부공종코드") && columns.includes("부공종");
+                if (mergeSubTrade && column === "부공종") return null;
+                return (
+                  <th
+                    key={column}
+                    scope={mergeSubTrade && column === "부공종코드" ? "colgroup" : "col"}
+                    colSpan={mergeSubTrade && column === "부공종코드" ? 2 : undefined}
+                    className={`px-3 py-2 whitespace-nowrap${mergeSubTrade && column === "부공종코드" ? " text-center" : ""}`}
+                  >
+                    {mergeSubTrade && column === "부공종코드" ? "부공종" : decodeHTMLStrict(column)}
+                  </th>
+                );
+              })}
+            </tr>
+          )}
         </thead>
         <tbody>
           {/* 최종 표시 순서대로 각 표의 순번을 1부터 부여한다. */}

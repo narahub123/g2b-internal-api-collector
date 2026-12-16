@@ -143,6 +143,9 @@ test('공사 상세와 전용 첨부는 원본 표시 및 다운로드 조건을
   assert.match(markup, /입찰내역작성프로그램/);
   assert.match(markup, /source=construction-specification/);
   assert.doesNotMatch(markup, /중복 주공종|원본 화면 숨김/);
+  // 부공종 코드와 명칭을 별도 셀로 표시하고 병합된 머리글을 가운데 정렬한다.
+  assert.match(markup, /<th[^>]*colSpan="2"[^>]*class="[^"]*text-center[^"]*"[^>]*>부공종<\/th>/i);
+  assert.match(markup, /<td[^>]*><div[^>]*>SUB<\/div><\/td><td[^>]*><div[^>]*>부공종 항목<\/div><\/td>/);
   // 비공개 A 값과 미첨부 물량내역서의 예정 상태를 확인한다.
   const hidden = getNoticeDisplay({ ...payload, dmAamtMap: { ...payload.dmAamtMap, bpfaaRlsYn: 'N' } },
     { construction: {} }, () => undefined);
@@ -172,4 +175,45 @@ test('공사 상세와 전용 첨부는 원본 표시 및 다운로드 조건을
   assert.ok(getNoticeDisplay(excluded.payload, excluded.documents, () => undefined)
     .find(({ title }) => title === '적격심사').fields.some(({ label }) => label === '주공종 부가가치세(원)'));
   assert.equal(tradeCriteriaCalls, 1);
+});
+/**
+ * 평가대상 주력분야의 2단 머리글과 계약법별 금액 열 표시를 확인한다.
+ */
+test('공사 평가대상 주력분야는 계약법별 표시 열에 맞춰 머리글을 병합한다', async () => {
+  const { createElement } = require('react');
+  const { NoticeTable } = require('../../../src/entities/notice/ui/NoticeTable');
+  const payload = {
+    dmItemMap: {
+      prcmBsneSeCd: '07', intpMfldEvlYn: 'Y',
+      intpMfldEvlYnNm: '예', cbsarSeCd: '건060002',
+    },
+    dlEvlMfrcFldL: [{
+      ctknTyNm: '주공종', intpNm: '전문업종 항목',
+      intpMfldNm: '주력분야 항목', prspAmt: 110000,
+      prspPrce: 100000, vatAmt: 10000, evlRt: 100,
+    }],
+  };
+  // 국가계약법과 지방계약법의 표시 열 및 머리글 병합 범위를 비교한다.
+  for (const [lcrtTyCd, focusSpan] of [['계040001', 5], ['계040002', 3]]) {
+    const section = getNoticeDisplay({
+      ...payload, dmItemMap: { ...payload.dmItemMap, lcrtTyCd },
+    }, { construction: {} }, () => undefined)
+      .find(({ title }) => title === '평가대상 주력분야');
+    assert.ok(section);
+    const markup = await renderMarkup(createElement(NoticeTable, {
+      title: section.title, columns: section.columns, rows: section.rows,
+    }));
+    // No는 두 행을 병합하고 평가대상 업종은 두 열을 병합한다.
+    assert.match(markup, /<th[^>]*rowSpan="2"[^>]*>No<\/th>/i);
+    assert.match(markup, /<th[^>]*colSpan="2"[^>]*>평가대상 업종<\/th>/i);
+    assert.match(markup, new RegExp(`<th[^>]*colSpan="${focusSpan}"[^>]*>평가대상 주력분야</th>`, 'i'));
+    // 국가계약법에서만 추정금액과 부가가치세 열을 표시한다.
+    if (lcrtTyCd === '계040001') {
+      assert.match(markup, />추정금액<\/th>/);
+      assert.match(markup, />부가가치세<\/th>/);
+    } else {
+      assert.doesNotMatch(markup, />추정금액<\/th>|>부가가치세<\/th>/);
+    }
+    assert.match(markup, />추정가격<\/th>/);
+  }
 });
