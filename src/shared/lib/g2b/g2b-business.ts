@@ -23,6 +23,9 @@ const privateNoticeBadgeLabels = {
   "24": "민간공사",
 } as const;
 
+// 입찰공고 목록에서 민간 선택지를 조회할 때 배지와 같은 업무 코드를 사용한다.
+export const privateNoticeFilterCodes: readonly string[] = Object.keys(privateNoticeBadgeLabels);
+
 /** 업무구분 배지에 표시할 문구와 선택적인 색상 키다. */
 export type G2bBusiness = {
   // 배지에 표시하는 업무구분 명칭이다.

@@ -112,6 +112,79 @@ test("PostgreSQL 기존·신규 공고의 민간 업무 조회값이 일치한�
   }
 });
 
+/** 같은 민간 선택지를 공개·관리자 목록의 공개 범위에 맞게 적용하는지 검증한다. */
+test("PostgreSQL 민간 필터는 세 업무를 묶고 다른 업무와 함께 조회한다", { skip: !testUrl }, async function verifyPrivateBusinessFilter(t) {
+  // 실제 목록과 URL 처리에 사용하는 모듈 및 격리 DB를 준비한다.
+  const { Pool } = require("pg");
+  const { G2bDatabase } = require("../../../src/server/g2b/repository/database");
+  const { PostgresDatabase } = require("../../../src/server/g2b/repository/postgres-database");
+  const { openNoticeList } = require("../../../src/server/g2b/repository/notice-list");
+  const { parseNoticeListQuery, noticeListHref } = require("../../../src/entities/notice/model/notice-list-query");
+  const pool = new Pool({ connectionString: await createPostgresTestDatabase(t, testUrl) });
+  const list = openNoticeList(new G2bDatabase(new PostgresDatabase(pool)));
+
+  /**
+   * 원본과 저장 경로에서 생성한 파생값을 격리 DB에 삽입한다.
+   * @param notice 저장할 시험 공고.
+   * @throws DB 삽입에 실패하면 오류를 전달한다.
+   */
+  async function insert(notice) {
+    // 기존 트리거로 목록과 선택지 집계가 함께 갱신되도록 원본 테이블에 넣는다.
+    await pool.query("INSERT INTO notices (number, revision, collected_at, data, query_data) VALUES ($1, $2, $3, $4, $5)",
+      [notice.number, notice.revision, notice.collectedAt, JSON.stringify(notice), noticeQueryData(notice, true)]);
+  }
+
+  try {
+    // 민간 모의공고만 존재하면 관리자 목록에만 민간 선택지가 표시된다.
+    const mock = businessNotice("MOCK", businessCases[0]);
+    mock.payload.dmItemMap.pbancKndNm = "모의공고";
+    await insert(mock);
+    assert.deepEqual(await list.businesses(), [{ value: "private", label: "민간" }]);
+    assert.deepEqual(await list.businesses({ excludeMockNotices: true }), []);
+
+    // 민간 세 업무와 별도 업무 23, 일반 물품을 같은 검색어로 등록한다.
+    for (const [index, business] of businessCases.entries()) {
+      // 번호를 구분하여 일치한 업무를 결과에서 확인한다.
+      await insert(businessNotice("NOTICE" + index, business));
+    }
+
+    // 두 화면의 공개 범위와 URL 경로에서 같은 필터 동작을 확인한다.
+    for (const publicView of [true, false]) {
+      // 공개 화면은 모의공고를 제외하고 관리자 화면은 포함한다.
+      const options = { publicView, excludeMockNotices: publicView };
+      const businesses = await list.businesses(options);
+      // 민간은 하나의 선택지로 나오고 일반 업무는 기존 선택지를 유지한다.
+      assert.deepEqual(businesses.filter(({ value }) => value === "private"), [{ value: "private", label: "민간" }]);
+      assert.ok(businesses.some(({ value }) => value === "01"));
+      assert.ok(!businesses.some(({ value }) => ["21", "22", "24", "원본 용역명", "07"].includes(value)));
+
+      // 두 화면의 URL 파서로 민간 단독과 일반 업무를 함께 선택한 조건을 만든다.
+      const expected = ["NOTICE0", "NOTICE1", "NOTICE2"];
+      for (const business of [["private"], ["private", "01"]]) {
+        // URL 조건을 해석하고 기존 검색 및 정렬과 함께 실제 목록을 요청한다.
+        const query = parseNoticeListQuery({ business, q: "업무구분", sort: "title-asc" }, [], businesses);
+        const page = await list.page(query, options);
+        // 조회 코드 23을 제외하고, 요청 범위에 따라 일반 공고와 모의공고를 포함한다.
+        const matches = [...(publicView ? [] : ["MOCK"]), ...expected, ...(business.length > 1 ? ["NOTICE4"] : [])];
+        assert.deepEqual(page.rows.map(({ number }) => number).sort(), matches);
+        assert.equal(page.counts.total, matches.length);
+
+        // 페이지 링크에는 원래 선택값과 검색·정렬을 유지하고 첫 페이지 링크는 페이지 값을 생략한다.
+        const path = publicView ? "/" : "/admin/g2b/notices";
+        const next = new URL(noticeListHref(path, { ...query, page: 2 }), "https://example.test").searchParams;
+        assert.deepEqual(next.getAll("business").sort(), [...business].sort());
+        assert.equal(next.get("q"), "업무구분");
+        assert.equal(next.get("sort"), "title-asc");
+        assert.equal(next.get("page"), "2");
+        assert.equal(new URL(noticeListHref(path, query), "https://example.test").searchParams.has("page"), false);
+      }
+    }
+  } finally {
+    // 시나리오가 끝나면 임시 DB 연결을 닫는다.
+    await pool.end();
+  }
+});
+
 /** PostgreSQL 목록의 실제 생성 SQL과 공개 응답에서 수집 이력 의존이 제거되는지 확인한다. */
 test("PostgreSQL 공고 목록은 공개 조회와 관리자 이력을 분리한다", async () => {
   // 실제 저장소의 페이지 SQL을 생성하고 드라이버에서 최종 문장과 반환 열을 확인한다.
