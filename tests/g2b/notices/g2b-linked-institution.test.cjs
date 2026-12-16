@@ -5,6 +5,8 @@ const { initializeRepository, renderMarkup } = require('../../helpers/g2b-test-s
 const { mockFetch, session, success } = require('../../helpers/g2b-test-fixtures.cjs');
 const { collectNotice } = require('../../../src/features/collect-g2b/api/notices');
 const { getNoticeDisplay, getNoticeAttachmentFiles } = require('../../../src/entities/notice/model/notice-display');
+// 공고 유형별로 제목에 전달할 원본 주소를 확인한다.
+const { getNoticeOriginalHref } = require('../../../src/entities/notice/model/notice-detail');
 const { repository, executeNoticeJob } = initializeRepository();
 
 /** 목록과 상세에서 업무구분 다음에 연계기관 배지가 표시되는지 확인한다. */
@@ -37,6 +39,8 @@ test('입찰공고 목록과 상세의 연계기관 배지', async function veri
     }));
     // 목록 링크는 배지를 추가한 뒤에도 기존 주소를 가리켜야 한다.
     assert.ok(list.includes(`href="${href}"`));
+    // 연계기관 상세만 상단에서 나라장터 원본 링크를 숨긴다.
+    assert.equal(detail.includes('>나라장터<'), !linkedInstitution);
     for (const markup of [list, detail]) {
       // 제목, 기존 업무구분 배지, 연계기관의 노출 여부 및 배지 순서를 비교한다.
       assert.ok(markup.includes(title));
@@ -47,6 +51,32 @@ test('입찰공고 목록과 상세의 연계기관 배지', async function veri
         assert.match(markup, /data-business-code="01"[\s\S]*>연계기관<\//);
       }
     }
+  }
+});
+
+/** 원본 상세 메뉴, 업무구분 우선순위와 코드 누락 시의 주소 생성을 확인한다. */
+test('공고 원본 주소는 유형별 메뉴와 확인된 업무구분을 사용한다', function verifyOriginalNoticeHref() {
+  // 번호와 차수는 유형과 관계없이 그대로 전달한다.
+  const key = { number: 'R26BK01871629', revision: '001' };
+  // 원본 코드, 전용 수집 표시, 민간 전용 메뉴 및 구분을 알 수 없는 상세를 검증한다.
+  const cases = [
+    { payload: { dmItemMap: { prcmBsneSeCd: '01' } }, menu: 'PNPE027_01', code: '01' },
+    { payload: { dlUntyBidPbancM: { prcmBsneSeCd: '09' } }, menu: 'PNPE027_01', code: '09' },
+    { payload: { dmItemMap: {} }, documents: { technicalService: true }, menu: 'PNPE027_01', code: '05' },
+    { payload: { dlBidPbancM: { prcmBsneSeCd: ' ' } }, documents: { foreignGoods: true }, menu: 'PNPE027_01', code: '02' },
+    { payload: { dlBidPbancM: { prcmBsneSeCd: ' 01 ' } }, documents: { foreignGoods: true }, menu: 'PNPE027_01', code: '01' },
+    { payload: { result: { bidPbancMap: {} }, dmItemMap: { prcmBsneSeCd: '21' } }, menu: 'NNBB002_01', code: '21' },
+    { payload: {}, menu: 'PNPE027_01', code: null },
+  ];
+  // URL을 파싱해 메뉴와 쿼리 값이 각각 기대한 값을 전달하는지 확인한다.
+  for (const { payload, documents, menu, code } of cases) {
+    // 상세 제목과 같은 함수로 실제 이동 주소를 구성한다.
+    const url = new URL(getNoticeOriginalHref({ ...key, payload, documents }));
+    assert.equal(url.origin, 'https://www.g2b.go.kr');
+    assert.equal(url.pathname, `/link/${menu}/single/`);
+    assert.equal(url.searchParams.get('bidPbancNo'), key.number);
+    assert.equal(url.searchParams.get('bidPbancOrd'), key.revision);
+    assert.equal(url.searchParams.get('prcmBsneSeCd'), code);
   }
 });
 
@@ -66,6 +96,7 @@ test('공고 상세는 빈 본문을 숨기고 링크와 첨부 실패를 표시
     payload: { dlUntyBidPbancM: { untyBidPbancNo: number, untyBidPbancOrd: '000',
       prcmBsneSeCd: '01', onbsPlacNm: '개찰 회의실', rmrkCn: '<p>&nbsp;<br></p>',
       oderInstUntyGrpNm: '&lt;b&gt;&lt;/b&gt;', linkInstPbancLnkUrl: 'https://example.com/agency?a=1&b=2',
+      linkInstPbncUrl: 'https://example.com/notice',
       dmstNm: '&nbsp;', bgtAmt: 0, untyAtchFileNo: group } },
   };
   // 정상 빈 목록, 조회 실패, 이전 파일을 보존한 실패를 차례로 렌더링한다.
@@ -84,6 +115,14 @@ test('공고 상세는 빈 본문을 숨기고 링크와 첨부 실패를 표시
     assert.doesNotMatch(html, />비고<|>입찰서접수 개시일시</);
     // 링크의 태그는 문자로 표시하며 주소와 제목의 중첩 엔티티는 그대로 보존한다.
     assert.match(html, /href="https:\/\/example\.com\/agency\?a=1&amp;b=2"[^>]*>&lt;b&gt;&lt;\/b&gt;<\/a>/);
+    // 공고기관은 같은 탭을 유지하고 공고서만 새 탭에 필요한 속성을 사용한다.
+    const agencyLink = html.match(/<a\b[^>]*href="https:\/\/example\.com\/agency\?a=1&amp;b=2"[^>]*>/)?.[0];
+    const announcementLink = html.match(/<a\b[^>]*href="https:\/\/example\.com\/notice"[^>]*>/)?.[0];
+    assert.ok(agencyLink);
+    assert.doesNotMatch(agencyLink, /\btarget=|\brel=/);
+    assert.ok(announcementLink);
+    assert.match(announcementLink, /\btarget="_blank"/);
+    assert.match(announcementLink, /\brel="noopener noreferrer"/);
     assert.match(html, /섹션 &amp;lt; 표시 테스트/);
     assert.doesNotMatch(html, />수요기관</);
     // 실제 금액과 보충 링크로 채워진 공고일반은 표시한다.

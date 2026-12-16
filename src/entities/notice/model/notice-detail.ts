@@ -8,14 +8,69 @@ export const etcNoticeBusinessCode = "09";
 /**
  * 나라장터 공개 입찰공고 상세로 연결할 주소를 구성한다.
  * @param key 수집 자료 또는 연관 공고의 번호와 차수.
- * @returns 공고 식별자를 포함한 나라장터 원본 상세 주소.
+ * @param businessCode 확인된 공고의 조달업무구분 코드.
+ * @returns 공고 식별자와 확인된 업무구분을 포함한 나라장터 원본 상세 주소.
  */
-export function originalNoticeHref({ number, revision }: NoticeKey) {
-  // 번호와 차수를 독립된 쿼리 값으로 인코딩해 원본 화면에 전달한다.
-  return `https://www.g2b.go.kr/link/PNPE027_01/single/?${new URLSearchParams({
-    bidPbancNo: number,
-    bidPbancOrd: revision,
-  })}`;
+export function originalNoticeHref({ number, revision }: NoticeKey, businessCode?: string) {
+  // 관련공고와 일반 공고가 같은 공개 상세 메뉴를 사용한다.
+  return buildOriginalNoticeHref("PNPE027_01", { number, revision }, businessCode);
+}
+
+/**
+ * 공고 유형에 맞는 공개 메뉴에 공고번호와 차수, 확인된 업무구분을 전달한다.
+ * @param menu 공개 입찰 상세 또는 민간 공고 상세 메뉴 식별자.
+ * @param key 원본에서 조회할 공고번호와 차수.
+ * @param businessCode 확인된 조달업무구분 코드.
+ * @returns 식별 값이 쿼리에 인코딩된 나라장터 원본 상세 주소.
+ */
+function buildOriginalNoticeHref(menu: "PNPE027_01" | "NNBB002_01", key: NoticeKey, businessCode?: string) {
+  // 번호와 차수는 공개 메뉴 유형과 관계없이 필수 쿼리 값으로 전달한다.
+  const params = new URLSearchParams({
+    bidPbancNo: key.number,
+    bidPbancOrd: key.revision,
+  });
+
+  // 업무구분이 확인된 공고만 원본 상세에 해당 값을 전달한다.
+  if (businessCode) {
+    params.set("prcmBsneSeCd", businessCode);
+  }
+
+  // 선택한 공개 메뉴와 인코딩한 쿼리를 합쳐 이동 주소를 반환한다.
+  return `https://www.g2b.go.kr/link/${menu}/single/?${params}`;
+}
+
+/**
+ * 저장된 원본 상세의 업무구분을 우선하고, 원본에서 누락된 경우 전용 수집 유형으로 보완한다.
+ * @param notice 원본 상세와 전용 수집 표시를 가진 저장 공고.
+ * @returns 확인한 업무구분 코드. 원본과 수집 출처에서 확인할 수 없으면 undefined.
+ */
+function originalNoticeBusinessCode(notice: Notice) {
+  // 유형별 원본 상세에서 저장된 업무구분을 읽는다.
+  const code = noticeDetail(notice.payload).prcmBsneSeCd;
+  // 공백을 제거한 원본 코드가 있으면 그대로 사용한다.
+  const businessCode = typeof code === "string" ? code.trim() : "";
+  if (businessCode) return businessCode;
+
+  // 전용 수집 표시가 확인된 경우에만 응답에서 생략될 수 있는 업무구분을 복원한다.
+  if (notice.documents?.technicalService) return "05";
+  if (notice.documents?.foreignGoods) return "02";
+  // 업무구분을 알 수 없는 공고는 번호와 차수만으로 연결한다.
+  return undefined;
+}
+
+/**
+ * 저장 공고의 원본 이동 주소를 유형에 맞게 준비한다.
+ * @param notice 원본 응답, 저장 식별자와 수집 출처를 가진 공고.
+ * @returns 일반 또는 민간 공고의 원본 주소. 연계기관은 공고서 링크를 제공하므로 undefined.
+ */
+export function getNoticeOriginalHref(notice: Notice) {
+  // 연계기관의 외부 이동은 상세 본문의 공고서 필드에서 제공한다.
+  if (notice.documents?.linkedInstitution === true) return undefined;
+
+  // 민간 공고는 전용 공개 메뉴로 연결하고 그 외 공고는 공통 공개 메뉴로 연결한다.
+  const menu = privateNoticeResult(notice.payload) ? "NNBB002_01" : "PNPE027_01";
+  // 메뉴와 별도로 확인한 업무구분을 공통 쿼리 생성에 사용한다.
+  return buildOriginalNoticeHref(menu, notice, originalNoticeBusinessCode(notice));
 }
 
 /**

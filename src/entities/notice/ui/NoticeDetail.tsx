@@ -27,7 +27,7 @@ import {
 } from "../model/notice-display";
 import { getPrivateNoticeAttachmentFiles, getPrivateNoticeDisplay } from "../model/private-notice-display";
 import type { Notice } from "../model/types";
-import { etcNoticeDetail, getNoticeTitleHighlights, isMockNotice, noticeAttachmentGroup, noticeDetail, originalNoticeHref, privateNoticeResult } from "../model/notice-detail";
+import { etcNoticeDetail, getNoticeOriginalHref, getNoticeTitleHighlights, isMockNotice, noticeAttachmentGroup, noticeDetail, originalNoticeHref, privateNoticeResult } from "../model/notice-detail";
 import type { NumberWithRevision } from "@/shared/lib/g2b/revision-route";
 import { renderNoticeHtml } from "../lib/notice-html";
 import { noticePostRows } from "../model/notice-posts";
@@ -75,6 +75,8 @@ type NoticeDetailField = {
   guidance?: string;
   /** 표시값에 연결할 주소다. */
   href?: string;
+  /** 표시값의 주소를 새 탭으로 열어야 하는 필드에만 설정한다. */
+  openInNewTab?: boolean;
   /** 공고 유형의 표시 조건에서 필드를 제외할 때 거짓이다. */
   visible?: boolean;
   /** 여러 값을 목록으로 표시할 때 사용하는 항목이다. */
@@ -248,9 +250,11 @@ export async function NoticeDetail({
   const posts = isEtc ? undefined : notice.posts;
   // 공지사항 컴포넌트와 같은 원본 목록으로 최상위 표시 여부를 결정한다.
   const showPosts = posts && noticePostRows(posts.list).length > 0;
-  // 보충 관계는 원래 공고 유형에서 사용하던 관계 영역에 한 번만 합친다.
+  // 연계기관은 기타 공고와 같은 응답 맵을 사용하며 관계를 기존 공고일반에 배치한다.
+  const relationsInGeneral = isEtc && Boolean(notice.documents?.linkedInstitution);
+  // 계약과 보충 관계가 함께 들어갈 섹션을 한 곳만 선택한다.
   const supplementalTarget = sections.find(({ title }) =>
-    title === relatedNoticeSectionTitle || (isEtc && title === "공고일반"));
+    title === relatedNoticeSectionTitle || (relationsInGeneral && title === "공고일반"));
   // 병합할 대상이 없을 때만 기존 위치의 별도 연관정보 영역을 사용한다.
   const standaloneRelations = supplementalTarget ? undefined : supplementalRelations;
   // 수집 실패 문구는 파일이 남았는지와 관계없이 기존 상태 정보로 구성한다.
@@ -266,10 +270,8 @@ export async function NoticeDetail({
     const { title } = section;
     // 보충 링크를 병합한 결과를 판정과 렌더링에서 함께 사용한다.
     const supplemental = section === supplementalTarget ? supplementalRelations : undefined;
-    // 계약 링크는 기존 유형에 지정된 위치에 표시한다.
-    const contracts = title === relatedNoticeSectionTitle || (isEtc && title === "공고일반")
-      ? contractLinks
-      : [];
+    // 계약 링크도 선택된 관계 섹션에 한 번만 표시한다.
+    const contracts = section === supplementalTarget ? contractLinks : [];
     // 관련공고가 실제 본문에 들어가는 경우에만 링크 키를 사용한다.
     const relatedNotices = "fields" in section && "relatedNotices" in section ? section.relatedNotices : undefined;
     // 특수 문서 표는 표시 모델의 행 대신 실제 첨부 목록을 렌더링한다.
@@ -313,11 +315,8 @@ export async function NoticeDetail({
   const methodCode =
     typeof detail?.scsbdMthdCd === "string" ? detail.scsbdMthdCd : "";
 
-  // 현재는 원본 페이지 존재 여부를 알려주는 공고 API 항목이 없어 번호와 차수로 링크를 생성해 항상 표시한다.
-  // 향후 해당 정보가 수집되면 원본 페이지의 존재 여부에 따른 표시 조건을 적용할 수 있다.
-  const originalHref = privateResult
-    ? "https://www.g2b.go.kr/link/NNBB002_01/single/?" + new URLSearchParams({ bidPbancNo: number, bidPbancOrd: revision })
-    : originalNoticeHref(notice);
+  // 공고 유형에 맞는 원본 주소를 준비하고 주소가 없는 경우 공통 제목에서 버튼을 숨긴다.
+  const originalHref = getNoticeOriginalHref(notice);
 
   return (
     <article className="grid min-w-0 gap-6 rounded-xl border bg-card p-5 shadow-sm sm:p-6">
@@ -379,7 +378,7 @@ export async function NoticeDetail({
             <DetailAccordionSection key={title} value={title} title={decodeHTMLStrict(title)}>
               <dl className="grid gap-4 text-sm">
                 {/* 라벨과 값은 섹션 판정에 사용한 필드 목록에서만 출력한다. */}
-                {fields.map(async ({ label, value, href: fieldHref, details, items, accordionTitle, inlineTables, noticeTitle, briefingDateTime, guidance }, index) => {
+                {fields.map(async ({ label, value, href: fieldHref, openInNewTab, details, items, accordionTitle, inlineTables, noticeTitle, briefingDateTime, guidance }, index) => {
                   const priorSpecNumber = label === "사전규격등록번호" ? g2bNumber(value) : undefined;
                   const orderPlanUnavailable = label === "발주계획번호" && notice.orderPlanStatus === orderPlanUnprocessableStatus; 
                   const priorSpecUnavailable = priorSpecNumber !== undefined && notice.priorSpecStatus === priorSpecUnavailableStatus;
@@ -431,8 +430,11 @@ export async function NoticeDetail({
                             </dl>
                           </InlineAccordion>
                         ) : href ? (
+                          // 새 탭을 지정한 필드에는 원본 페이지의 창 접근과 참조 전달을 차단한다.
                           <Link
                             href={href}
+                            target={openInNewTab ? "_blank" : undefined}
+                            rel={openInNewTab ? "noopener noreferrer" : undefined}
                             className="text-primary underline underline-offset-2"
                           >
                             {decodeHTMLStrict(value)}
