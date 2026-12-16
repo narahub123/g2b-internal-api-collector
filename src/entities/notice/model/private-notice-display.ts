@@ -19,6 +19,8 @@ type Row = Record<string, unknown>;
 type Cell = { value: string; href?: string; colSpan?: number };
 type Field = Cell & {
   label?: string;
+  /** 표시값 뒤에 빨간색으로 표시하는 안내 문구다. */
+  guidance?: string;
   details?: { label: string; value: string; href?: string }[];
   /** 인라인 안내를 열 때 사용하는 제목이다. */
   accordionTitle?: string;
@@ -376,17 +378,24 @@ export function getPrivateNoticeDisplay(
       detail.pnprRlsYn === "N" &&
       !["입160004", "입160010"].includes(value(detail.bidPbancPgstCd));
     sections.push(
-      group("입찰금액", [
-        [
-          "부가가치세포함여부",
-          value(detail.vatAplcnYnLtrs) +
-            (detail.vatAplcnYn === "N"
-              ? " (입찰가격은 부가가치세를 제외한 금액을 제출하셔야 합니다 .)"
-              : ""),
+      {
+        title: "입찰금액",
+        fields: [
+          {
+            label: "부가가치세포함여부",
+            value: value(detail.vatAplcnYnLtrs),
+            guidance:
+              detail.vatAplcnYn === "N"
+                ? "(입찰가격은 부가가치세를 제외한 금액을 제출하셔야 합니다 .)"
+                : undefined,
+          },
+          // 금액이 있을 때만 단위를 붙여 빈 배정예산을 표시하지 않도록 한다.
+          {
+            label: "배정예산",
+            value: amount(detail.alotBgtAmt, " 원"),
+          },
         ],
-        // 금액이 있을 때만 단위를 붙여 빈 배정예산을 표시하지 않도록 한다.
-        ["배정예산", amount(detail.alotBgtAmt, " 원")],
-      ]),
+      },
       group("기준금액", [
         ["기준금액사용여부", detail.pnprUseYnLtrs],
         ["기준금액공개여부", detail.pnprRlsYnLtrs],
