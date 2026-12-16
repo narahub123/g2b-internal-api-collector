@@ -98,6 +98,47 @@ export function openBusinessInformation(db: G2bDatabase) {
   }
 
   /**
+   * 사업자등록번호에 대한 현재 사용자 연결과 저장된 통합단체번호를 함께 확인한다.
+   * @param userId 인증된 서비스 사용자 ID.
+   * @param number 정규화한 사업자등록번호.
+   * @returns 등록된 공유 사업자의 ID와 통합단체번호 또는 연결이 없을 때 undefined.
+   * @throws PostgreSQL에서 등록 관계를 읽지 못한 경우.
+   */
+  async function registeredBusinessGroup(userId: string, number: string) {
+    // 사업자등록번호 고유 인덱스와 사용자 연결 키로 한 행만 조회한다.
+    const row = await db.prepare(`SELECT b.id, b.unty_grp_no FROM businesses b
+      JOIN user_businesses u ON u.business_id = b.id AND u.user_id = ?
+      WHERE b.registration_number = ?`).get(userId, number);
+    // 외부 조회 없이 재사용할 수 있는 값을 등록 관계와 함께 제공한다.
+    return row ? { id: Number(row.id), groupNumber: row.unty_grp_no as string | null } : undefined;
+  }
+
+  /**
+   * 외부 조회 중에도 같은 등록이 유지된 경우에만 공유 통합단체번호를 채운다.
+   * @param userId 조달업체 조회를 시작한 인증 사용자 ID.
+   * @param id 외부 호출 전에 확인한 공유 사업자 ID.
+   * @param number 외부 조회에 사용한 정규화 사업자등록번호.
+   * @param groupNumber 조달업체 응답으로 확인한 통합단체번호.
+   * @returns 저장 또는 선행 갱신된 통합단체번호. 연결이 사라졌으면 undefined.
+   * @throws PostgreSQL에서 등록 관계 확인이나 갱신에 실패한 경우.
+   */
+  async function saveBusinessGroup(userId: string, id: number, number: string, groupNumber: string) {
+    // 기존 등록 해제 및 다른 보완 요청과 같은 공유 행의 잠금을 사용한다.
+    return db.transaction(async () => {
+      await lockBusiness(id);
+      // 외부 호출 중 삭제 후 재등록된 다른 행에는 이전 결과를 쓰지 않는다.
+      const current = await registeredBusinessGroup(userId, number);
+      if (!current || current.id !== id) return undefined;
+      // 먼저 저장된 번호는 갱신하지 않고 이번 참가조회에 재사용한다.
+      if (current.groupNumber) return current.groupNumber;
+      // 공유 행 잠금과 등록 관계가 확인된 상태에서 빈 번호만 채운다.
+      await db.execute({ sql: "UPDATE businesses SET unty_grp_no = ? WHERE id = ? AND unty_grp_no IS NULL", args: [groupNumber, id] });
+      // 현재 요청에서 사용할 저장값을 반환한다.
+      return groupNumber;
+    });
+  }
+
+  /**
    * 확인한 사업자의 현재 사용자 연결을 해제하고 마지막 연결이면 공유 데이터를 정리한다.
    * @param userId 인증된 서비스 사용자 ID.
    * @param id 목록에서 선택한 사업자의 내부 ID.
@@ -329,5 +370,5 @@ export function openBusinessInformation(db: G2bDatabase) {
   }
 
   // 등록 서비스에서 트랜잭션 경계를 조합할 수 있게 저장소 동작을 전달한다.
-  return { register, registeredNumber, removeRegistration, listForUser, detailForUser, itemsForVersion, claim, complete, fail };
+  return { register, registeredNumber, registeredBusinessGroup, saveBusinessGroup, removeRegistration, listForUser, detailForUser, itemsForVersion, claim, complete, fail };
 }

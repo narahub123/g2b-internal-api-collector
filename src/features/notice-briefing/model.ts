@@ -1,3 +1,4 @@
+import { G2bLookupError } from "@/shared/api/g2b/g2b-lookup-error";
 import { decodeHTMLStrict } from "entities";
 import type { NoticeKey } from "@/entities/notice";
 
@@ -22,18 +23,6 @@ export const briefingStatusLabel = {
 // 제공된 나라장터 응답에서 의미를 확인한 문장과 공고문 확인 안내다.
 const unrestrictedNotice = "이 공고 건은 설명회 참가여부로 투찰제한을 하지 않습니다";
 const checkNotice = "현장설명회 참가 여부에 따른 투찰제한은 공고문을 확인해 주세요.";
-
-/** 조회 대상의 업체를 특정하지 못했거나 반환 식별자가 다른 경우의 화면용 오류다. */
-export class BriefingLookupError extends Error {
-  /**
-   * 원본 응답을 노출하지 않고 조회 실패의 종류와 사용자 안내를 전달한다.
-   * @param status 업체 없음 또는 결과 검증 실패를 나타내는 HTTP 상태.
-   * @param message 화면에 표시해도 되는 정제된 오류 안내.
-   */
-  constructor(readonly status: 404 | 502, message: string) {
-    super(message);
-  }
-}
 
 /** 현재 사용자의 등록 업체 선택지다. */
 export type BriefingBusiness = {
@@ -96,7 +85,7 @@ export function toBriefingResult(result: unknown, target: BriefingLookupTarget):
   // 누락된 식별자는 아래에서 따로 판정하고, 값이 있는 불일치는 오류로 처리한다.
   const supplied = returned.map((value) => value != null && (typeof value !== "string" || value.trim() !== ""));
   if (returned.some((value, index) => supplied[index] && value !== expected[index])) {
-    throw new BriefingLookupError(502, "요청한 공고 및 업체와 일치하는 참가조회 결과를 받지 못했습니다. 다시 시도해 주세요.");
+    throw new G2bLookupError(502, "요청한 공고 및 업체와 일치하는 참가조회 결과를 받지 못했습니다. 다시 시도해 주세요.");
   }
   // 등록 확인에서는 이름이 지정된 항목만 골라 값이 있는 순서대로 제공한다.
   const fields = Object.entries(applicantLabels).flatMap(([key, label]) => {

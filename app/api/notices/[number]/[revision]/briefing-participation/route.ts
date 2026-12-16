@@ -1,8 +1,8 @@
 import { canLookUpBriefingParticipation } from "@/entities/notice/model/briefing-participation";
 import type { NoticeKey } from "@/entities/notice";
-import { normalizeBusinessNumber } from "@/features/business-information/server/registration";
+import { normalizeBusinessNumber } from "@/entities/business/model/business-number";
 import { lookUpBriefingParticipation } from "@/features/notice-briefing/server";
-import { BriefingLookupError } from "@/features/notice-briefing/model";
+import { G2bLookupError } from "@/shared/api/g2b/g2b-lookup-error";
 import { withBusinessAccess } from "@/server/auth/business-access";
 import { verifyBusinessUser } from "@/server/auth/business-session";
 import { getG2bDatabase, getG2bRepository } from "@/server/g2b/repository";
@@ -89,14 +89,16 @@ async function postParticipation(request: Request, context: BriefingContext) {
     // 사용자 입력 대신 저장된 공고 키를 외부 요청에 사용한다.
     const key = await loadBriefingKey(context);
     if (!key) return reply({ error: "참가조회 대상 공고를 찾을 수 없습니다." }, 404);
-    // 익명 세션으로 확인한 결과를 저장 없이 반환한다.
-    return reply(await lookUpBriefingParticipation(key, businessNumber));
+    // 현재 사용자 연결 범위에서 저장한 번호를 재사용해 익명 세션으로 조회한다.
+    const auth = await verifyBusinessUser();
+    if (auth.status !== "authenticated") return reply({ error: "참가조회 사용자를 확인할 수 없습니다." }, 503);
+    return reply(await lookUpBriefingParticipation(key, auth.user.id, businessNumber));
   } catch (error) {
     // 공통 점검 상태와 안내를 캐시 금지 응답에 유지한다.
     const maintenance = maintenanceResponse(error);
     if (maintenance) return reply(await maintenance.json(), maintenance.status);
     // 업체 검색 결과나 반환 식별자를 검증하지 못한 경우 정제된 안내만 반환한다.
-    if (error instanceof BriefingLookupError) return reply({ error: error.message }, error.status);
+    if (error instanceof G2bLookupError) return reply({ error: error.message }, error.status);
     // 원본 업무 오류 내용은 화면에 전달하지 않고 공통 진단의 단계만 확인한다.
     const { step } = describeCollectionError(error);
     if (step === "나라장터 업무 응답") {
