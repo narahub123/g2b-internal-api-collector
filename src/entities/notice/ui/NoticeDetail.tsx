@@ -27,7 +27,7 @@ import {
 } from "../model/notice-display";
 import { getPrivateNoticeAttachmentFiles, getPrivateNoticeDisplay } from "../model/private-notice-display";
 import type { Notice } from "../model/types";
-import { etcNoticeDetail, getNoticeTitleHighlights, isMockNotice, noticeAttachmentGroup, noticeDetail, originalNoticeHref, privateNoticeResult } from "../model/notice-detail";
+import { etcNoticeDetail, getNoticeOriginalHref, getNoticeTitleHighlights, isMockNotice, noticeAttachmentGroup, noticeDetail, originalNoticeHref, privateNoticeResult } from "../model/notice-detail";
 import type { NumberWithRevision } from "@/shared/lib/g2b/revision-route";
 import { renderNoticeHtml } from "../lib/notice-html";
 import { noticePostRows } from "../model/notice-posts";
@@ -75,6 +75,8 @@ type NoticeDetailField = {
   guidance?: string;
   /** 표시값에 연결할 주소다. */
   href?: string;
+  /** 표시값의 주소를 새 탭으로 열어야 하는 필드에만 설정한다. */
+  openInNewTab?: boolean;
   /** 공고 유형의 표시 조건에서 필드를 제외할 때 거짓이다. */
   visible?: boolean;
   /** 여러 값을 목록으로 표시할 때 사용하는 항목이다. */
@@ -313,11 +315,8 @@ export async function NoticeDetail({
   const methodCode =
     typeof detail?.scsbdMthdCd === "string" ? detail.scsbdMthdCd : "";
 
-  // 현재는 원본 페이지 존재 여부를 알려주는 공고 API 항목이 없어 번호와 차수로 링크를 생성해 항상 표시한다.
-  // 향후 해당 정보가 수집되면 원본 페이지의 존재 여부에 따른 표시 조건을 적용할 수 있다.
-  const originalHref = privateResult
-    ? "https://www.g2b.go.kr/link/NNBB002_01/single/?" + new URLSearchParams({ bidPbancNo: number, bidPbancOrd: revision })
-    : originalNoticeHref(notice);
+  // 공고 유형에 맞는 원본 주소를 준비하고 주소가 없는 경우 공통 제목에서 버튼을 숨긴다.
+  const originalHref = getNoticeOriginalHref(notice);
 
   return (
     <article className="grid min-w-0 gap-6 rounded-xl border bg-card p-5 shadow-sm sm:p-6">
@@ -379,7 +378,7 @@ export async function NoticeDetail({
             <DetailAccordionSection key={title} value={title} title={decodeHTMLStrict(title)}>
               <dl className="grid gap-4 text-sm">
                 {/* 라벨과 값은 섹션 판정에 사용한 필드 목록에서만 출력한다. */}
-                {fields.map(async ({ label, value, href: fieldHref, details, items, accordionTitle, inlineTables, noticeTitle, briefingDateTime, guidance }, index) => {
+                {fields.map(async ({ label, value, href: fieldHref, openInNewTab, details, items, accordionTitle, inlineTables, noticeTitle, briefingDateTime, guidance }, index) => {
                   const priorSpecNumber = label === "사전규격등록번호" ? g2bNumber(value) : undefined;
                   const orderPlanUnavailable = label === "발주계획번호" && notice.orderPlanStatus === orderPlanUnprocessableStatus; 
                   const priorSpecUnavailable = priorSpecNumber !== undefined && notice.priorSpecStatus === priorSpecUnavailableStatus;
@@ -431,8 +430,11 @@ export async function NoticeDetail({
                             </dl>
                           </InlineAccordion>
                         ) : href ? (
+                          // 새 탭을 지정한 필드에는 원본 페이지의 창 접근과 참조 전달을 차단한다.
                           <Link
                             href={href}
+                            target={openInNewTab ? "_blank" : undefined}
+                            rel={openInNewTab ? "noopener noreferrer" : undefined}
                             className="text-primary underline underline-offset-2"
                           >
                             {decodeHTMLStrict(value)}

@@ -90,7 +90,8 @@ export function getLinkedInstitutionNoticeSections(
       ]),
       ...(siteExplanation ? fixedFields([["cntstNm", "공사현장"]]) : []),
       ...(construction ? fixedFields([["wholIntpNm", "공종"]]) : []),
-      { label: "공고서", value: displayValue(detail.linkInstPbncUrl) ?? announcement ?? "", href: announcement },
+      // 공고서를 새 탭에서 열어 사용자가 연계기관 공고 상세에 그대로 머물 수 있게 한다.
+      { label: "공고서", value: displayValue(detail.linkInstPbncUrl) ?? announcement ?? "", href: announcement, openInNewTab: true },
       ...fixedFields([["rbidPrmsYnNm", "재입찰"], ["crdrNm", "채권자명"]]),
       ...(bidSummary ? [{ label: "Bid Summary", value: displayValue(detail.engPbncUrl) ?? "", href: summary }] : []),
     ] },
