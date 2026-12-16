@@ -29,6 +29,14 @@ test("PostgreSQL 사업자 등록과 수집 결과 저장 및 삭제를 검증�
     // 같은 사용자가 같은 번호를 등록하면 기존 등록을 반환해야 한다.
     const id = await business.register("storage-test-user", "2208162517");
     assert.equal(await business.register("storage-test-user", "2208162517"), id);
+    // 기존 방식으로 생성된 행에는 번호가 없고 동시 보완 중 한 값만 저장된다.
+    assert.deepEqual(await business.registeredBusinessGroup("storage-test-user", "2208162517"), { id, groupNumber: null });
+    const concurrent = await Promise.all([
+      business.saveBusinessGroup("storage-test-user", id, "2208162517", "CN_TEST_FIRST"),
+      business.saveBusinessGroup("storage-test-user", id, "2208162517", "CN_TEST_OTHER"),
+    ]);
+    assert.equal(concurrent[0], concurrent[1]);
+    assert.equal((await business.registeredBusinessGroup("storage-test-user", "2208162517")).groupNumber, concurrent[0]);
     const now = Date.now();
     const claimed = await business.claim(id, "storage-token", now, now + 60_000, "2026-01-02");
     assert.equal(claimed.length, 7);
@@ -39,6 +47,27 @@ test("PostgreSQL 사업자 등록과 수집 결과 저장 및 삭제를 검증�
     assert.deepEqual(detail.sections.basic, { status: "succeeded", items: [{ corpNm: "검증업체" }] });
     assert.equal(await business.removeRegistration("storage-test-user", id, "2208162517"), true);
     assert.equal(await business.detailForUser("storage-test-user", id), undefined);
+    // 번호 조회 도중 등록이 해제됐으면 늦은 결과가 업체를 되살리지 않는다.
+    assert.equal(await business.saveBusinessGroup("storage-test-user", id, "2208162517", "CN_TEST_LATE"), undefined);
+    assert.equal(await business.registeredBusinessGroup("storage-test-user", "2208162517"), undefined);
+
+    // 실제 등록 서비스는 첫 조회에서 공유 번호를 저장하고 재등록에서 재사용한다.
+    const { openBusinessRegistration } = require("../../src/features/business-information/server/registration");
+    let lookups = 0;
+    const registration = openBusinessRegistration(db, async () => [], async (number) => {
+      lookups++;
+      if (number === "6168122531") throw new Error("업체 정보 조회 실패");
+      return "CN_TEST_REGISTER";
+    });
+    const registeredId = await registration.register("storage-test-user", "6078178313");
+    assert.deepEqual(await business.registeredBusinessGroup("storage-test-user", "6078178313"), {
+      id: registeredId, groupNumber: "CN_TEST_REGISTER",
+    });
+    assert.equal(await registration.register("storage-test-user", "6078178313"), registeredId);
+    assert.equal(lookups, 1);
+    // 조달업체 오류가 발생해도 사업자 등록을 완료하고 통합단체번호만 비워 둔다.
+    const unresolvedId = await registration.register("storage-test-user", "6168122531");
+    assert.deepEqual(await business.registeredBusinessGroup("storage-test-user", "6168122531"), { id: unresolvedId, groupNumber: null });
   } finally {
     // 테스트 DB 삭제 전에 이 시나리오가 소유한 연결을 반환한다.
     await pool.end();

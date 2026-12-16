@@ -68,12 +68,15 @@ test("002 마이그레이션 실패는 해당 버전 전체를 롤백하고 재�
     assert.ok((await readSchema()).triggers.some(({ trigger }) => trigger === "g2b_attachment_notice_completed"));
     // 테스트 이벤트를 소진한 뒤 트리거 제거를 다시 적용한다.
     await client.query("DELETE FROM g2b_attachment_events WHERE number = 'WAIT'");
+    // 마이그레이션 전에 저장한 사업자도 통합단체번호 없이 유지되어야 한다.
+    await client.query("INSERT INTO businesses(registration_number) VALUES ('6078178313')");
     const retried = spawnSync(process.execPath, [script], { env, encoding: "utf8" });
     assert.ifError(retried.error);
     assert.equal(retried.status, 0, retried.stderr);
     const after = await readSchema();
-    // 재시도 후 이벤트 생성 중단까지의 버전만 기록됐는지 확인한다.
-    assert.deepEqual(after.versions, Array.from({ length: 13 }, (_, index) => ({ version: index + 1 })));
+    // 명시적 삭제 버전은 건너뛰고 일반 마이그레이션을 끝까지 적용한다.
+    assert.deepEqual(after.versions, [...Array.from({ length: 13 }, (_, index) => ({ version: index + 1 })), { version: 15 }, { version: 16 }]);
+    assert.deepEqual((await client.query("SELECT unty_grp_no FROM businesses WHERE registration_number = '6078178313'")).rows, [{ unty_grp_no: null }]);
     // 앞서 롤백한 객체와 후속 버전의 대표 트리거가 다시 설치되었는지 확인한다.
     assert.ok(after.functions.some(({ signature }) => signature === "g2b_projection_array(jsonb)"));
     for (const name of ["g2b_notice_list_refresh_key", "g2b_notice_list_number_grams_insert", "g2b_prior_spec_unavailable_notice"]) {
@@ -101,7 +104,7 @@ test("로컬 PostgreSQL 초기 설치와 큐 집계가 일관된다", { skip: !t
   try {
     const { rows: versions } = await db.execute("SELECT version FROM g2b_schema_migrations ORDER BY version");
     // 빈 DB의 초기 설치와 재실행을 거쳐도 각 버전이 한 번씩만 기록되어야 한다.
-    assert.deepEqual(versions, Array.from({ length: 13 }, (_, index) => ({ version: index + 1 })));
+    assert.deepEqual(versions, [...Array.from({ length: 13 }, (_, index) => ({ version: index + 1 })), { version: 15 }, { version: 16 }]);
     /** 목록의 기준 조회와 후속 페이지가 하나의 읽기 스냅샷을 유지하는지 확인한다. */
     await db.transaction(async () => {
       // 읽기 트랜잭션의 첫 조회 이후 독립 연결에서 같은 집계 행을 갱신한다.

@@ -1,5 +1,6 @@
 "use server";
 
+import { normalizeBusinessNumber } from "@/entities/business/model/business-number";
 import { revalidatePath } from "next/cache";
 import { redirect, RedirectType } from "next/navigation";
 import { verifyCurrentUser } from "@/server/auth/current-user";
@@ -13,7 +14,6 @@ import {
 import {
   BusinessNotRegisteredError,
   getBusinessRegistration,
-  normalizeBusinessNumber,
 } from "./server/registration";
 
 /**

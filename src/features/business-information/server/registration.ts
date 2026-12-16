@@ -1,6 +1,8 @@
+import { normalizeBusinessNumber } from "@/entities/business/model/business-number";
 import { randomUUID } from "node:crypto";
 import type { BusinessApi, BusinessItem } from "@/entities/business/model/business-apis";
 import { collectionAsyncStep, collectionError, describeCollectionError } from "@/shared/api/g2b/collection-diagnostic";
+import { lookUpBusinessGroupNumber } from "@/shared/api/g2b/g2b-business-lookup";
 import type { G2bDatabase } from "@/server/g2b/repository/database";
 import { openBusinessInformation } from "@/server/g2b/repository/business-information";
 import { getG2bDatabase } from "@/server/g2b/repository";
@@ -21,34 +23,6 @@ export class BusinessNotRegisteredError extends Error {
     // 등록 관계가 없는 요청에는 사업자 존재 여부를 공개하지 않는다.
     super("등록된 사업자 정보를 찾을 수 없습니다.");
   }
-}
-
-/**
- * 사용자 입력을 저장·조회에 공통으로 사용할 사업자번호로 변환한다.
- * @param input 구분자 없는 10자리 번호 또는 3-2-5 형식.
- * @returns 앞자리 0을 보존한 검증된 10자리 번호.
- * @throws 입력의 형식이나 검증 숫자가 맞지 않는 경우.
- */
-export function normalizeBusinessNumber(input: string) {
-  // 입력 바깥의 공백만 제거하고 유효한 두 표기법을 확인한다.
-  const text = input.trim();
-  if (!/^(?:\d{10}|\d{3}-\d{2}-\d{5})$/.test(text)) {
-    // 임의 문자가 섞인 입력은 저장소로 전달하지 않는다.
-    throw new Error("사업자등록번호 형식을 확인해 주세요.");
-  }
-
-  // 각 자리의 검증 가중치와 아홉째 자리 곱의 십의 자리를 합산한다.
-  const number = text.replaceAll("-", "");
-  const digits = Array.from(number, Number);
-  const weights = [1, 3, 7, 1, 3, 7, 1, 3, 5];
-  const sum = weights.reduce((total, weight, index) => total + weight * digits[index], Math.floor(digits[8] * 5 / 10));
-  if ((10 - sum % 10) % 10 !== digits[9]) {
-    // 잘못 입력한 번호로 공유 사업자나 연결이 생기는 것을 막는다.
-    throw new Error("사업자등록번호의 검증 숫자를 확인해 주세요.");
-  }
-
-  // 형식과 체크섬을 모두 검증한 번호만 반환한다.
-  return number;
 }
 
 /**
@@ -102,9 +76,14 @@ function redactCredentials(value: string) {
  * 인증 이후 호출하는 사업자 등록 및 재수집 서비스를 연다.
  * @param db 기존 인증 사용자와 사업자 마이그레이션을 공유하는 DB 연결.
  * @param collect 유형별 외부 호출. 기본 수집기는 서버 환경의 기관별 서비스 키를 사용한다.
+ * @param lookupGroup 등록한 업체의 통합단체번호를 조회하는 함수.
  * @returns 등록 및 등록 관계를 확인하는 재시도 명령.
  */
-export function openBusinessRegistration(db: G2bDatabase, collect: CollectBusinessApi = collectBusinessApi) {
+export function openBusinessRegistration(
+  db: G2bDatabase,
+  collect: CollectBusinessApi = collectBusinessApi,
+  lookupGroup: (number: string) => Promise<string> = lookUpBusinessGroupNumber,
+) {
   // 등록과 실행 상태를 같은 DB 연결에 기록한다.
   const store = openBusinessInformation(db);
 
@@ -158,7 +137,29 @@ export function openBusinessRegistration(db: G2bDatabase, collect: CollectBusine
   }
 
   /**
-   * 입력한 번호를 사용자와 연결하고 이번 요청에 할당된 API를 수집한다.
+   * 등록을 커밋한 사업자에 확인된 통합단체번호를 보완한다.
+   * @param userId 사업자를 등록한 사용자 ID.
+   * @param id 등록 트랜잭션에서 확보한 공유 사업자 ID.
+   * @param number 정규화한 사업자등록번호.
+   */
+  async function fillBusinessGroup(userId: string, id: number, number: string) {
+    // 통합단체번호 컬럼이 있는 PostgreSQL 등록 경로에서만 보완한다.
+    if (db.dialect !== "postgres") return;
+    try {
+      // 번호가 이미 있거나 등록 관계가 해제됐으면 조달업체 조회를 생략한다.
+      const registered = await store.registeredBusinessGroup(userId, number);
+      if (!registered || registered.id !== id || registered.groupNumber) return;
+      // 외부 조회는 업체 행의 잠금을 잡기 전에 완료한다.
+      const groupNumber = await lookupGroup(number);
+      // 등록이 유지되는 경우에만 공유 번호를 저장한다.
+      await store.saveBusinessGroup(userId, id, number, groupNumber);
+    } catch {
+      // 보완에 실패해도 이미 커밋한 등록은 유효하며 다음 참가조회에서 다시 시도한다.
+    }
+  }
+
+  /**
+   * 입력한 번호를 사용자와 연결하고 업체 정보 수집과 통합단체번호 보완을 시작한다.
    * @param userId 인증 진입점에서 확인한 서비스 사용자 ID.
    * @param input 사용자가 직접 입력한 사업자등록번호.
    * @returns 목록과 상세에서 사용할 공유 사업자의 내부 ID.
@@ -179,8 +180,11 @@ export function openBusinessRegistration(db: G2bDatabase, collect: CollectBusine
       // 커밋 후 수집할 대상을 정한다.
       return { id, kinds, referenceDate };
     });
-    // 동시 등록이 이미 수집을 시작했다면 현재 할당 목록은 비어 있다.
-    const result = await run(id, number, kinds, token, referenceDate);
+    // 커밋 이후 기존 수집과 통합단체번호 보완을 병행하고 완료를 기다린다.
+    const [result] = await Promise.all([
+      run(id, number, kinds, token, referenceDate),
+      fillBusinessGroup(userId, id, number),
+    ]);
     // 기존 등록 호출부에는 상태 기록 장애를 동일한 오류로 전달한다.
     if (result.failedToRecord) throw new Error("일부 사업자 정보의 수집 상태를 저장하지 못했습니다.");
     // 신규·기존 등록 모두 같은 공유 사업자 ID로 표시한다.

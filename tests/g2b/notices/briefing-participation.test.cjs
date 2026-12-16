@@ -194,9 +194,22 @@ test("조회 API가 사용자 범위, 요청 형식 및 업체 응답 실패를 
   const businessStorePath = require.resolve("../../../src/server/g2b/repository/business-information");
   let notice = savedNotice("07");
   let options = [];
+  // 현재 사용자가 등록한 업체만 보완할 수 있는 저장소를 재현한다.
+  let registeredGroupRecord;
+  let writes = 0;
   const localModules = {
     [repositoryPath]: { getG2bRepository: () => ({ find: async () => notice }), getG2bDatabase: () => ({}) },
     [businessStorePath]: { openBusinessInformation: () => ({
+      registeredBusinessGroup: async (userId, number) => {
+        assert.equal(userId, "member");
+        return number === registeredNumber ? registeredGroupRecord : undefined;
+      },
+      saveBusinessGroup: async (userId, id, number, groupNumber) => {
+        assert.deepEqual([userId, id, number], ["member", 1, registeredNumber]);
+        writes++;
+        registeredGroupRecord = { id, groupNumber };
+        return groupNumber;
+      },
       listForUser: async (id) => {
         assert.equal(id, "member");
         return options;
@@ -302,6 +315,18 @@ test("조회 API가 사용자 범위, 요청 형식 및 업체 응답 실패를 
   assert.equal(unregistered.status, 200);
   assert.deepEqual(await unregistered.json(), { status: "unregistered", fields: [], bidRestrictionNotice: unrestrictedNotice });
   assert.deepEqual(paths.splice(0), ["/", businessSearchPath, participationPath]);
+  assert.equal(writes, 0);
+
+  // 과거 등록 업체는 첫 참가조회에서 번호를 보완하고 이후에는 조달업체 API를 생략한다.
+  registeredGroupRecord = { id: 1, groupNumber: null };
+  outcome = "registered";
+  assert.equal((await POST(request(), context)).status, 200);
+  assert.equal(writes, 1);
+  assert.deepEqual(paths.splice(0), ["/", businessSearchPath, participationPath]);
+  assert.equal((await POST(request(), context)).status, 200);
+  assert.equal(writes, 1);
+  assert.deepEqual(paths.splice(0), ["/", participationPath]);
+  registeredGroupRecord = undefined;
 
   // 업체 조회 단계에서 대상을 특정할 수 없으면 참가조회 요청을 보내지 않는다.
   for (const [failure, status] of [["lookup-business", 502], ["lookup-absent", 404], ["lookup-duplicate", 502], ["lookup-no-id", 502], ["lookup-malformed", 502]]) {

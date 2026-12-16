@@ -38,6 +38,8 @@ const migrations = [
   { version: 14, files: ["014-drop-attachment-events.sql"] },
   // 공고와 첨부 Job이 공유하는 등록 진행 상태를 설치한다.
   { version: 15, files: ["015-notice-attachment-runs.sql"] },
+  // 기존 사업자에는 통합단체번호를 비워 두고 필요한 요청에서 채운다.
+  { version: 16, files: ["016-business-group-number.sql"] },
 ];
 
 /** 비밀값 없이 운영자가 확인할 수 있는 접속 대상 검증 오류다. */
