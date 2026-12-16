@@ -248,9 +248,11 @@ export async function NoticeDetail({
   const posts = isEtc ? undefined : notice.posts;
   // 공지사항 컴포넌트와 같은 원본 목록으로 최상위 표시 여부를 결정한다.
   const showPosts = posts && noticePostRows(posts.list).length > 0;
-  // 보충 관계는 원래 공고 유형에서 사용하던 관계 영역에 한 번만 합친다.
+  // 연계기관은 기타 공고와 같은 응답 맵을 사용하며 관계를 기존 공고일반에 배치한다.
+  const relationsInGeneral = isEtc && Boolean(notice.documents?.linkedInstitution);
+  // 계약과 보충 관계가 함께 들어갈 섹션을 한 곳만 선택한다.
   const supplementalTarget = sections.find(({ title }) =>
-    title === relatedNoticeSectionTitle || (isEtc && title === "공고일반"));
+    title === relatedNoticeSectionTitle || (relationsInGeneral && title === "공고일반"));
   // 병합할 대상이 없을 때만 기존 위치의 별도 연관정보 영역을 사용한다.
   const standaloneRelations = supplementalTarget ? undefined : supplementalRelations;
   // 수집 실패 문구는 파일이 남았는지와 관계없이 기존 상태 정보로 구성한다.
@@ -266,10 +268,8 @@ export async function NoticeDetail({
     const { title } = section;
     // 보충 링크를 병합한 결과를 판정과 렌더링에서 함께 사용한다.
     const supplemental = section === supplementalTarget ? supplementalRelations : undefined;
-    // 계약 링크는 기존 유형에 지정된 위치에 표시한다.
-    const contracts = title === relatedNoticeSectionTitle || (isEtc && title === "공고일반")
-      ? contractLinks
-      : [];
+    // 계약 링크도 선택된 관계 섹션에 한 번만 표시한다.
+    const contracts = section === supplementalTarget ? contractLinks : [];
     // 관련공고가 실제 본문에 들어가는 경우에만 링크 키를 사용한다.
     const relatedNotices = "fields" in section && "relatedNotices" in section ? section.relatedNotices : undefined;
     // 특수 문서 표는 표시 모델의 행 대신 실제 첨부 목록을 렌더링한다.

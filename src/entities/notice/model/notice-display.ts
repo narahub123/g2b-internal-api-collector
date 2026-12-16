@@ -409,33 +409,44 @@ export function getNoticeProposalFiles(
   });
 }
 
-/** 기타 원본 화면의 고정 필드와 조건부 표시값을 화면 순서대로 구성한다. */
-function etcNoticeSections(detail: RecordValue) {
+/**
+ * 기타 공고의 고정 필드와 조건부 표시값을 구성하고 관련공고를 공통 연관정보에 배치한다.
+ * @param detail 기타 공고의 원본 상세 필드.
+ * @param relatedNotices 공통 변환에서 확인한 관련공고의 번호와 차수.
+ * @returns 공통 상세 컴포넌트가 노출 여부를 판단할 섹션 후보 목록.
+ */
+function etcNoticeSections(detail: RecordValue, relatedNotices: ReturnType<typeof getRelatedNoticeKeys>) {
+  // 공고종류에 사용할 원본 종류를 표시값으로 변환한다.
   const kind = displayValue(detail.pbancKndNm);
+  // 종류 옆에 붙일 원본 상태를 표시값으로 변환한다.
   const status = displayValue(detail.pbancSttsNm);
+  // 상태 강조의 기준이 되는 원본 공고명을 준비한다.
   const title = displayValue(detail.bidPbancNm);
+  // 화폐 단위를 붙이기 전에 수수료가 있는지 확인한다.
   const fee = displayValue(detail.bidFee);
-  const related = Array.isArray(detail.relaPbancList)
-    ? detail.relaPbancList.flatMap((item) => {
-        const { bidPbancUntyNo, bidPbancUntyOrd } = record(item);
-        const number = displayValue(bidPbancUntyNo);
-        const revision = displayValue(bidPbancUntyOrd);
-        return number && revision ? [`${number}-${revision}`] : [];
-      })
-    : [];
+  // 같은 번호와 차수가 원본에 반복되어도 최초 등장 순서대로 링크 하나만 제공한다.
+  const uniqueRelatedNotices = Array.from(
+    new Map(relatedNotices.map((key) => [JSON.stringify([key.number, key.revision]), key])).values(),
+  );
+  // 원본은 유지하고 표시용 값만 덧씌운다.
   const values: RecordValue = {
     ...detail,
     kindAndStatus: kind && status ? `${kind}(${status})` : kind ?? status,
     bidPbancNm: title,
     bidFee: fee === undefined ? undefined : `${formatG2bDisplayText(fee, "integer")} 원`,
-    related: related.join("\n"),
   };
+  /**
+   * 기타 공고의 필드 정의를 섹션 본문에서 사용할 행으로 변환한다.
+   * @param definitions 원본 필드 키와 화면에 표시할 라벨.
+   * @returns 원본 순서에 따른 표시 후보와 공고명 강조에 필요한 표시 정보.
+   */
   const fixedFields = (definitions: readonly Field[]) => definitions.map(([key, label]) => ({
     label,
     value: displayFieldValue(key, values[key]) ?? "",
     // 상태 문구를 붙이는 기타 공고의 원본 공고명 필드를 식별한다.
     ...(key === "bidPbancNm" ? { noticeTitle: true } : {}),
   }));
+  // 보충 링크만 있을 때도 공통 필터가 연관정보를 표시할 수 있도록 후보를 포함한다.
   return [
     { title: "공고일반", fields: fixedFields([
       ["kindAndStatus", "공고종류"],
@@ -447,7 +458,6 @@ function etcNoticeSections(detail: RecordValue) {
       ["bidPbancNm", "공고명"],
       ["bidMthdNm", "입찰방법"],
       ["scsbdMthdNm", "낙찰방법"],
-      ["related", "관련공고"],
     ]) },
     { title: "입찰집행", fields: fixedFields([
       ["bidFee", "입찰참가 수수료"],
@@ -462,6 +472,7 @@ function etcNoticeSections(detail: RecordValue) {
       ["bulkBidQlfcCn", "입찰자격", true, "입찰자격"],
       ["rmrkCn", "비고", true, "비고"],
     ])) },
+    { title: relatedNoticeSectionTitle, fields: [], relatedNotices: uniqueRelatedNotices },
     { title: "파일첨부", columns: [], rows: [] },
   ];
 }
@@ -539,7 +550,7 @@ export function getNoticeDisplay(
   const etc = etcNoticeDetail(payload);
   // 같은 응답 맵을 사용하는 기존 통합 자료와 전용 연계기관 화면을 수집 출처로 구분한다.
   if (etc) return documents?.linkedInstitution
-    ? getLinkedInstitutionNoticeSections(etc, displayValue) : etcNoticeSections(etc);
+    ? getLinkedInstitutionNoticeSections(etc, displayValue) : etcNoticeSections(etc, getRelatedNoticeKeys(payload));
   // 공고 기본정보·안내정보·평가정보를 각각 원본 응답에서 분리한다.
   const detail = noticeDetail(payload);
   // 예전 일반 상세 저장본은 계속 일반 화면을 사용하고 전용 원본 맵이 있는 저장본만 전환한다.
