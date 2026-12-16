@@ -187,8 +187,16 @@ export function openNoticeList(db: G2bDatabase) {
         const foreignGoods = resolveG2bBusiness("02", undefined);
         if (foreignGoods) options.set("02", foreignGoods.label);
       }
+      // 업무구분 필터의 표시 순서를 지정한다.
+      const businessOrder = ["01", "02", "03", "05", "07", "09", "10", "private"];
       return [...options].map(([value, label]) => ({ value, label }))
-        .sort((a, b) => a.label.localeCompare(b.label, "ko"));
+        .sort((a, b) => {
+          const aIndex = businessOrder.indexOf(a.value);
+          const bIndex = businessOrder.indexOf(b.value);
+          return (aIndex === -1 ? Infinity : aIndex)
+            - (bIndex === -1 ? Infinity : bIndex)
+            || a.label.localeCompare(b.label, "ko");
+        });
     },
     /**
      * 저장된 참가가능지역과 하위 지역으로부터 선택할 수 있는 공식 시·도를 조회한다.
