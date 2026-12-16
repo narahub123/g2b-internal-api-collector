@@ -36,9 +36,20 @@ export function NoticeTable({ title, columns, rows }: {
           <tr>
             <th scope="col" className="px-3 py-2 whitespace-nowrap">No</th>
             {/* 모델의 열 순서를 유지해 각 데이터 셀과 헤더를 대응시킨다. */}
-            {columns.map((column) => (
-              <th key={column} scope="col" className="px-3 py-2 whitespace-nowrap">{decodeHTMLStrict(column)}</th>
-            ))}
+            {columns.map((column) => {
+              const mergeSubTrade = title === "부공종" && columns.includes("부공종코드") && columns.includes("부공종");
+              if (mergeSubTrade && column === "부공종") return null;
+              return (
+                <th
+                  key={column}
+                  scope={mergeSubTrade && column === "부공종코드" ? "colgroup" : "col"}
+                  colSpan={mergeSubTrade && column === "부공종코드" ? 2 : undefined}
+                  className={`px-3 py-2 whitespace-nowrap${mergeSubTrade && column === "부공종코드" ? " text-center" : ""}`}
+                >
+                  {mergeSubTrade && column === "부공종코드" ? "부공종" : decodeHTMLStrict(column)}
+                </th>
+              );
+            })}
           </tr>
         </thead>
         <tbody>

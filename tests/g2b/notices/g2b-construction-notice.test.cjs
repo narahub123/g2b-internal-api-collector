@@ -143,6 +143,9 @@ test('공사 상세와 전용 첨부는 원본 표시 및 다운로드 조건을
   assert.match(markup, /입찰내역작성프로그램/);
   assert.match(markup, /source=construction-specification/);
   assert.doesNotMatch(markup, /중복 주공종|원본 화면 숨김/);
+  // 부공종 코드와 명칭을 별도 셀로 표시하고 병합된 머리글을 가운데 정렬한다.
+  assert.match(markup, /<th[^>]*colSpan="2"[^>]*class="[^"]*text-center[^"]*"[^>]*>부공종<\/th>/i);
+  assert.match(markup, /<td[^>]*><div[^>]*>SUB<\/div><\/td><td[^>]*><div[^>]*>부공종 항목<\/div><\/td>/);
   // 비공개 A 값과 미첨부 물량내역서의 예정 상태를 확인한다.
   const hidden = getNoticeDisplay({ ...payload, dmAamtMap: { ...payload.dmAamtMap, bpfaaRlsYn: 'N' } },
     { construction: {} }, () => undefined);
