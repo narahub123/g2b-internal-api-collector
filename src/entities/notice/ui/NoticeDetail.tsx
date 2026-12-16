@@ -13,7 +13,7 @@ import { DetailAccordionSection } from "@/shared/ui/g2b/DetailAccordionSection";
 import { DetailTitle } from "@/shared/ui/g2b/DetailTitle";
 import { LinkedInstitutionBadge } from "./LinkedInstitutionBadge";
 import { DetailInterest } from "@/features/g2b-interest/DetailInterest";
-import { resolveG2bBusiness } from "@/shared/lib/g2b/g2b-business";
+import { resolveG2bBusinessBadge } from "@/shared/lib/g2b/g2b-business";
 import { NoticeValue } from "./NoticeValue";
 import { NoticeTable } from "./NoticeTable";
 import { NoticeConditionalGuidance } from "./NoticeConditionalGuidance";
@@ -328,7 +328,7 @@ export async function NoticeDetail({
         title={notice.title}
         titleSuffix={titleSuffix}
         subtitle={`${number} / ${revision}`}
-        business={resolveG2bBusiness(detail?.prcmBsneSeCd, detail?.prcmBsneSeNm)}
+        business={resolveG2bBusinessBadge(detail?.prcmBsneSeCd, detail?.prcmBsneSeNm)}
         // 전용 상세로 저장된 공고의 제목에 연계기관 배지를 붙인다.
         additionalBadges={notice.documents?.linkedInstitution === true ? <LinkedInstitutionBadge /> : undefined}
         originalHref={originalHref}

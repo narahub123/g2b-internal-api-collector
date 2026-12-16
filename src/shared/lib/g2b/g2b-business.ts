@@ -16,10 +16,40 @@ const businessLabels = {
   "14": "리스(일반용역)",
 } as const;
 
+// 민간공고의 저장 코드별 배지 문구를 정의한다.
+const privateNoticeBadgeLabels = {
+  "21": "민간물품",
+  "22": "민간일반용역",
+  "24": "민간공사",
+} as const;
+
+/** 업무구분 배지에 표시할 문구와 선택적인 색상 키다. */
 export type G2bBusiness = {
+  // 배지에 표시하는 업무구분 명칭이다.
   label: string;
-  code?: keyof typeof businessLabels;
+  // 등록된 업무에만 적용하는 배지 색상 키다.
+  code?: keyof typeof businessLabels | keyof typeof privateNoticeBadgeLabels;
 };
+
+/**
+ * 민간공고의 저장 코드로 배지 문구와 색상 키를 결정하고, 나머지는 기존 업무구분 해석을 따른다.
+ * @param rawCode 수집 또는 목록 조회에서 읽은 업무구분 코드.
+ * @param rawLabel 기존 해석에 사용할 수집 원본의 업무구분 명칭.
+ * @returns 표시할 업무구분과 색상 키. 표시할 명칭이 없으면 undefined.
+ */
+export function resolveG2bBusinessBadge(rawCode: unknown, rawLabel: unknown): G2bBusiness | undefined {
+  // 문자열과 숫자로 저장된 코드를 같은 배지 키로 비교한다.
+  const code = typeof rawCode === "string" || typeof rawCode === "number" ? String(rawCode).trim() : "";
+  // 등록된 민간 코드는 원본 명칭이 비어 있어도 배지 문구를 제공한다.
+  if (Object.hasOwn(privateNoticeBadgeLabels, code)) {
+    // 민간 코드에 연결된 문구와 색상 키를 배지에 전달한다.
+    const badgeCode = code as keyof typeof privateNoticeBadgeLabels;
+    return { code: badgeCode, label: privateNoticeBadgeLabels[badgeCode] };
+  }
+
+  // 다른 업무는 기존 코드와 원본 명칭에 따라 배지를 표시하거나 생략한다.
+  return resolveG2bBusiness(rawCode, rawLabel);
+}
 
 /**
  * 수집 원본을 변경하지 않고 업무구분 배지의 문구와 색상 키를 결정한다.
