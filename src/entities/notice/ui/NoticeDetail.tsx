@@ -13,7 +13,7 @@ import { DetailAccordionSection } from "@/shared/ui/g2b/DetailAccordionSection";
 import { DetailTitle } from "@/shared/ui/g2b/DetailTitle";
 import { LinkedInstitutionBadge } from "./LinkedInstitutionBadge";
 import { DetailInterest } from "@/features/g2b-interest/DetailInterest";
-import { resolveG2bBusiness } from "@/shared/lib/g2b/g2b-business";
+import { resolveG2bBusinessBadge } from "@/shared/lib/g2b/g2b-business";
 import { NoticeValue } from "./NoticeValue";
 import { NoticeTable } from "./NoticeTable";
 import { NoticeConditionalGuidance } from "./NoticeConditionalGuidance";
@@ -71,6 +71,8 @@ type NoticeDetailField = {
   label?: string;
   /** 단일 표시값 또는 펼침 상세의 요약이다. */
   value: string;
+  /** 표시값 뒤에 빨간색으로 표시하는 안내 문구다. */
+  guidance?: string;
   /** 표시값에 연결할 주소다. */
   href?: string;
   /** 공고 유형의 표시 조건에서 필드를 제외할 때 거짓이다. */
@@ -117,8 +119,8 @@ function visibleNoticeField(field: NoticeDetailField): NoticeDetailField[] {
     // 렌더링에는 검사를 통과한 항목만 전달한다.
     return items.length ? [{ ...field, items }] : [];
   }
-  // 단일 값이 실제로 표시될 때만 라벨과 함께 렌더링한다.
-  return hasNoticeContent(field.value, Boolean(field.href)) ? [field] : [];
+  // 단일 값이나 안내 문구가 실제로 표시될 때만 라벨과 함께 렌더링한다.
+    return hasNoticeContent(field.value, Boolean(field.href)) || hasNoticeContent(field.guidance) ? [field] : [];
 }
 
 /**
@@ -326,7 +328,7 @@ export async function NoticeDetail({
         title={notice.title}
         titleSuffix={titleSuffix}
         subtitle={`${number} / ${revision}`}
-        business={resolveG2bBusiness(detail?.prcmBsneSeCd, detail?.prcmBsneSeNm)}
+        business={resolveG2bBusinessBadge(detail?.prcmBsneSeCd, detail?.prcmBsneSeNm)}
         // 전용 상세로 저장된 공고의 제목에 연계기관 배지를 붙인다.
         additionalBadges={notice.documents?.linkedInstitution === true ? <LinkedInstitutionBadge /> : undefined}
         originalHref={originalHref}
@@ -377,7 +379,7 @@ export async function NoticeDetail({
             <DetailAccordionSection key={title} value={title} title={decodeHTMLStrict(title)}>
               <dl className="grid gap-4 text-sm">
                 {/* 라벨과 값은 섹션 판정에 사용한 필드 목록에서만 출력한다. */}
-                {fields.map(async ({ label, value, href: fieldHref, details, items, accordionTitle, inlineTables, noticeTitle, briefingDateTime }, index) => {
+                {fields.map(async ({ label, value, href: fieldHref, details, items, accordionTitle, inlineTables, noticeTitle, briefingDateTime, guidance }, index) => {
                   const priorSpecNumber = label === "사전규격등록번호" ? g2bNumber(value) : undefined;
                   const orderPlanUnavailable = label === "발주계획번호" && notice.orderPlanStatus === orderPlanUnprocessableStatus; 
                   const priorSpecUnavailable = priorSpecNumber !== undefined && notice.priorSpecStatus === priorSpecUnavailableStatus;
@@ -455,7 +457,7 @@ export async function NoticeDetail({
                                 {briefingParticipationAction}
                               </div>
                             ) : (
-                              <NoticeValue value={value} suffix={title === "공고일반" && noticeTitle ? titleSuffix : undefined} />
+                              <NoticeValue value={value} suffix={title === "공고일반" && noticeTitle ? titleSuffix : guidance ? <span className="text-destructive"> {guidance}</span> : undefined} />
                             )}
                             {priorSpecUnavailable && <p className="text-muted-foreground">{priorSpecUnavailableMessage}</p>}
                           </>

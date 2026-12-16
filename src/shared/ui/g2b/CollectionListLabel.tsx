@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { resolveG2bBusiness } from "@/shared/lib/g2b/g2b-business";
+import { resolveG2bBusinessBadge } from "@/shared/lib/g2b/g2b-business";
 import { BusinessBadge } from "@/shared/ui/g2b/BusinessBadge";
 import { UncollectedBadge } from "@/shared/ui/g2b/UncollectedBadge";
 import { decodeHTMLStrict } from "entities";
@@ -25,7 +25,8 @@ export function CollectionListLabel({ identifier, title, businessCode, businessL
   return (
     <span className="wrap-anywhere">
       {displayTitle ? `${displayTitle} (${identifier})` : identifier}{" "}
-      <BusinessBadge business={resolveG2bBusiness(businessCode, businessLabel)} />
+      {/* 저장 코드와 명칭으로 목록의 업무구분 배지를 표시한다. */}
+      <BusinessBadge business={resolveG2bBusinessBadge(businessCode, businessLabel)} />
       {/* 추가 배지가 있는 업무는 기존 배지 뒤에 간격을 두고 표시한다. */}
       {additionalBadges && <>{" "}{additionalBadges}</>}
       {uncollected && <>{" "}<UncollectedBadge /></>}

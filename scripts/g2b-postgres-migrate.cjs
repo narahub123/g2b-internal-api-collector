@@ -40,6 +40,8 @@ const migrations = [
   { version: 15, files: ["015-notice-attachment-runs.sql"] },
   // 기존 사업자에는 통합단체번호를 비워 두고 필요한 요청에서 채운다.
   { version: 16, files: ["016-business-group-number.sql"] },
+  // 기존 공고의 민간 업무구분을 원본 코드로 보정한다.
+  { version: 17, files: ["017-private-notice-business.sql"] },
 ];
 
 /** 비밀값 없이 운영자가 확인할 수 있는 접속 대상 검증 오류다. */

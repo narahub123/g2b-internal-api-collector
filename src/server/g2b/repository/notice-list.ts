@@ -3,7 +3,7 @@ import type { G2bDatabase, SQLInputValue } from "./database";
 import type { NoticeListQuery } from "@/entities/notice/model/notice-list-query";
 import { etcNoticeDetail, isMockNotice, noticeDetail } from "@/entities/notice/model/notice-detail";
 import type { Notice } from "@/entities/notice/model/types";
-import { resolveG2bBusiness } from "@/shared/lib/g2b/g2b-business";
+import { privateNoticeFilterCodes, resolveG2bBusiness, resolvePrivateNoticeBusinessCode } from "@/shared/lib/g2b/g2b-business";
 import { appendCollectionDateRange, cleanText, searchText, sortDate } from "./collection-list-query";
 import { queryNoticePage } from "./notice-list-page";
 import { withListSearch } from "./number-search";
@@ -26,6 +26,9 @@ const sortColumns = new Map([
   ["title", "sortTitle"],
   ["budget", "budget"],
 ]);
+
+// 목록 선택 상태와 URL에서 민간 업무 세 건을 대표하는 값이다.
+const privateBusinessOption = { value: "private", label: "민간" };
 
 // 시·도 전체 선택을 하위 지역으로 확장할 때 인정하는 공식 명칭을 관리한다.
 const provinceNames = new Set([
@@ -65,7 +68,12 @@ export function regionsFrom(raw: unknown) {
   ];
 }
 
-/** 수집 원본에서 목록 검색과 정렬에 필요한 파생값을 계산한다. */
+/**
+ * 수집 원본에서 상세 맵을 선택하고 업무·일정·기관·지역의 목록 조회값을 계산한다.
+ * @param raw 저장된 공고의 원본 JSON 문자열. 문자열이 아니면 빈 공고로 처리한다.
+ * @returns 목록 검색·필터·정렬에 사용하는 JSON 문자열. 지원하는 민간 업무는 원본 코드로 저장한다.
+ * @throws 원본 문자열이 유효한 JSON이 아니면 파싱 오류를 전달한다.
+ */
 export function noticeFields(raw: unknown) {
   const { payload = {}, title } =
     (typeof raw === "string" ? JSON.parse(raw) : null) ?? {};
@@ -74,6 +82,8 @@ export function noticeFields(raw: unknown) {
   // 외자 전용 응답은 일정과 구매 물품을 독립 배열에 제공한다.
   const isForeign = Boolean(payload?.dlBidPbancM);
   const business = resolveG2bBusiness(detail.prcmBsneSeCd, detail.prcmBsneSeNm);
+  // 민간 업무는 원본 명칭이 없거나 달라도 공고 목록의 조회값을 저장 코드로 통일한다.
+  const privateBusinessCode = resolvePrivateNoticeBusinessCode(detail.prcmBsneSeCd);
   // 같은 시작 코드가 공동수급협정서에도 있으므로 입찰서 제출 종료 코드로 행을 구분한다.
   const rows = isForeign ? payload.dlBidPgstL : payload?.dmItemList1;
   const schedule = Array.isArray(rows) ? rows : [];
@@ -104,7 +114,8 @@ export function noticeFields(raw: unknown) {
     sortTitle: cleanText(title || detail.bidPbancNm) || null,
     agencies: [...new Set(agencies.map(cleanText).filter(Boolean))],
     budget: Number.isFinite(amount) ? amount : null,
-    business: business?.code ?? business?.label ?? null,
+    // 민간 업무 이외에는 기존 업무구분 코드와 명칭의 우선순위를 유지한다.
+    business: privateBusinessCode ?? business?.code ?? business?.label ?? null,
     regions: detail.rgnLmtYn === "Y" ? regionsFrom(detail.rgnLmtCn) : [],
     unrestrictedRegion,
   });
@@ -150,15 +161,23 @@ export function openNoticeList(db: G2bDatabase) {
 
   return {
     /**
-     * 저장된 공고의 업무구분을 목록 배지와 같은 이름으로 반환한다.
+     * 저장된 공고의 업무구분 선택지를 준비하고 해당 범위의 민간 업무를 한 선택지로 묶는다.
      * @param options 사용자 목록을 구성할 때 모의공고의 업무구분을 제외할지 지정한다.
-     * @throws Turso에서 업무구분을 읽지 못한 경우.
+     * @returns 표시 문구를 기준으로 정렬한 업무구분 선택지.
+     * @throws 저장소에서 업무구분을 읽거나 집계 값을 해석하지 못한 경우.
      */
     async businesses({ excludeMockNotices = false }: NoticeListOptions = {}) {
       const options = new Map<string, string>();
       // 원본 코드와 명칭을 복원해 기존 업무구분 정규화 규칙을 적용한다.
       for (const { value } of await choices.all("business", Number(excludeMockNotices))) {
         const [code, label] = JSON.parse(String(value));
+        // 민간 업무가 여러 개 있어도 같은 선택지 하나를 표시한다.
+        if (resolvePrivateNoticeBusinessCode(code)) {
+          // 저장된 민간 명칭 대신 통합 선택지의 값과 문구를 등록한다.
+          options.set(privateBusinessOption.value, privateBusinessOption.label);
+          // 이 원본의 명칭이 개별 선택지에 추가되지 않도록 다음 집계로 넘어간다.
+          continue;
+        }
         const business = resolveG2bBusiness(code, label);
         if (business) options.set(business.code ?? business.label, business.label);
       }
@@ -168,8 +187,16 @@ export function openNoticeList(db: G2bDatabase) {
         const foreignGoods = resolveG2bBusiness("02", undefined);
         if (foreignGoods) options.set("02", foreignGoods.label);
       }
+      // 업무구분 필터의 표시 순서를 지정한다.
+      const businessOrder = ["01", "02", "03", "05", "07", "09", "10", "private"];
       return [...options].map(([value, label]) => ({ value, label }))
-        .sort((a, b) => a.label.localeCompare(b.label, "ko"));
+        .sort((a, b) => {
+          const aIndex = businessOrder.indexOf(a.value);
+          const bIndex = businessOrder.indexOf(b.value);
+          return (aIndex === -1 ? Infinity : aIndex)
+            - (bIndex === -1 ? Infinity : bIndex)
+            || a.label.localeCompare(b.label, "ko");
+        });
     },
     /**
      * 저장된 참가가능지역과 하위 지역으로부터 선택할 수 있는 공식 시·도를 조회한다.
@@ -273,7 +300,13 @@ export function openNoticeList(db: G2bDatabase) {
         // 확장된 지역명 집합을 하나의 조건값으로 전달한다.
         values.push(JSON.stringify(regionValues));
       }
-      const business = query.filters.business;
+      // URL과 UI에서 선택한 업무구분 값으로 저장소에 전달할 코드 목록을 준비한다.
+      const selectedBusinesses = query.filters.business;
+      // 민간을 선택한 요청에만 세 코드를 펼치고 기존 업무구분과 합친다.
+      const business = Array.isArray(selectedBusinesses) && selectedBusinesses.includes(privateBusinessOption.value)
+        ? [...new Set(selectedBusinesses.flatMap((value) => value === privateBusinessOption.value ? privateNoticeFilterCodes : [value]))]
+        : selectedBusinesses;
+      // 후보 탐색과 최종 목록 및 건수 조회에 같은 업무구분 값을 전달한다.
       if (Array.isArray(business) && business.length) {
         where.push(postgres ? "(public.g2b_search_json(fields) ->> 'business') IN (SELECT value FROM jsonb_array_elements_text(?::jsonb))"
           : "+json_extract(fields, '$.business') IN (SELECT value FROM json_each(?))");

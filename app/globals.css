@@ -120,7 +120,9 @@ html {
   }
 }
 
-.business-badge[data-business-code="01"] {
+/* 내자 물품과 민간물품은 같은 파란색 계열을 사용한다. */
+.business-badge[data-business-code="01"],
+.business-badge[data-business-code="21"] {
   --business-bg: #dbeafe;
   --business-fg: #1e40af;
 }
@@ -128,7 +130,9 @@ html {
   --business-bg: #ccfbf1;
   --business-fg: #115e59;
 }
-.business-badge[data-business-code="03"] {
+/* 일반용역과 민간일반용역은 같은 초록색 계열을 사용한다. */
+.business-badge[data-business-code="03"],
+.business-badge[data-business-code="22"] {
   --business-bg: #dcfce7;
   --business-fg: #166534;
 }
@@ -140,7 +144,9 @@ html {
   --business-bg: #ede9fe;
   --business-fg: #5b21b6;
 }
-.business-badge[data-business-code="07"] {
+/* 공사와 민간공사는 같은 주황색 계열을 사용한다. */
+.business-badge[data-business-code="07"],
+.business-badge[data-business-code="24"] {
   --business-bg: #ffedd5;
   --business-fg: #9a3412;
 }
