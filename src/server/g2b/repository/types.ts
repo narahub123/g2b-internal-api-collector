@@ -5,6 +5,7 @@ import type { OrderPlan } from '@/entities/order-plan/model/order-plan';
 import type { PriorSpec } from '@/entities/prior-spec/model/prior-spec';
 import type { Notice, NoticeKey, NoticeSummary } from '@/entities/notice/model/types';
 import type { openCollectionAttempts } from './collection-attempts';
+import type { LegalDistrictLookup } from '@/entities/notice/model/duty-legal-districts';
 
 // 대시보드에 집계하는 여섯 업무의 저장 행 수이며, 키는 공용 업무 경로와 일치한다.
 export type G2bCollectionCounts = {
@@ -41,7 +42,15 @@ export interface G2bRepository {
    * @returns 이번 호출에서 실제 원본을 저장한 경우 true.
    * @throws 공고 원본 쓰기 또는 트랜잭션 처리에 실패한 경우.
    */
-  save(notice: Notice, openingRevisions?: readonly string[]): Promise<boolean>;
+  /**
+   * 공고 원본과 같은 저장 명령으로 조회용 가공값을 기록한다.
+   * @param notice 저장할 공고 원본.
+   * @param openingRevisions 공고와 연결할 개찰 차수.
+   * @param legalDistricts 지역의무공동도급 누락값을 채울 선택 조회표.
+   * @returns 원본이 실제 저장되었는지 여부.
+   * @throws 원본 쓰기 또는 트랜잭션에 실패한 경우.
+   */
+  save(notice: Notice, openingRevisions?: readonly string[], legalDistricts?: LegalDistrictLookup): Promise<boolean>;
   /**
    * 발주계획을 번호로 조회한다.
    * @param number 조회할 발주계획번호.
