@@ -8,6 +8,7 @@ import { priorSpecFields } from "./prior-spec-list";
 import { resolveG2bBusiness } from "@/shared/lib/g2b/g2b-business";
 import { getNoticeOrderPlanNumber } from "@/entities/order-plan/model/order-plan";
 import type { Notice } from "@/entities/notice/model/types";
+import { buildOdnDutyLgdngList, type LegalDistrictLookup } from "@/entities/notice/model/duty-legal-districts";
 import type { OpeningResult } from "@/entities/opening-result/model/opening-result";
 import type { OrderPlan } from "@/entities/order-plan/model/order-plan";
 import type { PriorSpec } from "@/entities/prior-spec/model/prior-spec";
@@ -27,14 +28,23 @@ function fieldsForSearch(raw: string) {
   return fields;
 }
 
-/** 공고 원본과 함께 쓸 검색·연결·상세 검증 값을 계산한다. */
-export function noticeQueryData(notice: Notice, usable: boolean): string {
+/**
+ * 공고 원본과 함께 저장할 검색·연결·상세 검증 값과 지역의무공동도급 목록을 계산한다.
+ * @param notice 조회용 값의 출처인 공고 원본.
+ * @param usable 상세 화면에 사용할 수 있는 공고인지 여부.
+ * @param legalDistricts 누락된 지역코드나 이름을 보완하는 선택 조회표.
+ * @returns 대상 공고에 지역 목록을 포함한 조회용 JSON 문자열.
+ */
+export function noticeQueryData(notice: Notice, usable: boolean, legalDistricts?: LegalDistrictLookup): string {
   // 외자 전용 원본도 개찰 목록의 기관과 업무구분 조회값을 계산하는 데 사용한다.
   const detail = (notice.payload?.dmItemMap ?? notice.payload?.dlBidPbancM) as Record<string, unknown> | undefined;
   const raw = JSON.stringify(notice);
   const linkedCode = typeof detail?.prcmBsneSeCd === "string" || typeof detail?.prcmBsneSeCd === "number"
     ? String(detail.prcmBsneSeCd).replace(/^ +| +$/g, "") : "";
   const linkedBusiness = resolveG2bBusiness(linkedCode, detail?.prcmBsneSeNm);
+  // 대상 외 공고의 undefined는 직렬화에서 생략되고 대상의 빈 배열은 보존된다.
+  const odnDutyLgdngList = buildOdnDutyLgdngList(notice, legalDistricts);
+  // 기존 조회 속성과 가공한 지역 목록을 동일한 저장 값으로 직렬화한다.
   return JSON.stringify({
     fields: fieldsForSearch(noticeFields(raw)),
     mock: mockNoticeFlag(raw),
@@ -45,6 +55,7 @@ export function noticeQueryData(notice: Notice, usable: boolean): string {
     linkedAgency: searchText(detail?.dmstUntyGrpNm),
     linkedCode: linkedCode || null,
     linkedBusiness: linkedBusiness ? [linkedBusiness] : null,
+    odnDutyLgdngList,
   });
 }
 

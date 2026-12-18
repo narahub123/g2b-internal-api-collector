@@ -196,13 +196,15 @@ export function openG2bRepository(db: G2bDatabase): G2bRepository {
      * 업무 원본과 해당 응답에서 확인한 직접 관계를 기록한다.
      * @param notice 저장할 업무 원본.
      * @param openingRevisions 개찰 수집에서 확인한 대상 차수.
+     * @param legalDistricts 수집 워커가 지역의무공동도급 누락값을 보완할 선택 조회표.
      * @returns 실제 원본 저장 여부.
      * @throws 원본 저장이나 트랜잭션 처리에 실패한 경우.
      */
-    async save(notice, openingRevisions = []) {
+    async save(notice, openingRevisions = [], legalDistricts) {
       // 기존 저장 조건을 통과한 경우에만 확인된 관계를 추가한다.
       return saveWithRelations({ section: "notices", number: notice.number, revision: notice.revision },
-        () => save.run(notice.number, notice.revision, notice.collectedAt, JSON.stringify(notice), noticeQueryData(notice, Boolean(usableNotice(notice, notice)))),
+        () => save.run(notice.number, notice.revision, notice.collectedAt, JSON.stringify(notice),
+          noticeQueryData(notice, Boolean(usableNotice(notice, notice)), legalDistricts)),
         () => noticeRelations(notice, openingRevisions));
     },
     async findOpeningResult({ number, revision, openingRevision }) {

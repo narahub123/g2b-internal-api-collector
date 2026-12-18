@@ -8,6 +8,7 @@ import { mergeNoticePosts, noticePostRecord } from "@/entities/notice/model/noti
 import { etcNoticeDetail, noticeAttachmentGroup, noticeDetail, privateNoticeResult } from "@/entities/notice/model/notice-detail";
 import { getRelatedNoticeKeys } from "@/entities/notice/model/notice-display";
 import type { Notice } from "@/entities/notice/model/types";
+import type { LegalDistrictLookup } from "@/entities/notice/model/duty-legal-districts";
 import { getNoticeOrderPlanNumber, orderPlanNoticeReferences } from "@/entities/order-plan/model/order-plan";
 import { attachmentGroup } from "@/shared/model/g2b/g2b-attachments";
 import { buildAttachmentRegistrationCandidates } from "@/features/download-g2b-attachment/server/attachment-catalog";
@@ -23,11 +24,12 @@ import { findMaintenance } from "@/shared/api/g2b/g2b-maintenance";
  * @param jobId 수집 이력을 연결할 큐 작업 번호.
  * @param onPartialFailure 재시도 판단에 사용할 부분 실패 기록 함수.
  * @param publishAttachments 공고 원본 저장 전 확정한 첨부를 등록하는 선택 함수.
+ * @param legalDistricts 워커에서 초기화한 지역의무공동도급 보완 조회표.
  * @returns 저장한 공고 원본, 개찰 결과 및 원본 갱신 여부.
  * @throws 필수 상세 조회나 공고 저장에 실패한 경우.
  */
 function saveCollectedNotice(input: NoticeQueueInput, jobId: number, onPartialFailure: (error: unknown) => void,
-  publishAttachments?: (files: readonly AttachmentRegistrationCandidate[]) => Promise<void>) {
+  publishAttachments?: (files: readonly AttachmentRegistrationCandidate[]) => Promise<void>, legalDistricts?: LegalDistrictLookup) {
   const { number, revision, methodCode } = input;
   return trackCollectionAttempt({ section: "notices", number, revision, methodCode }, async (recordFailure, recordSave) => {
     // 첨부 등록을 수집 과정에 연결하고 원본 병합은 전체 조회가 끝난 뒤 수행한다.
@@ -110,8 +112,8 @@ function saveCollectedNotice(input: NoticeQueueInput, jobId: number, onPartialFa
         notice.baseAmount = mergeNoticeBaseAmount(notice.baseAmount, previous.baseAmount);
       }
     }
-    // 상세 실패가 있더라도 공고 응답에서 확인한 개찰차수를 원본 저장에 전달한다.
-    const written = await repository.save(notice, openingReport.targetRevisions).catch((error: unknown) => {
+    // 공고 응답에서 확인한 개찰차수와 워커의 지역 보완 조회표를 원본 저장에 전달한다.
+    const written = await repository.save(notice, openingReport.targetRevisions, legalDistricts).catch((error: unknown) => {
       throw collectionError(error, { step: "저장소 공고 저장" });
     });
     // 공고 워커 완료 시 이 시도가 저장한 원본과 대조할 정보를 전달한다.
@@ -145,9 +147,11 @@ async function relatedInputs(notice: Notice): Promise<NoticeQueueInput[]> {
  * 부분 실패에도 저장된 자료와 개찰차수 보고서를 보존하여 같은 작업에서 다시 시도할 수 있게 한다.
  * @param job 선점된 공고 큐 작업.
  * @param attachmentToken 조기 등록 시 검증할 공고 워커 실행권 토큰.
+ * @param legalDistricts 새로 수집한 공고의 지역의무공동도급 누락값을 채울 선택 조회표.
  * @returns 수집 성공, 부분 실패 또는 점검에 따른 큐 결과.
  */
-export async function executeNoticeJob({ id, input, force, executions }: NoticeJob, attachmentToken?: string): Promise<NoticeJobOutcome> {
+export async function executeNoticeJob({ id, input, force, executions }: NoticeJob, attachmentToken?: string,
+  legalDistricts?: LegalDistrictLookup): Promise<NoticeJobOutcome> {
   const repository = getG2bRepository();
   let partial: unknown;
   try {
@@ -174,7 +178,8 @@ export async function executeNoticeJob({ id, input, force, executions }: NoticeJ
         for (const id of ids) confirmedAttachmentIds.add(id);
       }
       : undefined;
-    const collected = saved ? undefined : await saveCollectedNotice(input, id, (error) => { partial = error; }, publish);
+    // 새로 수집할 때만 워커 조회표를 사용해 저장하고 기존 원본을 재사용할 때는 다시 쓰지 않는다.
+    const collected = saved ? undefined : await saveCollectedNotice(input, id, (error) => { partial = error; }, publish, legalDistricts);
     const notice = saved ?? collected.notice;
     const report = collected?.openingReport;
     const result = {

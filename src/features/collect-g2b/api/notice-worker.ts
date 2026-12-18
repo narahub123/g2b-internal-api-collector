@@ -1,4 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { buildLegalDistrictLookup, type LegalDistrictLookup } from "@/entities/notice/model/duty-legal-districts";
+import { getLegalDistrictRows } from "@/server/collections/legal-districts";
 import { getG2bDatabase, getG2bRepository, withNoticeConnectionWarmup } from "@/server/g2b/repository";
 import { acquireNoticeWorkerLease } from "@/server/g2b/repository/notice-worker-lease";
 import { openNoticeAttachmentRuns, type NoticeAttachmentRun } from "@/server/g2b/repository/notice-attachment-runs";
@@ -13,6 +15,27 @@ import { listNoticePeriodTargets } from "./notice-period";
 
 // 대기 중 새로 접수된 수동 작업도 다음 조회에서 선점한다.
 const queuePollMs = 1000;
+
+/**
+ * 큐를 반복 처리하기 전에 워커가 사용할 법정동 조회표를 확보한다.
+ * 사전이 없거나 조회가 실패하면 진단을 한 번 기록하고 원본 정보로 수집을 계속한다.
+ * @returns 존재하는 지역의 양방향 조회표. 확보에 실패하면 비어 있는 조회표.
+ */
+async function loadWorkerLegalDistricts(): Promise<LegalDistrictLookup> {
+  try {
+    // 작업 건수와 무관하게 워커 실행당 한 번만 저장된 사전을 읽는다.
+    const rows = await getLegalDistrictRows();
+    // 저장본이 없으면 예외와 같은 진단 경로를 사용한다.
+    if (!rows) throw new Error("저장된 법정동코드 사전이 없습니다.");
+    // 존재하는 지역의 코드와 이름을 반복 처리 전에 조회표로 만든다.
+    return buildLegalDistrictLookup(rows);
+  } catch (error) {
+    // 표준 수집 오류 진단으로 남기고 사전 오류를 개별 공고 재시도로 전파하지 않는다.
+    logNoticeQueueError("load-legal-districts", error);
+    // 원본의 코드와 이름을 그대로 활용하도록 빈 조회표를 전달한다.
+    return buildLegalDistrictLookup([]);
+  }
+}
 
 async function discoverRun(
   queue: NoticeQueue,
@@ -133,6 +156,8 @@ async function drainQueue(signal: AbortSignal, execute: typeof executeNoticeJob,
   const queue = getG2bRepository().noticeQueue;
   // 단발 워커의 예약 해제를 최초 복구와 같은 트랜잭션에서 처리한다.
   await queue.recover(once);
+  // 큐 선점 전에 준비하고 같은 워커가 처리하는 모든 공고에 공유한다.
+  const legalDistricts = await loadWorkerLegalDistricts();
   let nextMaintenanceCheck = 0;
   let preferRun = true;
   let claimFailures = 0;
@@ -192,7 +217,7 @@ async function drainQueue(signal: AbortSignal, execute: typeof executeNoticeJob,
     const attempts: NoticeAttemptCompletion[] = [];
     try {
       /** 현재 공고 이력과 조기 등록에 같은 워커 실행권을 전달한다. */
-      outcome = await withNoticeAttemptCompletions(job.id, attempts, () => execute(job, attachmentToken));
+      outcome = await withNoticeAttemptCompletions(job.id, attempts, () => execute(job, attachmentToken, legalDistricts));
     } catch (error) {
       const maintenance = findMaintenance(error);
       if (maintenance) {
