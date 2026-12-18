@@ -49,10 +49,12 @@ export async function loadCollectionList<Public extends boolean = false>(
   const regions = await attempts.noticeList.regions(noticeOptions);
   // 같은 공개 범위에서 업무구분 선택지를 준비한다.
   const businesses = await attempts.noticeList.businesses(noticeOptions);
-  // 화면에 제공한 선택지로 URL의 지역 및 업무구분 값을 검증한다.
-  const query = withStatus(parseNoticeListQuery(params, regions, businesses));
+  // 현재 목록에서 노출할 저장 통화를 조회하여 화면과 URL 검증에 같이 사용한다.
+  const currencies = await attempts.noticeList.currencies(noticeOptions);
+  // 화면에 제공한 선택지로 URL의 지역·업무구분·통화 값을 검증한다.
+  const query = withStatus(parseNoticeListQuery(params, regions, businesses, currencies));
   // 검증에 사용한 지역 선택지를 목록에도 전달해 시·도 확장에 재사용한다.
   const result = await attempts.noticeList.page(query, { ...noticeOptions, regionOptions: regions });
   // 기존 화면 데이터 형식과 페이지 링크 함수를 유지한다.
-  return { section, regions, businesses, query, result, href: noticeListHref } as const;
+  return { section, regions, businesses, currencies, query, result, href: noticeListHref } as const;
 }

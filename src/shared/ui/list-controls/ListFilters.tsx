@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { CalendarDays, ChevronDown } from "lucide-react";
 import { ko } from "react-day-picker/locale";
 import { Button } from "@/shared/ui/button";
@@ -17,6 +17,10 @@ type ListFiltersProps = {
   onApply: (value: ListFilterValues) => void;
   resetLabel?: string;
   formId?: string;
+  // 숫자 범위 필드 ID별로 화면이 직접 관리하는 보조 컨트롤을 입력 옆에 배치한다.
+  numberRangeControls?: Readonly<Record<string, ReactNode>>;
+  // 범위 밖에서 관리하는 조건도 함께 초기화해야 하는 화면에서 사용한다.
+  onReset?: () => void;
 };
 
 const emptyValues: ListFilterValues = {};
@@ -26,16 +30,27 @@ const emptyValues: ListFilterValues = {};
  * @param props.filters 각 필터의 고유 ID와 라벨, 다중 선택 옵션 또는 숫자 단위를 지정한다.
  * @param props.onApply 적용 시 검증된 조건을 전달한다. 초기화 시에는 빈 객체를 전달한다.
  * @param props.formId 외부 버튼에서 적용·초기화를 실행할 때 연결할 폼 ID. 지정하면 내부 버튼을 생략한다.
+ * @param props.numberRangeControls 숫자 범위 입력과 함께 표시할 선택적 보조 컨트롤.
+ * @param props.onReset 지정하면 기본 초기화 대신 호출하여 화면에서 관리하는 조건도 초기화한다.
+ * @returns 필터가 설정되어 있으면 연결된 입력 폼을, 없으면 null을 반환한다.
  */
-export function ListFilters({ filters, value = emptyValues, onApply, resetLabel = "초기화", formId }: ListFiltersProps) {
+export function ListFilters({ filters, value = emptyValues, onApply, resetLabel = "초기화", formId, numberRangeControls, onReset }: ListFiltersProps) {
   if (!filters.length) return null;
 
   // 적용값이 바뀌면 이전 화면에서 편집 중이던 조건과 오류를 함께 초기화한다.
-  return <FilterForm key={JSON.stringify(value)} filters={filters} value={value} onApply={onApply} resetLabel={resetLabel} formId={formId} />;
+  return <FilterForm key={JSON.stringify(value)} filters={filters} value={value} onApply={onApply} resetLabel={resetLabel}
+    formId={formId} numberRangeControls={numberRangeControls} onReset={onReset} />;
 }
 
-/** 적용 전 필터 입력을 보관하고, 검증 오류가 없을 때만 목록에 적용할 값을 전달한다. */
-function FilterForm({ filters, value, onApply, resetLabel, formId }: Omit<Required<ListFiltersProps>, "formId"> & Pick<ListFiltersProps, "formId">) {
+/**
+ * 필터 입력을 임시 보관하고 유효한 값만 적용하며 초기화 시 입력과 오류를 지운다.
+ * @param props 필터 정의, 적용값, 폼 연결 정보와 적용·초기화 동작.
+ * @returns 목록 필터 입력과 화면에서 추가한 숫자 범위 컨트롤을 담은 폼.
+ */
+function FilterForm({ filters, value, onApply, resetLabel, formId, numberRangeControls, onReset }: ListFiltersProps & {
+  // 폼을 열 때 적용 상태를 초기 입력값으로 사용한다.
+  value: ListFilterValues;
+}) {
   const id = useId();
   const [draft, setDraft] = useState<Parameters<typeof validateFilters>[1]>(value);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -59,7 +74,9 @@ function FilterForm({ filters, value, onApply, resetLabel, formId }: Omit<Requir
         event.preventDefault();
         setDraft({});
         setErrors({});
-        onApply({});
+        // 추가 상태가 있는 화면은 해당 상태까지 초기화하고 기존 화면은 빈 필터를 적용한다.
+        if (onReset) onReset();
+        else onApply({});
       }}
       onSubmit={(event) => {
         event.preventDefault();
@@ -88,6 +105,8 @@ function FilterForm({ filters, value, onApply, resetLabel, formId }: Omit<Requir
                 </div>
               ) : (
                 <div className="flex flex-wrap items-center gap-2">
+                  {/* 화면에 등록된 보조 컨트롤을 해당 숫자 범위 앞에 표시한다. */}
+                  {numberRangeControls?.[filter.id]}
                   <Input type="text" inputMode="decimal" className="w-24" placeholder="최솟값" aria-label={`${filter.label} 최솟값`} aria-invalid={error ? true : undefined} aria-describedby={errorId} value={range.from ?? ""} onChange={(event) => update(filter.id, { ...range, from: event.target.value })} />
                   <Input type="text" inputMode="decimal" className="w-24" placeholder="최댓값" aria-label={`${filter.label} 최댓값`} aria-invalid={error ? true : undefined} aria-describedby={errorId} value={range.to ?? ""} onChange={(event) => update(filter.id, { ...range, to: event.target.value })} />
                   {filter.unit && <span className="text-sm text-muted-foreground">{filter.unit}</span>}

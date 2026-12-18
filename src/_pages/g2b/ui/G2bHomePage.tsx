@@ -5,6 +5,7 @@ import { formatCollectionIdentifier, type CollectionSearchParams } from "@/share
 import { CollectionListItem } from "@/shared/ui/g2b/CollectionListItem";
 import { CollectionListLabel } from "@/shared/ui/g2b/CollectionListLabel";
 import { LinkedInstitutionBadge } from "@/entities/notice/ui/LinkedInstitutionBadge";
+import { NoticeListAmount } from "@/entities/notice/ui/NoticeListAmount";
 import { CollectionQueryView } from "@/shared/ui/g2b/CollectionQueryView";
 import { G2bSectionNav } from "@/shared/ui/g2b/G2bSectionNav";
 import { ServiceMain } from "@/shared/ui/ServiceMain";
@@ -64,7 +65,7 @@ export async function G2bHomePage({ searchParams }: { searchParams: Promise<Coll
           totalPages={result.totalPages}
           businesses={businesses}
           {...(list.section === "notices"
-            ? { section: list.section, regions: list.regions }
+            ? { section: list.section, regions: list.regions, currencies: list.currencies }
             : { section: list.section })}
         >
           <p className="mb-2 text-sm text-muted-foreground">
@@ -86,6 +87,8 @@ export async function G2bHomePage({ searchParams }: { searchParams: Promise<Coll
                     additionalBadges={section === "notices" && "linkedInstitution" in row && row.linkedInstitution === true
                       ? <LinkedInstitutionBadge /> : undefined}
                   />
+                  {/* 입찰공고는 저장된 금액과 통화를 제목 옆에 표시한다. */}
+                  {"budget" in row && "currency" in row && <NoticeListAmount budget={row.budget} currency={row.currency} />}
                 </CollectionListItem>
               ))}
             </ul>

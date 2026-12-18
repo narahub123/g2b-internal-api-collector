@@ -1,7 +1,7 @@
 import { withBusinessKeys } from "./business-filter";
 import type { G2bDatabase, SQLInputValue } from "./database";
-import type { NoticeListQuery } from "@/entities/notice/model/notice-list-query";
-import { etcNoticeDetail, isMockNotice, noticeDetail } from "@/entities/notice/model/notice-detail";
+import { defaultNoticeCurrency, selectedNoticeCurrency, type NoticeListQuery } from "@/entities/notice/model/notice-list-query";
+import { etcNoticeDetail, isMockNotice, noticeDetail, privateNoticeResult } from "@/entities/notice/model/notice-detail";
 import type { Notice } from "@/entities/notice/model/types";
 import { privateNoticeFilterCodes, resolveG2bBusiness, resolvePrivateNoticeBusinessCode } from "@/shared/lib/g2b/g2b-business";
 import { appendCollectionDateRange, cleanText, searchText, sortDate } from "./collection-list-query";
@@ -69,7 +69,7 @@ export function regionsFrom(raw: unknown) {
 }
 
 /**
- * 수집 원본에서 상세 맵을 선택하고 업무·일정·기관·지역의 목록 조회값을 계산한다.
+ * 수집 원본에서 상세 맵을 선택하고 업무·일정·기관·지역과 유형별 금액·통화의 목록 조회값을 계산한다.
  * @param raw 저장된 공고의 원본 JSON 문자열. 문자열이 아니면 빈 공고로 처리한다.
  * @returns 목록 검색·필터·정렬에 사용하는 JSON 문자열. 지원하는 민간 업무는 원본 코드로 저장한다.
  * @throws 원본 문자열이 유효한 JSON이 아니면 파싱 오류를 전달한다.
@@ -92,7 +92,23 @@ export function noticeFields(raw: unknown) {
     schedule.find(
       (item) => cleanText(item?.subject).replace(/\s+/g, "") === "입찰서제출",
     );
-  const budget = isEtc ? detail.bgtAmt : detail.alotBgtAmt;
+  // 민간 공고는 일반 공고와 다른 응답 맵에서 배정예산을 받는다.
+  const privateResult = privateNoticeResult(payload ?? {});
+  // 민간 금액과 통화는 입찰공고 상세 맵에서 함께 읽는다.
+  const privateDetail = privateResult?.bidPbancMap as Record<string, unknown> | undefined;
+  // 외자 전용은 품목이 정확히 한 건일 때만 해당 품목의 배정금액과 통화를 사용한다.
+  const foreignItems = payload?.dlBidPbancItemL;
+  // 다품목 공고에서는 품목 금액을 합산하거나 수량을 곱하지 않는다.
+  const foreignItem = Array.isArray(foreignItems) && foreignItems.length === 1 ? foreignItems[0] : undefined;
+  // 기타·연계기관과 민간·외자 전용 경로를 먼저 판별한 뒤 일반 공사의 추정금액을 읽는다.
+  const budget = privateResult ? privateDetail?.alotBgtAmt
+    : isEtc ? detail.bgtAmt
+      : isForeign ? foreignItem?.alotAmt
+        : business?.code === "07" ? detail.prspAmt : detail.alotBgtAmt;
+  // 금액을 읽은 원본에서 통화를 가져와 금액과 통화가 서로 다른 레코드를 가리키지 않게 한다.
+  const currency = cleanText(privateResult ? privateDetail?.crnyCd
+    : isEtc ? detail.crnyCd : isForeign ? foreignItem?.crnyCd : detail.crnyCd);
+  // 기존 숫자 문자열 규칙을 적용해 0과 유효한 소수 금액을 유지한다.
   const amount =
     typeof budget === "number" ||
     (typeof budget === "string" && /^[+-]?\d+(?:\.\d+)?$/.test(budget.trim()))
@@ -113,7 +129,9 @@ export function noticeFields(raw: unknown) {
     deadline: sortDate(isEtc || isForeign ? detail.slprRcptDdlnDt : submission?.endDt),
     sortTitle: cleanText(title || detail.bidPbancNm) || null,
     agencies: [...new Set(agencies.map(cleanText).filter(Boolean))],
+    // 계산할 수 없는 금액은 빈값으로 저장하고 원본 통화가 없으면 원화를 사용한다.
     budget: Number.isFinite(amount) ? amount : null,
+    currency: currency || defaultNoticeCurrency,
     // 민간 업무 이외에는 기존 업무구분 코드와 명칭의 우선순위를 유지한다.
     business: privateBusinessCode ?? business?.code ?? business?.label ?? null,
     regions: detail.rgnLmtYn === "Y" ? regionsFrom(detail.rgnLmtCn) : [],
@@ -132,12 +150,23 @@ export function openNoticeList(db: G2bDatabase) {
   const regionOrder = postgres ? "value::jsonb #>> '{}'" : "json_extract(value, '$')";
   const budgetValue = postgres ? "(CASE WHEN jsonb_typeof(public.g2b_search_json(fields) -> 'budget') = 'number' THEN (public.g2b_search_json(fields) ->> 'budget')::numeric END)"
     : "json_extract(fields, '$.budget')";
+  // 통화 선택지와 외화 비교에서 같은 목록 JSON 표현식을 사용한다.
+  const currencyValue = "(public.g2b_search_json(fields) ->> 'currency')";
+  // 기본 통화 행을 제외한 저장 공고만 외화 선택지 인덱스에 포함된다.
+  const foreignCurrencyScope = `collected_at IS NOT NULL AND ${currencyValue} <> 'KRW'`;
   // 화면별로 한 건 이상 사용 중인 선택지의 원래 값을 조회한다.
   const choices = db.prepare(`
     SELECT value FROM g2b_notice_list_options
     WHERE kind = ? AND (CASE WHEN ? THEN visible ELSE total END) > 0
     ORDER BY ${regionOrder}
   `);
+  // 페이지를 열 때 기본 통화 행을 읽지 않도록 비원화만 포함하는 PostgreSQL 인덱스 범위에서 선택지를 조회한다.
+  const currencyChoices = postgres ? db.prepare(`
+    SELECT DISTINCT ${currencyValue} AS currency
+    FROM g2b_notice_list
+    WHERE ${foreignCurrencyScope} AND (? = 0 OR is_mock = 0)
+    ORDER BY currency
+  `) : undefined;
   /**
    * 목록과 같은 공개 범위에서 저장된 참가가능지역명만 읽는다.
    * @param excludeMockNotices 모의공고에서만 쓰는 지역을 제외할지 여부.
@@ -160,6 +189,18 @@ export function openNoticeList(db: G2bDatabase) {
   `);
 
   return {
+    /**
+     * 저장된 비원화 통화를 중복 없이 읽고 기본값인 원화를 맨 앞에 둔다.
+     * @param options 목록과 같은 범위로 모의공고 선택지를 제외할지 지정한다.
+     * @returns 원화와 현재 노출 범위에서 선택할 수 있는 저장 통화 코드.
+     * @throws 저장된 통화 선택지를 조회하지 못한 경우.
+     */
+    async currencies({ excludeMockNotices = false }: NoticeListOptions = {}): Promise<string[]> {
+      // 현재 화면의 모의공고 노출 조건을 선택지 조회에도 적용한다.
+      const rows = await currencyChoices?.all(Number(excludeMockNotices)) ?? [];
+      // 기본 통화는 공고가 빈 경우에도 초기 선택값으로 제공한다.
+      return [defaultNoticeCurrency, ...rows.map(({ currency }) => String(currency))];
+    },
     /**
      * 저장된 공고의 업무구분 선택지를 준비하고 해당 범위의 민간 업무를 한 선택지로 묶는다.
      * @param options 사용자 목록을 구성할 때 모의공고의 업무구분을 제외할지 지정한다.
@@ -259,16 +300,18 @@ export function openNoticeList(db: G2bDatabase) {
       appendCollectionDateRange(where, values, postgres ? "(public.g2b_search_json(fields) ->> 'submission')" : "json_extract(fields, '$.submission')", query.filters.submission);
       // 예산은 JSON에 저장한 숫자에 기존의 포함 범위를 적용한다.
       const budget = query.filters.budget;
-      if (budget && ("from" in budget || "to" in budget)) {
+      // 범위가 지정된 경우에만 금액 필터로 판단하며 0도 유효한 경계로 유지한다.
+      const budgetRange = budget && ("from" in budget || "to" in budget) ? budget : undefined;
+      if (budgetRange) {
         // 최솟값이 지정된 경우 같거나 큰 예산을 선택한다.
-        if (budget.from !== undefined) {
+        if (budgetRange.from !== undefined) {
           where.push(`${budgetValue} >= ?`);
-          values.push(budget.from);
+          values.push(budgetRange.from);
         }
         // 최댓값이 지정된 경우 같거나 작은 예산을 선택한다.
-        if (budget.to !== undefined) {
+        if (budgetRange.to !== undefined) {
           where.push(`${budgetValue} <= ?`);
-          values.push(budget.to);
+          values.push(budgetRange.to);
         }
       }
       // 다중 선택값을 그대로 보존해 시·군·구와 붙여 쓴 지역은 완전히 일치할 때만 조회한다.
@@ -314,6 +357,17 @@ export function openNoticeList(db: G2bDatabase) {
       }
       const [field, direction] = query.sort.split("-");
       const order = sortColumns.get(field) ?? "posted";
+      // 통화 단독 선택은 범위를 좁히지 않고 금액 비교가 있을 때만 집계와 페이지에 적용한다.
+      if (postgres && (budgetRange || order === "budget")) {
+        // 선택값에 따라 원화 누락값을 포함하거나 외화 부분 인덱스 범위에서 후보를 찾는다.
+        const currency = selectedNoticeCurrency(query.filters);
+        // 외화는 저장 공고에서만 가능하며 원화에서는 기존 미수집 행의 빈 금액 정렬을 유지한다.
+        where.push(currency === defaultNoticeCurrency
+          ? `COALESCE(${currencyValue}, 'KRW') = ?`
+          : `${foreignCurrencyScope} AND ${currencyValue} = ?`);
+        // 같은 통화 기준을 집계와 페이지 쿼리에 바인딩한다.
+        values.push(currency);
+      }
       // 지원하는 검색에만 공통 후보 탐색을 적용한다.
       const pageOptions = { where, values, order, ascending: direction === "asc", excludeMockNotices, publicView };
       // 날짜 범위가 활성화되면 기존 날짜 인덱스가 후보를 좁히도록 한다.

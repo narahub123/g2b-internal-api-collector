@@ -27,6 +27,7 @@ import {
 import { CollectionListItem } from "@/shared/ui/g2b/CollectionListItem";
 import { CollectionListLabel } from "@/shared/ui/g2b/CollectionListLabel";
 import { LinkedInstitutionBadge } from "@/entities/notice/ui/LinkedInstitutionBadge";
+import { NoticeListAmount } from "@/entities/notice/ui/NoticeListAmount";
 import { CollectionFailureDetails } from "./CollectionFailureDetails";
 import { AdminPageHeading } from "./AdminPageHeading";
 
@@ -60,6 +61,9 @@ type DisplayRow = {
   > & {
     // 입찰공고 저장 원본에서 조회한 연계기관 여부를 행에 전달한다.
     linkedInstitution?: boolean;
+    // 저장된 입찰공고에서만 금액과 통화를 카드에 전달한다.
+    budget?: number | null;
+    currency?: string;
   };
   failure?: Pick<
     CollectionOverview["failures"][number],
@@ -168,7 +172,7 @@ export async function CollectionListPage({
         totalPages={paginated.result.totalPages}
         businesses={paginated.businesses}
         {...(paginated.section === "notices"
-          ? { section: paginated.section, regions: paginated.regions }
+          ? { section: paginated.section, regions: paginated.regions, currencies: paginated.currencies }
           : { section: paginated.section })}
       >
         {rows.length === 0 ? (
@@ -255,6 +259,8 @@ function CollectionRows({
               additionalBadges={section === "notices" && savedItem?.linkedInstitution === true ? <LinkedInstitutionBadge /> : undefined}
               uncollected={!savedItem}
             />
+            {/* 저장된 입찰공고에서만 금액을 통화와 함께 표시한다. */}
+            {savedItem?.currency && <NoticeListAmount budget={savedItem.budget} currency={savedItem.currency} />}
           </CollectionListItem>
         );
       })}

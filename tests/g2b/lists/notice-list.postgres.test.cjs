@@ -11,6 +11,100 @@ const { noticeQueryData } = require("../../../src/server/g2b/repository/query-da
 // 테스트용 서버 URL이 설정된 경우에만 실제 DB 검증을 등록한다.
 const testUrl = process.env.G2B_POSTGRES_TEST_URL;
 
+/** 유형별 원본 경로에서 금액과 통화를 읽고 수량·빈값·숫자 문자열을 처리하는지 확인한다. */
+test("공고 유형별 원본 금액과 통화를 목록용 값으로 저장한다", function verifyNoticeAmounts() {
+  // 각 응답에 경쟁하는 금액 필드를 넣어 유형별로 올바른 원본을 선택하는지 확인한다.
+  const cases = [
+    [{ dmItemMap: { prcmBsneSeCd: "07", prspAmt: " 3002593800 ", alotBgtAmt: 1 } }, 3002593800, "KRW"],
+    [{ dmItemMap: { prcmBsneSeCd: "01", alotBgtAmt: 0, prspAmt: 1 } }, 0, "KRW"],
+    [{ dmItemMap: { prcmBsneSeCd: "09", alotBgtAmt: "15.75" } }, 15.75, "KRW"],
+    [{ dmItemMap: { prcmBsneSeCd: "05", alotBgtAmt: " " } }, null, "KRW"],
+    [{ dlUntyBidPbancM: { bgtAmt: 70, alotBgtAmt: 1 } }, 70, "KRW"],
+    [{ dlUntyBidPbancM: { prcmBsneSeCd: "07", bgtAmt: 80, prspAmt: 1 } }, 80, "KRW"],
+    [{ dmItemMap: { prcmBsneSeCd: "07", prspAmt: 1 }, result: { bidPbancMap: { alotBgtAmt: "0", crnyCd: "EUR" } } }, 0, "EUR"],
+    [{ dlBidPbancM: { alotBgtAmt: 1 }, dlBidPbancItemL: [{ alotAmt: "249335", crnyCd: "USD", qty: 3 }] }, 249335, "USD"],
+    [{ dlBidPbancM: {}, dlBidPbancItemL: [{ crnyCd: "USD" }] }, null, "USD"],
+    [{ dlBidPbancM: {}, dlBidPbancItemL: [{ alotAmt: 10, crnyCd: "USD" }, { alotAmt: 20, crnyCd: "EUR" }] }, null, "KRW"],
+  ];
+  // 원본을 실제 공고 저장 경로에 넘겨 목록용 JSON의 금액·통화를 확인한다.
+  for (const [payload, budget, currency] of cases) {
+    // 저장소가 목록을 만들 때 읽는 fields에서 결과를 검증한다.
+    const { fields } = JSON.parse(noticeQueryData({ payload }, true));
+    assert.equal(fields.budget, budget);
+    assert.equal(fields.currency, currency);
+  }
+});
+
+/** 저장 행과 공개 범위가 통화 선택지, 금액 범위, 정렬, 페이지 집계에 일관되게 적용되는지 검증한다. */
+test("PostgreSQL 공고 목록은 금액 비교 시에만 선택 통화를 적용한다", { skip: !testUrl }, async function verifyNoticeCurrencyFilter(t) {
+  // 실제 프로젝트 마이그레이션과 목록 저장소를 사용하는 격리 DB를 준비한다.
+  const { Pool } = require("pg");
+  const { G2bDatabase } = require("../../../src/server/g2b/repository/database");
+  const { PostgresDatabase } = require("../../../src/server/g2b/repository/postgres-database");
+  const { openNoticeList } = require("../../../src/server/g2b/repository/notice-list");
+  const { parseNoticeListQuery, noticeListHref } = require("../../../src/entities/notice/model/notice-list-query");
+  const { COLLECTION_LIST_PAGE_SIZE: pageSize } = require("../../../src/shared/config/collection-list");
+  const pool = new Pool({ connectionString: await createPostgresTestDatabase(t, testUrl) });
+  const list = openNoticeList(new G2bDatabase(new PostgresDatabase(pool)));
+  // 공개 목록은 저장 공고 중 모의공고를 제외해 선택지와 금액 결과를 조회한다.
+  const publicOptions = { publicView: true, excludeMockNotices: true };
+  try {
+    // 통화가 없는 이전 공고, 모의공고와 두 페이지에 걸친 외화 공고를 같은 날짜에 저장한다.
+    const fixtures = [
+      ["LEGACY", 0, undefined], ["WON", 50, "KRW"], ["MOCK", 1, "JPY"], ["USD-NULL", null, "USD"],
+      ...Array.from({ length: pageSize }, (_, index) => ["USD-" + index, index, "USD"]),
+    ];
+    // 기존 저장 트리거로 표시·조회용 목록이 갱신되도록 원본 테이블에 삽입한다.
+    for (const [number, budget, currency] of fixtures) {
+      // 통화 미저장 상태와 모의공고를 포함한 파생 조회값을 생성한다.
+      const payload = { dmItemMap: { pbancKndNm: number === "MOCK" ? "모의공고" : "등록공고", alotBgtAmt: budget, crnyCd: currency } };
+      const lookup = JSON.parse(noticeQueryData({ payload }, true));
+      if (!currency) delete lookup.fields.currency;
+      await pool.query("INSERT INTO notices (number, revision, collected_at, data, query_data) VALUES ($1, '000', '2026-01-03', $2, $3)",
+        [number, JSON.stringify({ payload }), JSON.stringify(lookup)]);
+    }
+    // 저장된 통화만 선택지에 포함하고 모의공고에서만 쓰는 JPY는 공개 범위에서 제외한다.
+    const currencies = await list.currencies(publicOptions);
+    assert.deepEqual(currencies, ["KRW", "USD"]);
+    assert.deepEqual(await list.currencies(), ["KRW", "JPY", "USD"]);
+    /**
+     * 화면과 같은 URL 검증을 거쳐 공개 목록 결과를 조회한다.
+     * @param params 페이지와 금액·통화 조건을 담은 URL 매개변수.
+     * @returns 공개 범위로 조회한 상태별 건수와 현재 페이지.
+     * @throws 목록에서 조회 또는 집계에 실패한 경우.
+     */
+    function page(params) {
+      // 동일한 통화 선택지로 URL을 해석한 뒤 저장소에 전달한다.
+      return list.page(parseNoticeListQuery(params, [], [], currencies), publicOptions);
+    }
+    // 통화 단독 선택은 최신순을 유지하고 다른 통화도 포함한다.
+    assert.equal((await page({ currency: "USD" })).counts.total, pageSize + 3);
+    // 범위의 0 경계는 활성 조건이며 같은 통화의 0 금액만 조회한다.
+    const exact = await page({ currency: "USD", budgetFrom: "0", budgetTo: "0" });
+    assert.equal(exact.counts.total, 1);
+    assert.deepEqual(exact.rows.map(({ number, budget, currency }) => [number, budget, currency]), [["USD-0", 0, "USD"]]);
+    // 정렬만 선택하면 원화를 기본 적용하고 누락된 기존 통화도 원화로 해석한다.
+    assert.deepEqual((await page({ sort: "budget-desc" })).rows.map(({ number, currency }) => [number, currency]),
+      [["WON", "KRW"], ["LEGACY", "KRW"]]);
+    // 외화를 정렬하면 첫 행은 숫자 순서로 결정되며 빈 금액은 두 방향 모두 마지막 페이지에 남는다.
+    for (const [sort, first] of [["budget-asc", 0], ["budget-desc", pageSize - 1]]) {
+      const sorted = await page({ currency: "USD", sort });
+      assert.equal(sorted.rows[0].budget, first);
+      assert.equal(sorted.totalPages, 2);
+      const next = await page({ currency: "USD", sort, page: "2" });
+      assert.equal(next.counts.total, pageSize + 1);
+      assert.deepEqual(next.rows.map(({ number, budget, currency }) => [number, budget, currency]), [["USD-NULL", null, "USD"]]);
+    }
+    // URL에 통화와 다음 페이지를 보존하며 선택지에 없는 통화는 기본값으로 돌아간다.
+    const query = parseNoticeListQuery({ currency: "USD", sort: "budget-desc", page: "2" }, [], [], currencies);
+    assert.equal(noticeListHref("/notices", query), "/notices?currency=USD&sort=budget-desc&page=2");
+    assert.deepEqual((await page({ currency: "JPY", sort: "budget-asc" })).rows.map(({ number }) => number), ["LEGACY", "WON"]);
+  } finally {
+    // 테스트 완료 또는 실패 시 격리 DB 연결을 닫는다.
+    await pool.end();
+  }
+});
+
 // 신규 저장과 마이그레이션에서 비교할 원본 코드와 기존·변경 조회값이다.
 const businessCases = [
   { code: "21", label: "", before: null, after: "21" },

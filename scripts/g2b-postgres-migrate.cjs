@@ -42,6 +42,8 @@ const migrations = [
   { version: 16, files: ["016-business-group-number.sql"] },
   // 기존 공고의 민간 업무구분을 원본 코드로 보정한다.
   { version: 17, files: ["017-private-notice-business.sql"] },
+  // 저장된 외화 선택지를 조회할 때 원화와 레거시 공고를 읽지 않도록 부분 인덱스를 추가한다.
+  { version: 18, files: ["018-notice-currency-options.sql"] },
 ];
 
 /** 비밀값 없이 운영자가 확인할 수 있는 접속 대상 검증 오류다. */
