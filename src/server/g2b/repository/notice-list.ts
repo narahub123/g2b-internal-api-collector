@@ -1,6 +1,6 @@
 import { withBusinessKeys } from "./business-filter";
 import type { G2bDatabase, SQLInputValue } from "./database";
-import { defaultNoticeCurrency, selectedNoticeCurrency, type NoticeListQuery } from "@/entities/notice/model/notice-list-query";
+import { defaultNoticeCurrency, noticeSortForCurrency, selectedNoticeCurrency, type NoticeListQuery } from "@/entities/notice/model/notice-list-query";
 import { etcNoticeDetail, isMockNotice, noticeDetail, privateNoticeResult } from "@/entities/notice/model/notice-detail";
 import type { Notice } from "@/entities/notice/model/types";
 import { privateNoticeFilterCodes, resolveG2bBusiness, resolvePrivateNoticeBusinessCode } from "@/shared/lib/g2b/g2b-business";
@@ -298,8 +298,10 @@ export function openNoticeList(db: G2bDatabase) {
       // 날짜 경계는 게시일 열과 제출 시작일 인덱스의 표현식에 직접 적용한다.
       appendCollectionDateRange(where, values, "posted", query.filters.posted);
       appendCollectionDateRange(where, values, postgres ? "(public.g2b_search_json(fields) ->> 'submission')" : "json_extract(fields, '$.submission')", query.filters.submission);
-      // 예산은 JSON에 저장한 숫자에 기존의 포함 범위를 적용한다.
-      const budget = query.filters.budget;
+      // 명시 통화는 금액 범위와 정렬의 사용 여부와 독립적으로 적용한다.
+      const currency = selectedNoticeCurrency(query.filters);
+      // PostgreSQL의 전체 통화 조회에는 금액 경계를 적용하지 않는다.
+      const budget = currency || !postgres ? query.filters.budget : undefined;
       // 범위가 지정된 경우에만 금액 필터로 판단하며 0도 유효한 경계로 유지한다.
       const budgetRange = budget && ("from" in budget || "to" in budget) ? budget : undefined;
       if (budgetRange) {
@@ -355,12 +357,13 @@ export function openNoticeList(db: G2bDatabase) {
           : "+json_extract(fields, '$.business') IN (SELECT value FROM json_each(?))");
         values.push(JSON.stringify(business));
       }
-      const [field, direction] = query.sort.split("-");
+      // 직접 조회에서 통화 없이 금액순이 전달된 경우에도 기본 정렬을 적용한다.
+      const sort = postgres ? noticeSortForCurrency(query.sort, currency) : query.sort;
+      // 검증한 정렬에서 목록의 열과 정렬 방향을 얻는다.
+      const [field, direction] = sort.split("-");
       const order = sortColumns.get(field) ?? "posted";
-      // 통화 단독 선택은 범위를 좁히지 않고 금액 비교가 있을 때만 집계와 페이지에 적용한다.
-      if (postgres && (budgetRange || order === "budget")) {
-        // 선택값에 따라 원화 누락값을 포함하거나 외화 부분 인덱스 범위에서 후보를 찾는다.
-        const currency = selectedNoticeCurrency(query.filters);
+      // 선택한 통화는 금액 조건 없이도 집계와 페이지의 같은 조회 범위로 적용한다.
+      if (postgres && currency) {
         // 외화는 저장 공고에서만 가능하며 원화에서는 기존 미수집 행의 빈 금액 정렬을 유지한다.
         where.push(currency === defaultNoticeCurrency
           ? `COALESCE(${currencyValue}, 'KRW') = ?`

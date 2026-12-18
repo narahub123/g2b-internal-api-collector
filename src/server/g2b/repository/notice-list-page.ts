@@ -1,7 +1,7 @@
 import { dateBucketPageSql, firstDateSeekPage, rangedDatePage } from "./date-bucket-page";
 import { budgetPageSql } from "./budget-range-page";
 import { COLLECTION_LIST_PAGE_SIZE as pageSize } from "@/shared/config/collection-list";
-import { defaultNoticeCurrency, type NoticeListQuery } from "@/entities/notice/model/notice-list-query";
+import type { NoticeListQuery } from "@/entities/notice/model/notice-list-query";
 import type { CollectionListRow } from "./collection-attempts";
 import type { G2bDatabase, SQLInputValue } from "./database";
 import { numberSearchSource, type SearchGram } from "./number-search";
@@ -33,10 +33,6 @@ type PublicNoticeRow = Omit<CollectionListRow, "id" | "startedAt" | "status" | "
 type NoticeRow<Public extends boolean> = (Public extends true ? PublicNoticeRow : CollectionListRow) & {
   // 수집 원본에 불리언 플래그가 있는 공고에서만 true다.
   linkedInstitution: boolean;
-  // 저장된 목록용 금액으로, 미수집 또는 금액이 없는 공고는 null이다.
-  budget: number | null;
-  // 저장 통화 또는 이전 공고의 기본 통화다.
-  currency: string;
 };
 
 /**
@@ -149,12 +145,6 @@ export async function queryNoticePage<Public extends boolean = false>(
   const linkedInstitutionColumn = postgres
     ? `COALESCE((public.g2b_search_json(saved.data) #> '{documents,linkedInstitution}') = 'true'::jsonb, FALSE) AS "linkedInstitution",`
     : "";
-  // 페이지 키가 확정된 뒤 이미 조인한 저장 공고에서 표시용 금액과 통화를 가져온다.
-  const amountColumns = postgres
-    ? `CASE WHEN jsonb_typeof(public.g2b_search_json(saved.query_data) #> '{fields,budget}') = 'number'
-        THEN public.g2b_search_json(saved.query_data) #>> '{fields,budget}' END AS budget,
-      public.g2b_search_json(saved.query_data) #>> '{fields,currency}' AS currency,`
-    : "";
   // 페이지, 원본, 관리자 이력을 한 문장에서 가져와 같은 시점의 결과를 반환한다.
   const sql = `WITH ${pageCtes}
     SELECT paged.number, paged.revision, paged.opening_revision AS "openingRevision",
@@ -165,7 +155,6 @@ export async function queryNoticePage<Public extends boolean = false>(
       ${postgres ? "public.g2b_search_json(saved.data) #>> '{payload,dmItemMap,prcmBsneSeNm}'" : "json_extract(saved.data, '$.payload.dmItemMap.prcmBsneSeNm')"} AS "businessLabel",
       ${attemptColumns}
       ${linkedInstitutionColumn}
-      ${amountColumns}
       paged.sortValue AS "sortValue", totals.total, totals.collected, ${selected} AS "selectedCount"
     FROM totals LEFT JOIN paged ON TRUE
     LEFT JOIN notices saved ON paged.collected_at IS NOT NULL AND saved.number = paged.number AND saved.revision = paged.revision
@@ -179,9 +168,6 @@ export async function queryNoticePage<Public extends boolean = false>(
     (CollectionListRow & {
       // 저장 데이터에서 확인한 연계기관 표시 여부다.
       linkedInstitution?: unknown;
-      // PostgreSQL이 정밀도를 유지해 반환한 금액 문자열과 저장 통화 코드다.
-      budget?: string | null;
-      currency?: string | null;
       // 요청에 일치하는 전체 건수, 수집 건수, 현재 상태 건수 및 페이지 정렬값이다.
       total: number; collected: number; selectedCount: number; sortValue: string | number | null;
     })[];
@@ -196,10 +182,6 @@ export async function queryNoticePage<Public extends boolean = false>(
     rows: rows.filter((row) => row.number !== null).map((row) => ({ ...row,
       // 원본에서 표시 플래그를 읽을 수 없는 목록 행은 false로 통일한다.
       linkedInstitution: row.linkedInstitution === true,
-      // 표시 금액으로 변환하되 비어 있는 행과 숫자 0을 구분한다.
-      budget: row.budget == null ? null : Number(row.budget),
-      // 마이그레이션 전 공고도 조회 시 원화로 표시한다.
-      currency: row.currency ?? defaultNoticeCurrency,
       ...(options.publicView ? {} : { id: row.id == null ? null : Number(row.id) }),
       sortValue: postgres && order === "budget" && row.sortValue != null ? Number(row.sortValue) : row.sortValue,
       total: Number(row.total), collected: Number(row.collected), selectedCount: Number(row.selectedCount) })) as

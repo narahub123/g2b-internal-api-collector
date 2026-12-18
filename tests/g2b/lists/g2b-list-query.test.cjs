@@ -168,11 +168,12 @@ test('입찰공고 조건은 페이지 조회 전에 적용하며 협정서 일�
     const businesses = await attempts.noticeList.businesses();
     const page = async (params) => await attempts.noticeList.page(parseNoticeListQuery(params, regions, businesses));
     const numbers = async (params) => (await page(params)).rows.map((row) => row.number);
-    assert.deepEqual((await numbers({ field: 'agency', q: '수요기관', region: ['경기도', '서울특별시'], postedTo: '2026-11-01', submissionFrom: '2026-11-05', budgetTo: '1' })), ['N01']);
+    // 금액 범위는 명시 통화에서 활성화되어 기존 필터 조합의 결과를 유지한다.
+    assert.deepEqual((await numbers({ field: 'agency', q: '수요기관', region: ['경기도', '서울특별시'], postedTo: '2026-11-01', submissionFrom: '2026-11-05', currency: 'KRW', budgetTo: '1' })), ['N01']);
     assert.deepEqual((await numbers({ q: '& 검증' })), ['N01']);
     assert.deepEqual((await numbers({ field: 'number', q: 'missing', status: 'uncollected' })), ['MISSING']);
     assert.deepEqual((await numbers({ field: 'number', q: 'N01 - 000' })), ['N01']);
-    const regionQuery = { region: ['경기도', '부산광역시'], sort: 'budget-asc' };
+    const regionQuery = { region: ['경기도', '부산광역시'], currency: 'KRW', sort: 'budget-asc' };
     // 업무구분을 함께 적용하거나 해제해도 선택 지역이 명시된 공고만 남는다.
     assert.deepEqual((await numbers({ ...regionQuery, business: ['03', '01'] })), ['N01']);
     assert.deepEqual((await numbers(regionQuery)), ['N01', 'N04']);
@@ -186,10 +187,11 @@ test('입찰공고 조건은 페이지 조회 전에 적용하며 협정서 일�
       assert.deepEqual((await page({ status, field: 'number', q: '존재하지 않음' })).counts, { total: 0, collected: 0, uncollected: 0 });
     }
     assert.deepEqual((await numbers({ submissionTo: '2026-11-02' })), []);
-    assert.deepEqual((await numbers({ sort: 'budget-desc', page: '2' })), ['N08', 'N07', 'N06', 'N05', 'N04', 'N03', 'N02', 'N01', 'MISSING']);
+    assert.deepEqual((await numbers({ currency: 'KRW', sort: 'budget-desc', page: '2' })), ['N08', 'N07', 'N06', 'N05', 'N04', 'N03', 'N02', 'N01', 'MISSING']);
     assert.equal((await page({ page: '999' })).page, 2);
+    // 금액순도 원화 조건에서 실제로 활성화해 모든 정렬의 페이지 크기를 확인한다.
     for (const sort of ['posted-asc', 'submission-asc', 'deadline-desc', 'title-asc', 'budget-asc']) {
-      assert.equal((await page({ sort })).rows.length, 15);
+      assert.equal((await page({ sort, ...(sort === 'budget-asc' && { currency: 'KRW' }) })).rows.length, 15);
     }
     const query = parseNoticeListQuery({ field: 'agency', q: '기관', region: regions, business: '03', page: '2', sort: 'deadline-asc' }, regions, businesses);
     const href = new URL(noticeListHref('/notices', query), 'http://localhost');
@@ -208,7 +210,7 @@ test('입찰공고 조건은 페이지 조회 전에 적용하며 협정서 일�
     assert.ok(updatedBusinesses.some(({ value, label }) => value === '09' && label === '기타'));
     const etc = await attempts.noticeList.page(parseNoticeListQuery({
       business: '09', field: 'agency', q: '기타 수요기관', postedTo: '2026-10-26',
-      submissionFrom: '2026-10-27', budgetFrom: '1000', sort: 'deadline-asc',
+      submissionFrom: '2026-10-27', currency: 'KRW', budgetFrom: '1000', sort: 'deadline-asc',
     }, regions, updatedBusinesses));
     assert.deepEqual(etc.rows.map(({ number, businessCode }) => [number, businessCode]), [['R26BK01792130', '09']]);
     const mockKinds = [
@@ -232,7 +234,7 @@ test('입찰공고 조건은 페이지 조회 전에 적용하며 협정서 일�
     assert.ok((await list.businesses()).some(({ value }) => value === '02'));
     assert.ok(!(await list.regions(publicOptions)).includes('광주광역시'));
     assert.ok(!(await list.businesses(publicOptions)).some(({ value }) => value === '02'));
-    const publicQuery = parseNoticeListQuery({ status: 'collected', sort: 'budget-desc' }, [], []);
+    const publicQuery = parseNoticeListQuery({ status: 'collected', currency: 'KRW', sort: 'budget-desc' }, [], []);
     assert.equal((await list.page(publicQuery)).totalPages, 3);
     const publicPage = await list.page(publicQuery, publicOptions);
     assert.deepEqual(publicPage.counts, { total: 26, collected: 25, uncollected: 1 });

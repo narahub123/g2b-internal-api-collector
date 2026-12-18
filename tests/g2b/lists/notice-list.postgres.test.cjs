@@ -35,8 +35,8 @@ test("공고 유형별 원본 금액과 통화를 목록용 값으로 저장한�
   }
 });
 
-/** 저장 행과 공개 범위가 통화 선택지, 금액 범위, 정렬, 페이지 집계에 일관되게 적용되는지 검증한다. */
-test("PostgreSQL 공고 목록은 금액 비교 시에만 선택 통화를 적용한다", { skip: !testUrl }, async function verifyNoticeCurrencyFilter(t) {
+/** 통화 선택이 금액 조건과 독립적으로 목록과 집계에 적용되는지 검증한다. */
+test("PostgreSQL 공고 목록은 선택한 통화를 목록과 집계에 독립적으로 적용한다", { skip: !testUrl }, async function verifyNoticeCurrencyFilter(t) {
   // 실제 프로젝트 마이그레이션과 목록 저장소를 사용하는 격리 DB를 준비한다.
   const { Pool } = require("pg");
   const { G2bDatabase } = require("../../../src/server/g2b/repository/database");
@@ -77,31 +77,68 @@ test("PostgreSQL 공고 목록은 금액 비교 시에만 선택 통화를 적�
       // 동일한 통화 선택지로 URL을 해석한 뒤 저장소에 전달한다.
       return list.page(parseNoticeListQuery(params, [], [], currencies), publicOptions);
     }
-    // 통화 단독 선택은 최신순을 유지하고 다른 통화도 포함한다.
-    assert.equal((await page({ currency: "USD" })).counts.total, pageSize + 3);
+    // 첫 진입에는 전 통화를 표시하고, 통화 없는 직접 URL의 금액 조건도 무시한다.
+    const initial = await page({});
+    assert.equal(initial.counts.total, pageSize + 3);
+    assert.deepEqual(await page({ budgetTo: "0", sort: "budget-desc" }), initial);
+    // 금액 조건 없이도 통화를 적용하고 총건수와 페이지의 공고가 같은 범위인지 확인한다.
+    const usdOnly = await page({ currency: "USD" });
+    assert.deepEqual(usdOnly.counts, { total: pageSize + 1, collected: pageSize + 1, uncollected: 0 });
+    assert.ok(usdOnly.rows.every(({ number }) => number.startsWith("USD-")));
+    const krwOnly = await page({ currency: "KRW" });
+    assert.deepEqual(krwOnly.counts, { total: 2, collected: 2, uncollected: 0 });
+    assert.deepEqual(krwOnly.rows.map(({ number }) => number).sort(), ["LEGACY", "WON"]);
     // 범위의 0 경계는 활성 조건이며 같은 통화의 0 금액만 조회한다.
     const exact = await page({ currency: "USD", budgetFrom: "0", budgetTo: "0" });
     assert.equal(exact.counts.total, 1);
-    assert.deepEqual(exact.rows.map(({ number, budget, currency }) => [number, budget, currency]), [["USD-0", 0, "USD"]]);
-    // 정렬만 선택하면 원화를 기본 적용하고 누락된 기존 통화도 원화로 해석한다.
-    assert.deepEqual((await page({ sort: "budget-desc" })).rows.map(({ number, currency }) => [number, currency]),
-      [["WON", "KRW"], ["LEGACY", "KRW"]]);
+    assert.deepEqual(exact.rows.map(({ number }) => number), ["USD-0"]);
+    // 명시적 원화에는 이전 통화 미저장 행을 포함하고 숫자 기준으로 정렬한다.
+    assert.deepEqual((await page({ currency: "KRW", sort: "budget-desc" })).rows.map(({ number }) => number),
+      ["WON", "LEGACY"]);
     // 외화를 정렬하면 첫 행은 숫자 순서로 결정되며 빈 금액은 두 방향 모두 마지막 페이지에 남는다.
     for (const [sort, first] of [["budget-asc", 0], ["budget-desc", pageSize - 1]]) {
       const sorted = await page({ currency: "USD", sort });
-      assert.equal(sorted.rows[0].budget, first);
+      assert.equal(sorted.rows[0].sortValue, first);
       assert.equal(sorted.totalPages, 2);
       const next = await page({ currency: "USD", sort, page: "2" });
       assert.equal(next.counts.total, pageSize + 1);
-      assert.deepEqual(next.rows.map(({ number, budget, currency }) => [number, budget, currency]), [["USD-NULL", null, "USD"]]);
+      assert.deepEqual(next.rows.map(({ number, sortValue }) => [number, sortValue]), [["USD-NULL", null]]);
     }
-    // URL에 통화와 다음 페이지를 보존하며 선택지에 없는 통화는 기본값으로 돌아간다.
+    // URL에 외화·원화 선택을 보존하며 선택지에 없는 통화는 전체 조회로 돌아간다.
     const query = parseNoticeListQuery({ currency: "USD", sort: "budget-desc", page: "2" }, [], [], currencies);
     assert.equal(noticeListHref("/notices", query), "/notices?currency=USD&sort=budget-desc&page=2");
-    assert.deepEqual((await page({ currency: "JPY", sort: "budget-asc" })).rows.map(({ number }) => number), ["LEGACY", "WON"]);
+    assert.equal(noticeListHref("/notices", parseNoticeListQuery({ currency: "KRW" }, [], [], currencies)), "/notices?currency=KRW");
+    assert.deepEqual(await page({ currency: "JPY", sort: "budget-asc" }), initial);
   } finally {
     // 테스트 완료 또는 실패 시 격리 DB 연결을 닫는다.
     await pool.end();
+  }
+});
+
+/** 통화 전환과 필터 초기화에 사용하는 URL 조건 변경을 검증한다. */
+test("공고 통화를 변경하면 금액 범위를 다시 사용하지 않는다", function verifyNoticeCurrencyTransitions() {
+  // 공고 화면이 사용하는 실제 URL 파서, 전환 함수와 링크 생성기를 준비한다.
+  const { parseNoticeListQuery, changeNoticeListCurrency, noticeListHref } = require("../../../src/entities/notice/model/notice-list-query");
+  const currencies = ["KRW", "USD"];
+  // 원화와 외화 양쪽에서 금액순·금액 범위와 일반 날짜 필터를 함께 적용한다.
+  for (const [from, to] of [["KRW", "USD"], ["USD", "KRW"]]) {
+    const query = parseNoticeListQuery({ currency: from, sort: "budget-asc", q: "공고", budgetFrom: "0", budgetTo: "100",
+      page: "2", postedFrom: "2026-01-01" }, [], [], currencies);
+    // 개별 통화 사이에서는 금액 경계만 삭제하고 정렬·검색·날짜 조건을 보존한다.
+    const switched = changeNoticeListCurrency(query, to);
+    assert.deepEqual(switched.filters, { currency: [to], posted: { from: "2026-01-01" } });
+    assert.equal(switched.sort, "budget-asc");
+    assert.equal(switched.page, 1);
+    assert.deepEqual(switched.search, query.search);
+    assert.equal(changeNoticeListCurrency(switched, from).filters.budget, undefined);
+    // 모든 통화로 변경하면 금액순도 최신순으로 복귀한다.
+    assert.deepEqual(changeNoticeListCurrency(query), { ...query, page: 1, sort: "posted-desc",
+      filters: { posted: { from: "2026-01-01" } } });
+    // 전체 통화에서 금액순을 지정한 URL을 직접 만들어도 유효한 검색 조건만 기록한다.
+    assert.equal(noticeListHref("/notices", { ...query, filters: { budget: { from: 0 } }, page: 1 }), "/notices?q=%EA%B3%B5%EA%B3%A0");
+    // 필터 초기화에서는 검색 및 비금액 정렬을 유지한다.
+    assert.deepEqual(changeNoticeListCurrency({ ...query, sort: "title-asc", filters: {} }),
+      { ...query, sort: "title-asc", filters: {}, page: 1 });
   }
 });
 
