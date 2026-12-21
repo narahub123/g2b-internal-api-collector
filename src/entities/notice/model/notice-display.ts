@@ -706,7 +706,7 @@ export function getNoticeDisplay(
       title: "입찰자격",
       fields: fields(detail, [
         ["prfmncLmtYnNm", "실적제한 여부"],
-        ["mnftrItemLmtYnNm", "제조 여부"],
+        ["mnftrItemLmtYnNm", "제조 여부", !services],
         ["bdngAmtRangLmtYnNm", "투찰금액상한 제한여부", !own],
         ["qttyAlotSeNm", "물량배정여부", !own],
         ["elpdtItemCertTyCdLstNm", "중소기업우선구매 대상여부", !own],
