@@ -11,6 +11,44 @@ const { noticeQueryData } = require("../../../src/server/g2b/repository/query-da
 // 테스트용 서버 URL이 설정된 경우에만 실제 DB 검증을 등록한다.
 const testUrl = process.env.G2B_POSTGRES_TEST_URL;
 
+/**
+ * 전용 리스 응답만 저장했을 때 업무 선택지, 공개 범위, 목록과 집계가 일치하는지 확인한다.
+ * @param t 격리 PostgreSQL 데이터베이스를 정리하는 테스트 컨텍스트.
+ * @returns 선택지와 업무별 조회 결과를 모두 확인하면 완료된다.
+ */
+test("PostgreSQL 입찰공고 목록의 리스 업무 필터는 전용 상세 원본을 사용한다", { skip: !testUrl }, async function verifyLeaseFilters(t) {
+  // 마이그레이션을 적용한 PostgreSQL에서 현재 목록 저장소를 연다.
+  const { Pool } = require("pg");
+  const { G2bDatabase } = require("../../../src/server/g2b/repository/database");
+  const { PostgresDatabase } = require("../../../src/server/g2b/repository/postgres-database");
+  const { openNoticeList } = require("../../../src/server/g2b/repository/notice-list");
+  const { parseNoticeListQuery } = require("../../../src/entities/notice/model/notice-list-query");
+  const pool = new Pool({ connectionString: await createPostgresTestDatabase(t, testUrl) });
+  const list = openNoticeList(new G2bDatabase(new PostgresDatabase(pool)));
+  // 기존 투영 트리거로 리스 3종을 반영하고 일반용역 리스 하나는 모의공고로 둔다.
+  try {
+    for (const code of ["10", "11", "14"]) {
+      // 리스 전용 응답에 일반 공고 맵과 별도의 업무명은 제공되지 않는다.
+      const payload = { dlBidPbancM: { prcmBsneSeCd: code, pbancKndNm: code === "14" ? "모의공고" : "실공고" } };
+      // 원본과 앱이 실제 저장하는 파생값을 저장해 목록 트리거를 동작시킨다.
+      await pool.query("INSERT INTO notices (number, revision, collected_at, data, query_data) VALUES ($1, '000', '2026-01-03', $2, $3)",
+        [`R26BK000000${code}`, JSON.stringify({ payload }), noticeQueryData({ payload }, true)]);
+    }
+    // 관리자에게 세 업무를 제공하고 공개 목록에는 실제 공고의 업무만 제공한다.
+    const publicOptions = { publicView: true, excludeMockNotices: true };
+    const choices = await list.businesses(publicOptions);
+    assert.deepEqual((await list.businesses()).map(({ value }) => value), ["10", "11", "14"]);
+    assert.deepEqual(choices.map(({ value }) => value), ["10", "11"]);
+    // 기존 URL 필터의 코드와 목록·집계에 적용된 업무 코드가 일치하는지 검사한다.
+    const page = await list.page(parseNoticeListQuery({ business: ["11"] }, [], choices), publicOptions);
+    assert.deepEqual(page.rows.map(({ number }) => number), ["R26BK00000011"]);
+    assert.equal(page.counts.total, 1);
+  } finally {
+    // 테스트가 완료되면 풀을 닫아 격리 데이터베이스를 정리할 수 있게 한다.
+    await pool.end();
+  }
+});
+
 /** 유형별 원본 경로에서 금액과 통화를 읽고 수량·빈값·숫자 문자열을 처리하는지 확인한다. */
 test("공고 유형별 원본 금액과 통화를 목록용 값으로 저장한다", function verifyNoticeAmounts() {
   // 각 응답에 경쟁하는 금액 필드를 넣어 유형별로 올바른 원본을 선택하는지 확인한다.

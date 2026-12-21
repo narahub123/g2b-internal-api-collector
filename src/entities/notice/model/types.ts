@@ -37,6 +37,8 @@ export type Notice = NoticeSummary & {
     technicalService?: true;
     // 물품 외자 전용 상세 API 응답으로 저장한 공고를 구분한다.
     foreignGoods?: true;
+    // 리스 전용 응답으로 수집한 상세에만 표시 모델을 적용한다.
+    lease?: true;
     // 연계기관 전용 상세로 수집한 원본을 구분한다.
     linkedInstitution?: true;
     // 전용 상세가 제공하지 않는 연계기관 번호의 차수를 목록 원본 그대로 보관한다.

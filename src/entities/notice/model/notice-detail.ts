@@ -98,10 +98,10 @@ export function privateNoticeResult(payload: Record<string, unknown>) {
 /**
  * 업무별 상세 데이터 맵에서 원본 공고 필드를 읽는다.
  * @param payload 저장된 공고 상세 API 응답.
- * @returns 일반·외자·기타 상세 필드. 맵이 없으면 빈 객체.
+ * @returns 일반·외자·리스·기타 상세 필드. 맵이 없으면 빈 객체.
  */
 export function noticeDetail(payload: Record<string, unknown>) {
-  // 일반 상세 구조를 우선 유지하고 외자 전용 맵은 별도 원본 경로에서 읽는다.
+  // 일반 상세 구조를 우선 유지하고 외자·리스 전용 맵은 별도 원본 경로에서 읽는다.
   return etcNoticeDetail(payload) ??
     (payload.dmItemMap as Record<string, unknown> | undefined) ??
     (payload.dlBidPbancM as Record<string, unknown> | undefined) ?? {};
@@ -123,9 +123,10 @@ export function getNoticeTitleHighlights({ payload, documents }: Notice): string
   // 이전 외자 저장본도 업무구분으로 식별하고 기타에는 긴급 표시를 적용하지 않는다.
   const isForeign = Boolean(foreign) || detail.prcmBsneSeCd === "02";
   const urgent = !etc && detail.emrgPbancYn === "Y";
-  // 외자와 기타는 값이 있는 비최종 상태에 표시하고 다른 유형은 명시적인 N만 사용한다.
+  // 리스는 최종 상태가 아니면 표시하고, 외자와 기타는 값이 있는 비최종 상태에 표시한다.
   const last = detail.lastPbancYn;
-  const nonFinal = etc || isForeign
+  // 이전 일반 저장본은 명시적인 N을 쓰는 기존 표시 조건을 유지한다.
+  const nonFinal = documents?.lease ? last !== "Y" : etc || isForeign
     ? typeof last === "string" && last.trim().length > 0 && last !== "Y"
     : last === "N";
   // 두 상태가 해당하면 긴급공고 문구를 먼저 전달한다.

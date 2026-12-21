@@ -1,4 +1,5 @@
 import { g2bNumber } from "@/shared/model/g2b/g2b-number";
+import { isLeaseBusinessCode } from "@/shared/lib/g2b/g2b-business";
 
 export type OpeningResultKey = {
   number: string;
@@ -91,7 +92,8 @@ export function openingResultEndpoint(
   if (businessCode === "07") return "selectOnbsRsltSbidCstn";
   if (businessCode === "02" || businessCode === "2" || businessCode === "04")
     return "selectOnbsRsltSbidFrcp";
-  if (businessCode === "10" || businessCode === "11" || businessCode === "14")
+  // 리스의 세 업무 코드는 같은 낙찰 개찰결과 API를 사용한다.
+  if (isLeaseBusinessCode(businessCode))
     return "selectOnbsRsltSbidLase";
   if (businessCode === "12" || businessCode === "13")
     return "selectOnbsRsltSbidRsrv";
@@ -152,13 +154,15 @@ export function openingResultQuery(
 
 /**
  * 공고의 진행현황 행에서 업무별 상세 맵을 사용해 개찰 조회 조건을 구성한다.
- * @param payload 일반 또는 외자 전용 상세 원본.
+ * @param payload 일반·외자·리스 공고의 상세 원본.
  * @returns 개찰차수와 분류 기준으로 중복을 제거한 조회 조건.
  */
 export function openingResultQueries(payload: Record<string, unknown>) {
-  // 외자 진행현황도 전용 공고 맵의 식별값으로 기존 개찰 조회 경로를 사용한다.
+  // 전용 상세는 일반 맵 대신 dlBidPbancM에 공고의 식별값을 제공한다.
   const notice = (payload.dmItemMap ?? payload.dlBidPbancM) as Record<string, unknown> | undefined;
-  const rows = payload.dlBidBasePgstL;
+  // 리스 전용 응답은 외자와 달리 dlBidPgstL에 개찰대상 진행현황을 제공한다.
+  const rows = !payload.dmItemMap && isLeaseBusinessCode(notice?.prcmBsneSeCd)
+    ? payload.dlBidPgstL : payload.dlBidBasePgstL;
   const queries = new Map<string, OpeningResultQuery>();
   if (!notice || !Array.isArray(rows)) return [];
   for (const row of rows) {
