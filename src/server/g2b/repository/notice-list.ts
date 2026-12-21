@@ -79,12 +79,14 @@ export function noticeFields(raw: unknown) {
     (typeof raw === "string" ? JSON.parse(raw) : null) ?? {};
   const detail = noticeDetail(payload ?? {});
   const isEtc = Boolean(etcNoticeDetail(payload ?? {}));
-  // 외자와 리스 전용 응답은 일정과 품목을 일반 공고와 다른 곳에 제공한다.
+  // 외자·리스·비축 전용 응답은 일정과 품목을 일반 공고와 다른 곳에 제공한다.
   const dedicatedDetail = Boolean(payload?.dlBidPbancM);
   // 리스 품목의 수수료와 품대는 공고 배정예산으로 사용하지 않는다.
   const lease = dedicatedDetail && isLeaseBusinessCode(detail.prcmBsneSeCd);
-  // 외자 품목의 배정금액과 통화는 기존 전용 응답에서만 읽는다.
-  const isForeign = dedicatedDetail && !lease;
+  // 비축 품목 페이지의 개별 배정금액을 공고 전체 금액으로 사용하지 않는다.
+  const reserve = dedicatedDetail && (detail.prcmBsneSeCd === "12" || detail.prcmBsneSeCd === "13");
+  // 외자 품목의 배정금액과 통화는 기존 외자 전용 응답에서 읽는다.
+  const isForeign = dedicatedDetail && !lease && !reserve;
   const business = resolveG2bBusiness(detail.prcmBsneSeCd, detail.prcmBsneSeNm);
   // 민간 업무는 원본 명칭이 없거나 달라도 공고 목록의 조회값을 저장 코드로 통일한다.
   const privateBusinessCode = resolvePrivateNoticeBusinessCode(detail.prcmBsneSeCd);

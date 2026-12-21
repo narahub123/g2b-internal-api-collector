@@ -39,6 +39,15 @@ export type Notice = NoticeSummary & {
     foreignGoods?: true;
     // 리스 전용 응답으로 수집한 상세에만 표시 모델을 적용한다.
     lease?: true;
+    // 비축 전용 API로 수집한 저장본에서 전용 상세를 표시한다.
+    reserve?: true;
+    // 비축 파일첨부 안내의 적용일과 변경되지 않은 메뉴 응답을 저장한다.
+    reserveAttachmentNotice?: {
+      // 원본 안내에 넣는 YYYYMMDD 형식의 시행일이다.
+      appliesFrom: string;
+      // 파일첨부 안내문을 포함하는 메뉴 조회 원본이다.
+      notice: Record<string, unknown>;
+    };
     // 연계기관 전용 상세로 수집한 원본을 구분한다.
     linkedInstitution?: true;
     // 전용 상세가 제공하지 않는 연계기관 번호의 차수를 목록 원본 그대로 보관한다.

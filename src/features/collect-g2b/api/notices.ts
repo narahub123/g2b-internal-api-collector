@@ -22,6 +22,7 @@ import { collectContract } from "./contracts";
 import { collectOrderPlan } from "./order-plans";
 import { collectPriorSpec } from "./prior-specs";
 import { fetchEtcNotice, fetchLinkedInstitutionNotice } from "./etc-notice";
+import { fetchReserveAttachmentNotice, fetchReserveNotice } from "./reserve-notice";
 import { collectionValidationError } from "@/shared/api/g2b/collection-diagnostic";
 import { findNoticeLookup } from "./notice-period";
 import { prepareNoticeLookupConnection } from "@/server/g2b/repository";
@@ -276,7 +277,7 @@ async function collectNoticeBaseAmount(
 }
 
 /**
- * 업무 진행 내역으로 상세 API를 선택하고 상세, 문서와 계약 연결을 수집한다.
+ * 목록이나 업무 진행 내역으로 일반·전용 상세 API를 선택하고 상세, 문서와 계약 연결을 수집한다.
  * 일반 공고는 공지사항, 발주계획, 사전규격과 개찰결과도 수집한다.
  * 일반 부가 조회 오류는 허용하며, 점검을 확인하면 공고 행을 저장할 호출자에게 오류를 전달한다.
  * 사전규격 상세 조회 불가 응답은 공고의 표시 상태로 반환한다.
@@ -339,6 +340,11 @@ export async function collectNotice(
   const foreignGoods = !isEtc && !privateSource && knownCode === "02";
   // 내자·외자·일반용역 리스는 확인한 업무 코드로 같은 전용 상세를 조회한다.
   const lease = !isEtc && !privateSource && isLeaseBusinessCode(knownCode);
+  // 비축 내자·외자는 같은 전용 API를 사용하므로 확인된 코드가 있을 때만 분기한다.
+  const reserveCode = !isEtc && !privateSource && (knownCode === "12" || knownCode === "13")
+    ? knownCode : undefined;
+  // 외자·리스·비축 응답에서 공통으로 사용하는 전용 상세 맵을 선택한다.
+  const dedicatedDetail = foreignGoods || lease || Boolean(reserveCode);
   // 기준번호를 기록하기 전에 큐에 들어간 외자 공고만 같은 번호와 차수의 목록 행을 다시 확인한다.
   const foreignGoodsCriteria = foreignGoods
     ? metadata?.scsbdMthdDtlsCrtrNo ??
@@ -349,6 +355,8 @@ export async function collectNotice(
   const raw = linkedInstitutionKey ? await fetchLinkedInstitutionNotice(linkedInstitutionKey) :
     unified ? await fetchEtcNotice(requestKey, unified.businessCode) :
     isEtc ? await fetchEtcNotice(key) : privateSource ? privateSource.raw :
+    // 비축 품목의 후속 페이지까지 검증한 뒤 기존 문서와 연관 자료 수집으로 넘어간다.
+    reserveCode ? await fetchReserveNotice(key, reserveCode, submissionPrefix + "sbmBidPbacRqdc") :
     // 리스 본문·품목·진행현황은 원본 제출 형식으로 요청하고 오류는 공통 수집 처리에 전달한다.
     lease ? await postG2b(
       "/pn/pnp/pnpe/BidPbac/selectLaseBidPbacDtlInfo.do",
@@ -397,7 +405,7 @@ export async function collectNotice(
     },
   );
   const privateDetail = privateSource ? raw.result?.bidPbancMap : undefined;
-  // 원본 result를 보존하고 목록·검색·연결이 참조하는 공통 맵에는 목록용 업무구분을 제공한다.
+  // 민간과 비축은 전용 원본을 보존하고 기존 목록 집계가 참조하는 공통 맵도 제공한다.
   const payload = privateSource ? {
     ...raw,
     dmItemMap: {
@@ -405,10 +413,10 @@ export async function collectNotice(
       prcmBsneSeCd: businessCode,
       dmstUntyGrpNm: privateDetail?.grpNm,
     },
-  } : raw;
+  } : reserveCode ? { ...raw, dmItemMap: raw.dlBidPbancM } : raw;
   // 전용 응답은 일반 상세와 다른 맵에 공고 식별자 및 부가 조회 키를 제공한다.
   const detail = isEtc ? etcNoticeDetail(payload) : privateSource ? privateDetail :
-    foreignGoods || lease ? payload.dlBidPbancM : payload.dmItemMap;
+    dedicatedDetail ? payload.dlBidPbancM : payload.dmItemMap;
   // 기타 상세의 별도 BM 번호는 BK 번호로 요청한 공고의 저장 키와 다르다.
   const number = linkedInstitutionKey ? detail?.untyBidPbancNo : isEtc ? detail?.bidPbancUntyNo : detail?.bidPbancNo;
   const revision = linkedInstitutionKey ? detail?.untyBidPbancOrd : isEtc ? detail?.bidPbancUntyOrd : detail?.bidPbancOrd;
@@ -434,7 +442,7 @@ export async function collectNotice(
     !detail.bidPbancNm.trim()
   ) {
     // 실패 이력에서 실제 검증한 응답 맵을 확인할 수 있도록 경로를 선택한다.
-    const detailField = isEtc ? "dlUntyBidPbancM" : privateSource ? "result.bidPbancMap" : foreignGoods || lease ? "dlBidPbancM" : "dmItemMap";
+    const detailField = isEtc ? "dlUntyBidPbancM" : privateSource ? "result.bidPbancMap" : dedicatedDetail ? "dlBidPbancM" : "dmItemMap";
     const field = typeof detail?.bidPbancNm !== "string" || !detail.bidPbancNm.trim()
       ? `${detailField}.bidPbancNm` : detailField;
     throw collectionValidationError("요청한 공고의 상세 응답을 받지 못했습니다.", field, key, { number, revision });
@@ -512,17 +520,19 @@ export async function collectNotice(
       { dmParam: { bidPbancNo: key.number, bidPbancOrd: key.revision, ctrtCd: "PNPE221", pritmVal: "0001" } },
     ) : undefined,
     guidanceType ? collectNoticeGuidance(guidanceType, detail, payload.dmItemItemList, recordFailure) : undefined,
-    // 리스 관련공고는 별도 응답으로 저장하며 일반 오류가 나면 공통 부가 조회 정책을 따른다.
-    lease ? postG2b(
+    // 리스와 비축은 같은 관련공고 제출을 사용하며 일반 오류가 나면 공통 부가 조회 정책을 따른다.
+    lease || reserveCode ? postG2b(
       "/pn/pnp/pnpe/commBidPbac/selectRelaPbancList.do",
       submissionPrefix + "selectRelaPbancList",
       { dmParamMap: { bidPbancNo: key.number, bidPbancOrd: key.revision, relaPbancList: "" } },
     ) : undefined,
+    // 비축의 첨부 표시 기준과 안내 조회는 파일 목록과 독립적으로 진행한다.
+    reserveCode ? fetchReserveAttachmentNotice(key) : undefined,
   ]);
   // 모든 분기가 종료되면 시작된 등록을 마쳐 실행권 밖에 쓰기를 남기지 않는다.
   await progress?.flush();
   // 부가 조회별 결과를 분리해 기존 저장 항목과 규격서 목록에 반영한다.
-  const [attachments, proposal, contractLinks, openingResults, posts, orderPlan, priorSpec, privatePosts, privateCodeNames, baseAmount, specifications, mainTradeRate, guidance, leaseRelated] = outcomes;
+  const [attachments, proposal, contractLinks, openingResults, posts, orderPlan, priorSpec, privatePosts, privateCodeNames, baseAmount, specifications, mainTradeRate, guidance, related, reserveAttachmentNotice] = outcomes;
   const collectedOrderPlan = orderPlan.status === "fulfilled" ? orderPlan.value : undefined;
   if (recordFailure) {
     if (collectedOrderPlan?.attachmentFailure) recordFailure(collectedOrderPlan.attachmentFailure.reason);
@@ -555,6 +565,10 @@ export async function collectNotice(
     foreignGoods: foreignGoods ? true : undefined,
     // 전용 API로 수집한 리스 공고에서만 원본에 맞는 상세 화면을 활성화한다.
     lease: lease ? true : undefined,
+    // 이전 일반 상세 저장본과 구분해 비축 전용 표시 모델을 선택한다.
+    reserve: reserveCode ? true : undefined,
+    // 적용일 이후 비축 공고에서만 파일첨부 안내 원본과 치환 날짜를 보관한다.
+    reserveAttachmentNotice: reserveAttachmentNotice.status === "fulfilled" ? reserveAttachmentNotice.value : undefined,
     // 같은 통합 맵을 쓰는 이전 상세와 구분하고 연계기관 별칭의 원본 차수를 검증용으로 저장한다.
     linkedInstitution: linkedInstitutionKey ? true : undefined,
     linkedInstitutionSourceRevision: linkedInstitutionKey ? unified?.rawRevision : undefined,
@@ -583,8 +597,8 @@ export async function collectNotice(
       title: detail.bidPbancNm,
       collectedAt,
       // 전용 상세 본문을 그대로 두고 성공한 관련공고 맵만 별도 키에 보관한다.
-      payload: leaseRelated.status === "fulfilled" && leaseRelated.value?.dmParamMap
-        ? { ...payload, leaseRelated: leaseRelated.value.dmParamMap } : payload,
+      payload: related.status === "fulfilled" && related.value?.dmParamMap
+        ? { ...payload, [reserveCode ? "reserveRelated" : "leaseRelated"]: related.value.dmParamMap } : payload,
       orderPlanNumber: collectedOrderPlan?.status === undefined ? collectedOrderPlan?.number : undefined,
       orderPlanStatus: collectedOrderPlan?.status,
       priorSpecStatus: priorSpec.status === "fulfilled" ? priorSpec.value?.status : undefined,
