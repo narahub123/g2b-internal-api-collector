@@ -71,6 +71,7 @@ export function regionsFrom(raw: unknown) {
 /**
  * 수집 원본에서 상세 맵을 선택하고 업무·일정·기관·지역과 유형별 금액·통화의 목록 조회값을 계산한다.
  * @param raw 저장된 공고의 원본 JSON 문자열. 문자열이 아니면 빈 공고로 처리한다.
+ * 경쟁적대화 공고는 비어 있는 입찰서 제출 일시를 기본제안서 일정으로 보완한다.
  * @returns 목록 검색·필터·정렬에 사용하는 JSON 문자열. 지원하는 민간 업무는 원본 코드로 저장한다.
  * @throws 원본 문자열이 유효한 JSON이 아니면 파싱 오류를 전달한다.
  */
@@ -98,6 +99,18 @@ export function noticeFields(raw: unknown) {
     schedule.find(
       (item) => cleanText(item?.subject).replace(/\s+/g, "") === "입찰서제출",
     );
+  // 기존 공고 유형별 원본 경로에서 입찰서 제출 시작과 마감을 각각 정규화한다.
+  const submissionStart = sortDate(isEtc || dedicatedDetail ? detail.slprRcptBgngDt : submission?.startDt);
+  const submissionEnd = sortDate(isEtc || dedicatedDetail ? detail.slprRcptDdlnDt : submission?.endDt);
+  // 경쟁적대화의 빈 일정만 보완하며 표시 문구보다 원본 일정 코드를 우선한다.
+  const basicProposal =
+    !isEtc && !dedicatedDetail && detail.scsbdMthdCd === "낙030008" &&
+    (submissionStart === null || submissionEnd === null)
+      ? schedule.find((item) =>
+          item?.startDtNm === "EVLSTEPFLFMTSTNG_EVLDOCSBMSNBGNGDT" ||
+          item?.endDtNm === "EVLSTEPFLFMTSTNG_EVLDOCSBMSNDDLNDT",
+        ) ?? schedule.find((item) => cleanText(item?.subject).replace(/\s+/g, "") === "기본제안서제출")
+      : undefined;
   // 민간 공고는 일반 공고와 다른 응답 맵에서 배정예산을 받는다.
   const privateResult = privateNoticeResult(payload ?? {});
   // 민간 금액과 통화는 입찰공고 상세 맵에서 함께 읽는다.
@@ -131,8 +144,9 @@ export function noticeFields(raw: unknown) {
     detail.rgnLmtYn === "N" && cleanText(detail.rgnLmtYnNm) === "해당없음";
   return JSON.stringify({
     posted: sortDate(detail.pbancPstgDt),
-    submission: sortDate(isEtc || dedicatedDetail ? detail.slprRcptBgngDt : submission?.startDt),
-    deadline: sortDate(isEtc || dedicatedDetail ? detail.slprRcptDdlnDt : submission?.endDt),
+    // 기존 입찰서 일시를 보존하고 빈 값에만 대응하는 기본제안서 일시를 적용한다.
+    submission: submissionStart ?? sortDate(basicProposal?.startDt),
+    deadline: submissionEnd ?? sortDate(basicProposal?.endDt),
     sortTitle: cleanText(title || detail.bidPbancNm) || null,
     agencies: [...new Set(agencies.map(cleanText).filter(Boolean))],
     // 계산할 수 없는 금액은 빈값으로 저장하고 원본 통화가 없으면 원화를 사용한다.

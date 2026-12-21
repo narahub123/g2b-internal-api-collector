@@ -56,6 +56,15 @@ const sectionOrder = [
   "파일첨부",
 ];
 
+// 경쟁적대화 원본은 안내와 교부 단계, 가격, 첨부를 이 순서로 배치한다.
+const competitiveDialogueSectionOrder = [
+  "공고안내", "공고일반", "안내사항", "입찰자격",
+  "입찰참가자격 및 참가자격등록 안내", "입찰진행정보", "입찰진행정보 기타",
+  "경쟁적대화에 의한 계약", "최종제안요청서 교부내용", "제출서류",
+  "가격", "가용금액공개", "기초금액공개", "기관담당자정보",
+  "수요기관담당자정보 목록", relatedNoticeSectionTitle, "구매대상물품", "파일첨부",
+] as const;
+
 // 입찰진행정보 표의 열 정의 순서다.
 const schedule = [
   ["subject", "진행명"],
@@ -79,6 +88,20 @@ const itemColumns = [
   ["itemIdnfNo", "물품식별번호"],
   ["itemDtlSpecCn", "규격"],
   ["dlvgdsTermDt", "납품기한"],
+  ["devyCndtNm", "인도조건"],
+] as const;
+
+// 경쟁적대화 원본의 구매대상물품은 납품장소를 수량 앞에 두고 합성 납품기한을 표시한다.
+const competitiveDialogueItemColumns = [
+  ["dmstUntyGrpNm", "수요기관"],
+  ["dtlsPrnmNm", "세부품명"],
+  ["dlvgdsPlacNm", "납품장소"],
+  ["prchsDtlItemQty", "수량"],
+  ["prchsDtlItemUntVal", "단위"],
+  ["prchsDtlItemUprc", "추정단가(원)"],
+  ["dtlsPrnmNo", "세부품명번호"],
+  ["itemDtlSpecCn", "규격"],
+  ["dlvgdsTerm", "납품기한(일수)"],
   ["devyCndtNm", "인도조건"],
 ] as const;
 
@@ -175,6 +198,8 @@ const fieldFormats: Readonly<Record<string, G2bDisplayFormat>> = {
   alotBgtAmt: "integer",
   prspPrce: "integer",
   baseAmt: "integer",
+  // 경쟁적대화 원본의 가용금액을 원 단위로 표시한다.
+  usefAmt: "integer",
   pmcsRtnmEvlcrtAmt: "integer",
   prspAmt: "integer",
   prspRt: "decimal",
@@ -540,7 +565,134 @@ export function getRelatedNoticeKeys(payload: RecordValue) {
 }
 
 /**
- * 저장한 응답에서 공고 상세 화면에 표시할 항목을 구성한다.
+ * 저장 원본에서 경쟁적대화의 안내, 자격, 기본제안서 및 최종제안요청서 표시 항목을 만든다.
+ * @param payload 최종제안요청서 교부 정보를 담은 공고 응답.
+ * @param detail 지역·업종 제한과 공고번호가 담긴 상세 맵.
+ * @param evaluation 기본제안서 평가 및 제출 서류 정보.
+ * @param licenseShares 기존 변환을 적용한 업종별 지분율 표.
+ * @returns 경쟁적대화 전용 필드 섹션. 미교부 시 교부 상세 대신 예정 안내를 제공한다.
+ */
+function getCompetitiveDialogueSections(
+  payload: RecordValue,
+  detail: RecordValue,
+  evaluation: RecordValue,
+  licenseShares: ReturnType<typeof table>,
+) {
+  // 교부일시가 없으면 채워진 다른 값이 있어도 교부 상세를 공개하지 않는다.
+  const finalRequest = record(payload.dmLastRfpDtbn);
+  // 원본의 교부 여부 판정에 사용하는 일시다.
+  const issuedAt = displayValue(finalRequest.rfpDtbnDt);
+  // 관련 교부차수는 원본의 차수 목록과 교부 여부 목록을 같은 순서로 짝짓는다.
+  const rounds = displayValue(finalRequest.bfRfpDtbnOrd)?.split(",") ?? [];
+  // 차수와 대응하는 교부 상태를 표시하는 원본 값이다.
+  const roundStatuses = displayValue(finalRequest.bfRfpDtbnYn)?.split(",") ?? [];
+  // 차세대 공고의 최초 차수는 000이고 이행 공고의 최초 차수는 001이다.
+  const firstRound = /^[RT]/.test(String(detail.bidPbancNo ?? "")) ? "000" : "001";
+  // 원본은 최초 차수를 초과한 경우에만 교부 변경 안내를 표시한다.
+  const revised = Number(rounds[0]) > Number(firstRound);
+  // 교부 상태와 차수 조합을 표시 데이터에 추가해 저장 원본을 보존한다.
+  const finalDisplay = {
+    ...finalRequest,
+    status: issuedAt && `교부(교부일시 : ${issuedAt} )`,
+    relatedRounds: rounds.map((round, index) =>
+      // 짝이 없는 차수도 표시하되 존재하지 않는 상태는 표시하지 않는다.
+      roundStatuses[index] ? `${round}-${roundStatuses[index]}` : round,
+    ).join(" / "),
+    guidance: "조달청 입찰참가등록 가능시간은 평일 09:00~18:00입니다.\n"
+      + "※ 경쟁입찰참가자격등록은 입찰참가자격등록마감일시까지 완료하고 주요 입찰무효 사유 안내자료를 확인하시기 바랍니다.\n"
+      + "※ 보증서 접수마감일시가 없으면 입찰서 접수마감일 전일 18시까지 제출할 수 있습니다. 입찰보증금지급각서로 대체하는 경우 입찰보증금이 면제됩니다.",
+  };
+  // 지역과 업종 안내는 각각 원본 제한 플래그가 켜진 경우에만 표시한다.
+  const regionLimited = detail.rgnLmtYn === "Y";
+  // 업종 제한을 적용하지 않으면 저장된 설명과 업종별 지분율을 숨긴다.
+  const licenseLimited = detail.lcnsLmtYn === "Y";
+  // 업종 제한이 있지만 허용업종 목록이 비어 있으면 원본 화면과 같이 공고서 참조를 표시한다.
+  const allowedIndustries = Array.isArray(payload.dmLcnsLmtPrmsIntpList) && payload.dmLcnsLmtPrmsIntpList.length
+    ? payload.dmLcnsLmtPrmsIntpList : [{ bidPrmsIntpNm: "공고서 참조" }];
+  // 교부 전후 안내를 원본 화면의 상태와 차수에 맞춰 선택한다.
+  const notice = issuedAt
+    ? [
+        ...(rounds[0] === firstRound ? ["※ 최종제안요청서가 교부된 상태입니다."] : []),
+        ...(revised ? ["※ 최종제안요청서 교부내용이 변경되었습니다."] : []),
+        "※ 최종제안요청서 교부안내서 등을 확인하여 입찰서 및 최종제안서 제출에 착오 없으시기 바랍니다.",
+        "※ 최종제안서와 가격입찰서의 제출이 완료된 건에 대해서만 본 입찰이 유효합니다.",
+      ].join("\n")
+    : "※ 기본제안요청서가 교부된 상태입니다. 경쟁적 대화 참가신청은 공고서 또는 기본제안요청서 등을 확인하시기 바랍니다.\n"
+      + "※ 최종제안요청서 교부내용 등은 최종제안요청서 교부 이후에 공개됩니다.";
+  // 원본 섹션별로 공통 필드 변환을 적용하고, 교부 상세는 교부일시가 있을 때만 반환한다.
+  return [
+    { title: "안내사항", fields: fields({ notice }, [["notice"]]) },
+    {
+      title: "입찰자격",
+      fields: [
+        ...fields(detail, [
+          ["rgnLmtYnNm", "지역제한"],
+          ["bofcBdngPrmsYnNm", "법인사업자 지역판단기준", regionLimited],
+          ["etpsRgnLmtYnNm", "공동수급체 구성원지역제한 적용여부", regionLimited && detail.aagrSbmsnElctHdwrSeCd !== "전010003"],
+          ["rgnLmtCn", "참가가능지역", regionLimited],
+          ["rgnLmtGuidCn", undefined, regionLimited],
+          ["lcnsLmtYnNm", "업종제한"],
+        ]),
+        // 제한이 있을 때만 기존 업종 안내와 표를 같은 위치에 배치한다.
+        ...(licenseLimited ? inlineRestrictionFields("업종제한사항", displayValue(detail.intpLmtCn) ?? "", [
+          // 허용업종 표가 먼저 나오고 데이터가 있는 경우에만 지분율 표가 뒤에 붙는다.
+          table("투찰가능한업종", allowedIndustries, [
+            ["lmtIntpNm", "투찰가능한업종"],
+            ["bidPrmsIntpNm", "허용업종"],
+          ]),
+          licenseShares,
+        ]) : []),
+        // 원본의 제조물품 제한 조건에 맞는 문구를 표시한다.
+        ...fields({
+          ...detail,
+          manufacturing: detail.mnftrItemLmtYn === "Y"
+            ? "제조물품으로 제한 (경쟁입찰참가자격등록증에 공고서상 물품분류가 제조물품으로 등록되어 있어야 함)"
+            : "관련없음 (경쟁입찰참가자격등록증에 공고서상 물품분류가 공급 또는 제조물품으로 등록되어 있어야 함)",
+        }, [
+          ["itemClsfBdngLmtAtrbNm", "물품분류제한여부"],
+          ["manufacturing", "물품등록구분"],
+        ]),
+      ],
+    },
+    {
+      title: "경쟁적대화에 의한 계약",
+      // 기본제안서 제출방식은 원본에 전자로 고정되어 있다.
+      fields: fields({ ...evaluation, basicSubmissionMethod: "전자" }, [
+        ["evlMaagSeNm", "평가기관"],
+        ["basicSubmissionMethod", "기본제안서제출방식"],
+        ["evlPlacNm", "기본제안서평가장소"],
+        ["stbltCrtrScr", "적합기준점수"],
+        ["evlDocSbmsnElctHdwrSeNm", "최종제안서 제출방식"],
+      ]),
+    },
+    {
+      title: "최종제안요청서 교부내용",
+      // 원본의 미교부 영역은 교부 상세 대신 단일 안내 문구를 표시한다.
+      fields: issuedAt ? [
+        ...fields(finalDisplay, [
+          ["status", "교부상태"],
+          ["relatedRounds", "관련교부차수"],
+          ["risuRsn", "교부내용 변경사유"],
+          ["onbsPlacNm", "개찰장소"],
+          ["evlSysUtztnNm", "평가시스템이용여부"],
+          ["evlPrgrsOnofSeNm", "최종제안서평가방식"],
+          ["evlPlacNm", "최종제안서평가장소"],
+          ["techAbltEvlRt", "기술능력평가비율(%)"],
+          ["bidPrceEvlRt", "입찰자격평가비율(%)"],
+        ]),
+        // 필수 제출서류는 최종 교부 영역에 배치하지만 원본 값은 평가 단계 맵에 있다.
+        ...fields(evaluation, [["rfpSbmsnDocTyNm", "제안서필수제출서류설정"]]),
+        ...fields(finalDisplay, [
+          ["samePrceBidAtmtDrawNm", "동가 자동추첨프로그램"],
+          ["guidance", "최종제안요청서교부내용 기타"],
+        ]),
+      ] : fields({ notice: "※ 최종제안요청서가 교부되면 교부내용이 표기됩니다." }, [["notice"]]),
+    },
+  ];
+}
+
+/**
+ * 저장한 응답에서 공고 유형에 맞는 상세 화면 항목을 구성한다.
  * @param payload 공고 상세 API의 원본 응답.
  * @param documents 문서 API의 원본 응답. 이전에 저장한 공고에는 없을 수 있다.
  * @param openingResultPath 연결된 개찰결과의 주소를 만든다. 주소가 없으면 표에는 원래 값만 표시한다.
@@ -581,6 +733,8 @@ export function getNoticeDisplay(
   const services = detail.prcmBsneSeCd === "03";
   const own = detail.prcmMthoSeCd === "조020002";
   const negotiated = detail.scsbdMthdCd === "낙030005";
+  // 경쟁적대화 공고에만 원본 전용 항목과 순서를 적용한다.
+  const competitiveDialogue = detail.scsbdMthdCd === "낙030008";
   const staged =
     detail.scsbdMthdCd === "낙030002" || detail.scsbdMthdCd === "낙030003";
   const showEvaluator = (negotiated || staged) && !own;
@@ -637,8 +791,9 @@ export function getNoticeDisplay(
           ["bidPbancText", "입찰공고번호"],
           ["usrDocNoVal", "참조번호"],
           ["bidPbancNm", "공고명"],
-          ["inspInstSeNm", "검사", !own],
-          ["igiInspInstSeNm", "검수", !own],
+          // 경쟁적대화 원본 공고일반에는 검사·검수 항목이 없다.
+          ["inspInstSeNm", "검사", !own && !competitiveDialogue],
+          ["igiInspInstSeNm", "검수", !own && !competitiveDialogue],
           ["bidMthdNm", "입찰방식"],
           ["scsbdMthdNm", "낙찰방법"],
           [
@@ -646,7 +801,8 @@ export function getNoticeDisplay(
             "낙찰방법 세부기준",
             /^[RT]/.test(String(detail.bidPbancNo ?? "")),
           ],
-          ["scsbdLwlmRat", "낙찰하한율", Number(detail.scsbdLwlmRat) > 0],
+          // 낙찰하한율은 일반 공고의 기존 조건에서만 표시한다.
+          ["scsbdLwlmRat", "낙찰하한율", !competitiveDialogue && Number(detail.scsbdLwlmRat) > 0],
         ]),
 
         // 낙찰방법 안내: 원본 JS의 grpScsbdMthd 위치
@@ -656,17 +812,17 @@ export function getNoticeDisplay(
           [
             "dfrlScrItvlScr",
             "차등점수제 순위간 점수차",
-            detail.dfrlScrAplcnYn === "Y",
+            !competitiveDialogue && detail.dfrlScrAplcnYn === "Y",
           ],
           [
             "dfrlScrEvlcrtSeNm",
             "차등점수제 순위간 점수차 부여기준",
-            detail.dfrlScrAplcnYn === "Y",
+            !competitiveDialogue && detail.dfrlScrAplcnYn === "Y",
           ],
           [
             "pmcsRtnmEvlcrtAmt",
             "원가절감의 적정성평가 기준금액",
-            detail.pmcsRtnmEvlTrgtYn === "Y",
+            !competitiveDialogue && detail.pmcsRtnmEvlTrgtYn === "Y",
           ],
           ["stdCtrtMthdNm", "계약방법"],
           ["ctrtTyNm", "계약구분"],
@@ -674,28 +830,35 @@ export function getNoticeDisplay(
           ["grnteCrdrNm", "채권자명"],
           ["jintCtrtCmnMthoNm", "공동수급협정서 제출 및 구성방식"],
         ]),
-        // 일반 용역의 자체조달에서 공동이행 면허 예외를 허용한 공고에만 원문 안내를 표시한다.
+        // 일반 용역 자체조달의 면허 예외 안내는 기존 일반 화면에서 표시한다.
         ...fields({ agreementNoticeText }, [[
           "agreementNoticeText", "공동수급협정서 작성시유의사항",
-          detail.prcmBsneSeCd === "03" && detail.prcmMthoSeCd === "조020002" && detail.agrtLcnsLmtExcpYn === "Y",
+          !competitiveDialogue && detail.prcmBsneSeCd === "03" && detail.prcmMthoSeCd === "조020002" && detail.agrtLcnsLmtExcpYn === "Y",
           "공동수급협정서 작성시유의사항",
         ]]),
         ...fields(detail, [
           ["wtoBidRsnNm", "국내/국제입찰사유"],
           ["rbidPrmsYnNm", "재입찰여부"],
-          ["samePrceBidAtmtDrawYnNm", "동입찰낙찰자 자동추첨프로그램"],
-          ["rschDvlpItemYnNm", "연구개발물품 여부", !services],
-          ["prttnDlvgdsPsbltyYnNm", "분할납품가능여부", !own],
-          ["fctrRspbText", "하자담보기간", !own],
-          ["fctrRspbRmrkCn", "하자담보비고내용", !own],
-          ["pbancBfssPlacNm", "현장설명회장소", showBriefing],
-          ["pbancBfssDt", "현장설명회일시", showBriefingDate],
+          // 경쟁적대화는 동가 자동추첨 정보를 최종제안요청서 교부 후 표시한다.
+          ["samePrceBidAtmtDrawYnNm", "동입찰낙찰자 자동추첨프로그램", !competitiveDialogue],
+          ["rschDvlpItemYnNm", "연구개발물품 여부", competitiveDialogue || !services],
+          // 경쟁적대화 원본에는 없는 납품·하자·현장설명 항목은 일반 화면에서만 표시한다.
+          ["prttnDlvgdsPsbltyYnNm", "분할납품가능여부", !own && !competitiveDialogue],
+          ["fctrRspbText", "하자담보기간", !own && !competitiveDialogue],
+          ["fctrRspbRmrkCn", "하자담보비고내용", !own && !competitiveDialogue],
+          ["pbancBfssPlacNm", "현장설명회장소", showBriefing && !competitiveDialogue],
+          ["pbancBfssDt", "현장설명회일시", showBriefingDate && !competitiveDialogue],
+          // 공동면허 항목은 일반용역 경쟁적대화에서만 표시한다.
+          ["agrtLcnsLmtExcpYn", "공동수급협정서공동면허보유체크여부", competitiveDialogue && services],
+          ["agrtLcnsIdntTrgtYn", "공동수급협정서면허사전확인여부", competitiveDialogue && services],
+          ["bdngAntcEtpsCnt", "참여적격자수", competitiveDialogue],
           ["wtoItmltNm", "WTO 품목번호", services],
-          ["sckrAplcnYnNm", "하도급지킴이 적용 여부", services],
+          ["sckrAplcnYnNm", "하도급지킴이 적용 여부", services && !competitiveDialogue],
         ]),
 
         // 원본 grpEtc는 표준공고문일 때만 표시
-        ...fields(detail, [["pbancEtcCn", "공고일반기타", standard, "공고일반기타"]]),
+        ...fields(detail, [["pbancEtcCn", competitiveDialogue ? "공고 기타" : "공고일반기타", standard,
+          competitiveDialogue ? "공고 기타" : "공고일반기타"]]),
       ],
     },
     {
@@ -835,6 +998,8 @@ export function getNoticeDisplay(
           ["bizAmt", "사업금액 (추정가격 + 부가세)"],
           ["alotBgtAmt", "배정예산"],
           ["prspPrce", "추정가격"],
+          // 경쟁적대화 원본은 추정가격 다음에 부가가치세를 표시한다.
+          ["vatAmt", "부가가치세", competitiveDialogue],
         ]),
         ...fields(guide, [
           ["bulkPbancEtcCn", "예정가격결정 및 입찰금액정보 기타", standard, "예정가격결정 및 입찰금액정보 기타"],
@@ -846,7 +1011,8 @@ export function getNoticeDisplay(
       fields: fields({ ...detail, officer }, [
         ["pbancInstUntyGrpNm", "공고기관"],
         ["officer", "공고담당자"],
-        ["bidBlffNm", "집행관"],
+        // 경쟁적대화는 기관과 공고담당자만 이 섹션에 표시한다.
+        ["bidBlffNm", "집행관", !competitiveDialogue],
       ]),
     },
     {
@@ -873,18 +1039,25 @@ export function getNoticeDisplay(
   // 일반 첨부파일과 공개 제안요청 문서를 서로 다른 데이터 원본에서 추린다.
   const attachments = documentRows(documents);
   const proposal = getPublicProposalRows(payload, documents);
-  // 일반·공사·기술용역에 같은 공개 조건을 적용해 표에 사용할 기초금액 행을 구한다.
-  const baseAmounts = noticeBaseAmountRows(payload, detail);
+  // 경쟁적대화 원본은 비공개일 때 기초금액 표와 공개시각을 비운다.
+  const baseAmounts = competitiveDialogue && detail.bsamtRlsYn === "N" ? [] : noticeBaseAmountRows(payload, detail);
   // 공개시각은 표에 표시할 첫 행에서만 읽는다.
   const baseAmountPublishedAt = displayFieldValue("inptDt", record(baseAmounts[0]).inptDt);
   // 원본 순서의 표 후보를 구성하고 실제 본문 노출은 공통 상세에서 결정한다.
   const tables = [
+    // 원본은 일반용역에서 가용금액 영역을 숨긴다.
+    table("가용금액공개", competitiveDialogue && !services ? payload.dmItemUsefAmtList : undefined, [
+      ["bidClsfNo", "입찰분류"],
+      ["usefAmt", "가용금액(원)"],
+    ]),
     // 전용 상세에서 원본 일정 순번만으로 유지하던 행을 보존한다.
     table("입찰진행정보", payload.dmItemList1, schedule, undefined, undefined, construction || technicalService ? "ord" : undefined),
     table(
       "구매대상물품",
-      services && own ? undefined : internalItems ? payload.dmItrlItemItemList : payload.dmItemItemList,
-      internalItems
+      // 일반용역 자체조달은 품목을 숨기고 경쟁적대화는 원본 품목 배열을 사용한다.
+      services && own ? undefined : internalItems && !competitiveDialogue ? payload.dmItrlItemItemList : payload.dmItemItemList,
+      // 경쟁적대화 순서를 적용하고 일반 화면에는 기존 자체물품 열을 유지한다.
+      competitiveDialogue ? competitiveDialogueItemColumns : internalItems
         ? [
             ...itemColumns.slice(0, 3),
             ["iritemClsfNm", "자체물품명"],
@@ -1026,9 +1199,17 @@ export function getNoticeDisplay(
     return [section];
   });
   // 전용 섹션이 제목을 덮어쓰면 그 섹션의 표시 조건을 사용한다.
-  const byTitle = new Map([...sharedSections, ...constructionSections, ...technicalServiceSections].map((section) => [section.title, section]));
+  const competitiveDialogueSections = competitiveDialogue
+    ? getCompetitiveDialogueSections(payload, detail, evaluation, licenseShares)
+    : [];
+  // 전용 섹션이 공용 섹션과 같은 제목을 사용하면 원본 전용 필드 구성을 적용한다.
+  const byTitle = new Map([...sharedSections, ...constructionSections, ...technicalServiceSections, ...competitiveDialogueSections]
+    .map((section) => [section.title, section]));
+  // 경쟁적대화가 일반 조달 상세로 들어오면 경쟁적대화 원본 순서를 우선 적용한다.
+  const order = competitiveDialogue ? competitiveDialogueSectionOrder
+    : construction ? constructionSectionOrder : technicalService ? technicalServiceSectionOrder : sectionOrder;
   // 유형별 순서에 있는 후보를 반환하고 최종 본문 판정은 공통 상세에 맡긴다.
-  return (construction ? constructionSectionOrder : technicalService ? technicalServiceSectionOrder : sectionOrder).flatMap((title) => {
+  return order.flatMap((title) => {
     // 공용 또는 전용 모델에서 구성한 후보를 제목으로 조회한다.
     const section = byTitle.get(title);
     // 유형별 모델에 정의되지 않은 섹션은 후보에 추가하지 않는다.
