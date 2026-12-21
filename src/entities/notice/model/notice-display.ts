@@ -7,6 +7,7 @@ import { getTechnicalServiceSections, technicalServiceSectionOrder } from "./tec
 import { etcNoticeDetail, noticeAttachmentGroup, noticeDetail, privateNoticeResult } from "./notice-detail";
 import { getForeignGoodsNoticeSections } from "./foreign-goods-notice-display";
 import { getLeaseNoticeSections } from "./lease-notice-display";
+import { getReserveNoticeSections } from "./reserve-notice-display";
 import { getLinkedInstitutionNoticeSections } from "./linked-institution-notice-display";
 import { attachmentGroup, publicAttachmentFiles } from "@/shared/model/g2b/g2b-attachments";
 import { getNoticeOrderPlanNumber } from "@/entities/order-plan/model/order-plan";
@@ -90,8 +91,11 @@ const contactColumns = [
   ["tlphNo", "전화번호"],
 ] as const;
 
-// 공개 첨부파일만 추리고, 화면 표시용 문서구분 명칭을 추가한다.
-// 기존 원본 필드는 보존하므로 다운로드 URL 생성에 영향을 주지 않는다.
+/**
+ * 공개 첨부파일을 추리고 비축 안내 적용 여부에 맞는 문서구분 명칭을 추가한다.
+ * @param documents 원본 첨부 목록과 첨부 표시 기준을 가진 문서 수집 결과.
+ * @returns 원본 다운로드 식별자와 화면용 이름 및 용량을 가진 첨부 목록.
+ */
 function documentRows(documents: Notice["documents"]) {
   const attachmentList = documents?.attachments?.dlUntyAtchFileL;
 
@@ -108,7 +112,7 @@ function documentRows(documents: Notice["documents"]) {
       // API의 첨부파일 종류 코드를 문서구분 명칭으로 변환한다.
       documentType:
         typeof row.atchFileKndCd === "string"
-          ? getNoticeAttachmentKindName(row.atchFileKndCd)
+          ? getNoticeAttachmentKindName(row.atchFileKndCd, Boolean(documents?.reserveAttachmentNotice))
           : undefined,
 
       // API 원본 fileSz는 보존하고 표시용 문자열만 추가한다.
@@ -506,11 +510,11 @@ export function getRelatedNoticeKeys(payload: RecordValue) {
   // 기술용역은 원본 화면에서 관련공고 데이터 목록을 순서대로 렌더링한다.
   // 외자 전용 상세는 관련공고 배열을 공고 맵 안에 제공한다.
   const foreignRelated = record(payload.dlBidPbancM).relaPbancList;
-  // 리스는 별도 관련공고 응답의 데이터 맵에 같은 형식의 공고번호와 차수를 제공한다.
-  const leaseRelated = record(payload.leaseRelated).relaPbancList;
+  // 리스와 비축은 별도 관련공고 응답의 데이터 맵에 같은 형식의 공고번호와 차수를 제공한다.
+  const dedicatedRelated = record(payload.reserveRelated ?? payload.leaseRelated).relaPbancList;
   // 업무별 관련공고 배열의 공고번호·차수 형식이 같아 공통 변환을 사용한다.
   const relatedList = Array.isArray(foreignRelated) ? foreignRelated :
-    Array.isArray(leaseRelated) ? leaseRelated :
+    Array.isArray(dedicatedRelated) ? dedicatedRelated :
     record(payload.dmItemMap).prcmBsneSeCd === "05" ? payload.dmRelaPbancList : undefined;
   if (Array.isArray(relatedList)) {
     // 유효한 번호와 차수만 상세 이동 링크로 변환한다.
@@ -561,6 +565,8 @@ export function getNoticeDisplay(
   const foreignGoods = documents?.foreignGoods === true && payload.dlBidPbancM !== undefined;
   // 전용 API로 수집한 리스 저장본은 전용 표시 모델을 사용한다.
   const lease = documents?.lease === true && payload.dlBidPbancM !== undefined;
+  // 전용 수집이 표시된 비축 자료만 원본 비축 상세로 렌더링한다.
+  const reserve = documents?.reserve === true && payload.dlBidPbancM !== undefined;
   const guide = record(payload.dmItemGuidMap);
   const evaluation = record(payload.dmEvlStepMap);
   // 전용 수집 여부를 확인해 과거에 저장된 공사의 일반 상세 표시를 보존한다.
@@ -700,7 +706,7 @@ export function getNoticeDisplay(
       title: "입찰자격",
       fields: fields(detail, [
         ["prfmncLmtYnNm", "실적제한 여부"],
-        ["mnftrItemLmtYnNm", "제조 여부"],
+        ["mnftrItemLmtYnNm", "제조 여부", !services],
         ["bdngAmtRangLmtYnNm", "투찰금액상한 제한여부", !own],
         ["qttyAlotSeNm", "물량배정여부", !own],
         ["elpdtItemCertTyCdLstNm", "중소기업우선구매 대상여부", !own],
@@ -993,6 +999,10 @@ export function getNoticeDisplay(
   if (lease) {
     // 기존 첨부파일 표와 개찰결과 주소를 전달해 같은 상세 컴포넌트로 렌더링한다.
     return getLeaseNoticeSections(payload, { fields, table, record }, relatedNotices, openingResultPath, tables);
+  }
+  // 비축 전용 섹션에는 공용 파일첨부와 관련공고 및 개찰결과 주소를 전달한다.
+  if (reserve) {
+    return getReserveNoticeSections(payload, { fields, table, record }, relatedNotices, openingResultPath, tables, documents.reserveAttachmentNotice);
   }
 
   // 필드 섹션과 표 섹션을 제목으로 합쳐 최종 표시 순서를 적용한다.
