@@ -1,5 +1,15 @@
 import { decodeHTMLStrict } from "entities";
 
+/**
+ * 업무 코드가 같은 전용 상세와 개찰 경로를 사용하는 리스 업무인지 판별한다.
+ * @param code 나라장터의 원본 조달업무구분 코드.
+ * @returns 내자·외자·일반용역 리스 코드면 참.
+ */
+export function isLeaseBusinessCode(code: unknown): code is "10" | "11" | "14" {
+  // 원본에서 구분하는 세 업무에만 리스 전용 처리를 적용한다.
+  return code === "10" || code === "11" || code === "14";
+}
+
 // MainBidPbancM.js의 입찰공고 상세 분류를 사용한다. 물품은 수집 응답의 명칭으로 표시한다.
 const businessLabels = {
   "01": "물품(내자)",

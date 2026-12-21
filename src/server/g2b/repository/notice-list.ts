@@ -3,7 +3,7 @@ import type { G2bDatabase, SQLInputValue } from "./database";
 import { defaultNoticeCurrency, noticeSortForCurrency, selectedNoticeCurrency, type NoticeListQuery } from "@/entities/notice/model/notice-list-query";
 import { etcNoticeDetail, isMockNotice, noticeDetail, privateNoticeResult } from "@/entities/notice/model/notice-detail";
 import type { Notice } from "@/entities/notice/model/types";
-import { privateNoticeFilterCodes, resolveG2bBusiness, resolvePrivateNoticeBusinessCode } from "@/shared/lib/g2b/g2b-business";
+import { isLeaseBusinessCode, privateNoticeFilterCodes, resolveG2bBusiness, resolvePrivateNoticeBusinessCode } from "@/shared/lib/g2b/g2b-business";
 import { appendCollectionDateRange, cleanText, searchText, sortDate } from "./collection-list-query";
 import { queryNoticePage } from "./notice-list-page";
 import { withListSearch } from "./number-search";
@@ -79,8 +79,12 @@ export function noticeFields(raw: unknown) {
     (typeof raw === "string" ? JSON.parse(raw) : null) ?? {};
   const detail = noticeDetail(payload ?? {});
   const isEtc = Boolean(etcNoticeDetail(payload ?? {}));
-  // 외자 전용 응답은 일정과 구매 물품을 독립 배열에 제공한다.
-  const isForeign = Boolean(payload?.dlBidPbancM);
+  // 외자와 리스 전용 응답은 일정과 품목을 일반 공고와 다른 곳에 제공한다.
+  const dedicatedDetail = Boolean(payload?.dlBidPbancM);
+  // 리스 품목의 수수료와 품대는 공고 배정예산으로 사용하지 않는다.
+  const lease = dedicatedDetail && isLeaseBusinessCode(detail.prcmBsneSeCd);
+  // 외자 품목의 배정금액과 통화는 기존 전용 응답에서만 읽는다.
+  const isForeign = dedicatedDetail && !lease;
   const business = resolveG2bBusiness(detail.prcmBsneSeCd, detail.prcmBsneSeNm);
   // 민간 업무는 원본 명칭이 없거나 달라도 공고 목록의 조회값을 저장 코드로 통일한다.
   const privateBusinessCode = resolvePrivateNoticeBusinessCode(detail.prcmBsneSeCd);
@@ -125,8 +129,8 @@ export function noticeFields(raw: unknown) {
     detail.rgnLmtYn === "N" && cleanText(detail.rgnLmtYnNm) === "해당없음";
   return JSON.stringify({
     posted: sortDate(detail.pbancPstgDt),
-    submission: sortDate(isEtc || isForeign ? detail.slprRcptBgngDt : submission?.startDt),
-    deadline: sortDate(isEtc || isForeign ? detail.slprRcptDdlnDt : submission?.endDt),
+    submission: sortDate(isEtc || dedicatedDetail ? detail.slprRcptBgngDt : submission?.startDt),
+    deadline: sortDate(isEtc || dedicatedDetail ? detail.slprRcptDdlnDt : submission?.endDt),
     sortTitle: cleanText(title || detail.bidPbancNm) || null,
     agencies: [...new Set(agencies.map(cleanText).filter(Boolean))],
     // 계산할 수 없는 금액은 빈값으로 저장하고 원본 통화가 없으면 원화를 사용한다.
@@ -179,13 +183,16 @@ export function openNoticeList(db: G2bDatabase) {
     // 조회 경로에서는 복원한 지역명으로만 하위 지역을 확장한다.
     return rows.map(({ value }) => JSON.parse(String(value)));
   }
-  // 기존 선택지 집계가 읽지 않는 외자 전용 원본은 목록의 업무구분 인덱스로 존재 여부만 확인한다.
+  // 기존 선택지 집계가 읽지 않는 전용 원본은 목록의 업무구분 인덱스로 존재 여부만 확인한다.
   const businessValue = postgres ? "(public.g2b_search_json(fields) ->> 'business')" : "json_extract(fields, '$.business')";
   // 사용자 목록에서는 기존과 같이 모의 공고를 업무구분 선택지에 포함하지 않는다.
-  const foreignGoodsChoice = db.prepare(`
-    SELECT 1 AS available FROM g2b_notice_list
-    WHERE ${businessValue} = '02' AND (? = 0 OR is_mock = 0)
-    LIMIT 1
+  const dedicatedBusinessChoices = db.prepare(`
+    WITH candidates(code) AS (VALUES (?), (?), (?), (?))
+    SELECT code FROM candidates
+    WHERE code IS NOT NULL AND EXISTS (
+      SELECT 1 FROM g2b_notice_list
+      WHERE ${businessValue} = candidates.code AND (? = 0 OR is_mock = 0)
+    )
   `);
 
   return {
@@ -222,14 +229,20 @@ export function openNoticeList(db: G2bDatabase) {
         const business = resolveG2bBusiness(code, label);
         if (business) options.set(business.code ?? business.label, business.label);
       }
-      // 기존 집계에서 외자가 확인되지 않으면 전용 저장본을 포함한 파생 목록을 확인한다.
-      if (!options.has("02") && await foreignGoodsChoice.get(Number(excludeMockNotices))) {
-        // 다른 업무와 같은 표시 명칭을 적용한다.
-        const foreignGoods = resolveG2bBusiness("02", undefined);
-        if (foreignGoods) options.set("02", foreignGoods.label);
+      // 집계에 없는 코드만 후보로 전달해 전용 업무마다 첫 일치 행만 한 번의 조회에서 확인한다.
+      const missing = ["02", "10", "11", "14"].map((code) => options.has(code) ? null : code);
+      // 선택지가 모두 있으면 파생 목록 조회를 생략한다.
+      if (missing.some(Boolean)) {
+        // 현재 공개 범위에서 저장이 확인된 전용 업무만 선택지로 등록한다.
+        for (const { code } of await dedicatedBusinessChoices.all(...missing, Number(excludeMockNotices))) {
+          // 기존 업무 명칭과 코드로 필터 선택지를 구성한다.
+          const business = resolveG2bBusiness(code, undefined);
+          // 유효한 코드와 이름이 있는 공고만 목록에 추가한다.
+          if (business?.code) options.set(business.code, business.label);
+        }
       }
       // 업무구분 필터의 표시 순서를 지정한다.
-      const businessOrder = ["01", "02", "03", "05", "07", "09", "10", "private"];
+      const businessOrder = ["01", "02", "03", "05", "07", "09", "10", "11", "14", "private"];
       return [...options].map(([value, label]) => ({ value, label }))
         .sort((a, b) => {
           const aIndex = businessOrder.indexOf(a.value);

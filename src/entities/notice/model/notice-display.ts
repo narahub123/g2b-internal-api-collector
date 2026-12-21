@@ -6,6 +6,7 @@ import { constructionSectionOrder, getConstructionNoticeSections } from "./const
 import { getTechnicalServiceSections, technicalServiceSectionOrder } from "./technical-service-notice-display";
 import { etcNoticeDetail, noticeAttachmentGroup, noticeDetail, privateNoticeResult } from "./notice-detail";
 import { getForeignGoodsNoticeSections } from "./foreign-goods-notice-display";
+import { getLeaseNoticeSections } from "./lease-notice-display";
 import { getLinkedInstitutionNoticeSections } from "./linked-institution-notice-display";
 import { attachmentGroup, publicAttachmentFiles } from "@/shared/model/g2b/g2b-attachments";
 import { getNoticeOrderPlanNumber } from "@/entities/order-plan/model/order-plan";
@@ -505,8 +506,11 @@ export function getRelatedNoticeKeys(payload: RecordValue) {
   // 기술용역은 원본 화면에서 관련공고 데이터 목록을 순서대로 렌더링한다.
   // 외자 전용 상세는 관련공고 배열을 공고 맵 안에 제공한다.
   const foreignRelated = record(payload.dlBidPbancM).relaPbancList;
-  // 기술용역과 외자 배열의 공고번호·차수 형식이 같아 공통 변환을 사용한다.
+  // 리스는 별도 관련공고 응답의 데이터 맵에 같은 형식의 공고번호와 차수를 제공한다.
+  const leaseRelated = record(payload.leaseRelated).relaPbancList;
+  // 업무별 관련공고 배열의 공고번호·차수 형식이 같아 공통 변환을 사용한다.
   const relatedList = Array.isArray(foreignRelated) ? foreignRelated :
+    Array.isArray(leaseRelated) ? leaseRelated :
     record(payload.dmItemMap).prcmBsneSeCd === "05" ? payload.dmRelaPbancList : undefined;
   if (Array.isArray(relatedList)) {
     // 유효한 번호와 차수만 상세 이동 링크로 변환한다.
@@ -555,6 +559,8 @@ export function getNoticeDisplay(
   const detail = noticeDetail(payload);
   // 예전 일반 상세 저장본은 계속 일반 화면을 사용하고 전용 원본 맵이 있는 저장본만 전환한다.
   const foreignGoods = documents?.foreignGoods === true && payload.dlBidPbancM !== undefined;
+  // 전용 API로 수집한 리스 저장본은 전용 표시 모델을 사용한다.
+  const lease = documents?.lease === true && payload.dlBidPbancM !== undefined;
   const guide = record(payload.dmItemGuidMap);
   const evaluation = record(payload.dmEvlStepMap);
   // 전용 수집 여부를 확인해 과거에 저장된 공사의 일반 상세 표시를 보존한다.
@@ -982,6 +988,11 @@ export function getNoticeDisplay(
   // 외자 화면은 일반 섹션 정의 대신 검증한 전용 순서를 사용하고 첨부·제안요청 표를 재사용한다.
   if (foreignGoods) {
     return getForeignGoodsNoticeSections(payload, { fields, table, record }, relatedNotices, openingResultPath, tables);
+  }
+  // 리스의 장소·금리·품목과 진행현황을 원본 상세 순서로 표시한다.
+  if (lease) {
+    // 기존 첨부파일 표와 개찰결과 주소를 전달해 같은 상세 컴포넌트로 렌더링한다.
+    return getLeaseNoticeSections(payload, { fields, table, record }, relatedNotices, openingResultPath, tables);
   }
 
   // 필드 섹션과 표 섹션을 제목으로 합쳐 최종 표시 순서를 적용한다.
