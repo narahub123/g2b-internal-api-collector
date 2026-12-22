@@ -78,6 +78,9 @@ test("PostgreSQL 조기 후보는 공고 저장 없이 다운로드하고 마지
     const documentKind = "첨020297";
     const bytes = "다운로드 본문";
     const hash = createHash("sha256").update(bytes).digest("hex");
+    // 제안요청 미조회가 실패로 기록되거나 API 호출로 이어지는지 확인할 값이다.
+    const failures = [];
+    let proposalRequests = 0;
     let downloads = 0;
     let collection;
     const lease = await acquireNoticeWorkerLease(db);
@@ -97,6 +100,8 @@ test("PostgreSQL 조기 후보는 공고 저장 없이 다운로드하고 마지
         });
         if (path.endsWith("/selectOderPlan.do")) return related.promise;
         if (path.endsWith("/selectNtcPstList.do")) return posts.promise;
+        // 조회 대상이 아닌 공고에서 제안요청 API가 호출되면 검증할 수 있도록 기록한다.
+        if (path.endsWith("/selectRfpDtl.do")) proposalRequests++;
         if (path.endsWith("/selectUntyAtchFileList.do")) return success({ dlUntyAtchFileL: ["body.pdf", "other.hwp"].map((filename, index) => ({
           untyAtchFileNo: group, atchFileSqno: index + 1, orgnlAtchFileNm: filename,
           scrnIndtYn: "Y", dwnldPrmsYn: "Y", atchFileKndCd: documentKind,
@@ -108,7 +113,15 @@ test("PostgreSQL 조기 후보는 공고 저장 없이 다운로드하고 마지
         assert.fail(path);
       });
       // 공고가 존재하지 않는 상태에서 본문 PDF가 먼저 큐에 등록될 때까지 기다린다.
-      collection = collectNotice(key, "", undefined, { businessCode: "03" }, async (files) => {
+      collection = collectNotice(key, "",
+        /**
+         * 공고 수집이 실패로 분류한 부가 조회 오류를 보관한다.
+         * @param {unknown} error 저장 진입점으로 전달되는 수집 오류.
+         */
+        function recordFailure(error) {
+          // 수집 완료 후 미조회가 실패로 처리되지 않았는지 확인한다.
+          failures.push(error);
+        }, { businessCode: "03" }, async (files) => {
         await registerEarlyNoticeAttachments(db, lease.token, files);
         if (files[0].format === "pdf") pdfReady.resolve(files[0]);
         else otherReady.resolve(files[0]);
@@ -129,6 +142,10 @@ test("PostgreSQL 조기 후보는 공고 저장 없이 다운로드하고 마지
       assert.equal(await store.find(key), null);
       related.resolve(success({ dlOderPlanM: { oderPlanNo: "R26DD00000001" } }));
       const { notice } = await collection;
+      // 제안요청이 없는 공고는 API 호출, 수집 실패, 조회 불가 표시가 모두 없어야 한다.
+      assert.equal(proposalRequests, 0);
+      assert.deepEqual(failures, []);
+      assert.equal(notice.documents?.unavailable?.includes("proposal"), false);
       // 원본 저장을 생략한 경우 공개 후보가 생기지 않으며, 최종 등록은 같은 ID의 결과를 보존한다.
       assert.deepEqual(await loadAttachmentJobs("notices", key.number, key.revision), []);
       await store.save(notice);
