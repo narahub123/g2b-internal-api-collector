@@ -4,9 +4,6 @@ import {
   ADMIN_HOME_PATH,
   ADMIN_MANAGE_PATH,
   ADMIN_ATTACHMENT_EXTRACTION_PATH,
-  ADMIN_DICTIONARIES_PATH,
-  ADMIN_INDUSTRY_LAW_PATH,
-  ADMIN_LEGAL_DISTRICTS_PATH,
   NOTICE_QUEUE_PATH,
 } from "./routes";
 
@@ -125,24 +122,6 @@ export const ADMIN_NAVIGATION: NavigationItem[] = [
       { href: NOTICE_QUEUE_PATH, label: "공고 수집 큐" },
       // 첨부파일 자동 추출 설정의 전용 화면으로 이동한다.
       { href: ADMIN_ATTACHMENT_EXTRACTION_PATH, label: "첨부파일 추출 설정" },
-      // 수집된 사전 목록을 조회하고 관리하는 페이지로 이동한다.
-      {
-        href: ADMIN_DICTIONARIES_PATH,
-        label: "사전 목록",
-        children: [
-          // 업종 및 근거법규 목록을 조회하는 페이지로 이동한다.
-          {
-            href: ADMIN_INDUSTRY_LAW_PATH,
-            label: "업종 코드",
-          },
-
-          // 법정동 코드 목록을 조회하는 페이지로 이동한다.
-          {
-            href: ADMIN_LEGAL_DISTRICTS_PATH,
-            label: "법정동 코드",
-          },
-        ],
-      },
     ],
   },
 ];

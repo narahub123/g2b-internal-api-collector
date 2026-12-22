@@ -44,6 +44,8 @@ const migrations = [
   { version: 17, files: ["017-private-notice-business.sql"] },
   // 저장된 외화 선택지를 조회할 때 원화와 레거시 공고를 읽지 않도록 부분 인덱스를 추가한다.
   { version: 18, files: ["018-notice-currency-options.sql"] },
+  // 지역·업종 사전 수집이 종료된 뒤 전용 테이블과 일정 설정을 제거한다.
+  { version: 19, files: ["019-drop-dictionary-collection.sql"] },
 ];
 
 /** 비밀값 없이 운영자가 확인할 수 있는 접속 대상 검증 오류다. */

@@ -1,5 +1,14 @@
-import type { LegalDistrict } from "@/shared/api/code/legal-districts-collection";
 import type { Notice } from "./types";
+
+/** 공고의 누락 지역을 보완하기 위한 조회표 입력 행이다. */
+type LegalDistrictLookupRow = {
+  /** 선행 0을 포함해 보존하는 지역코드. */
+  code: string;
+  /** 상위 지역을 포함하는 전체 지역명. */
+  name: string;
+  /** 존재하는 지역만 조회표에 포함하기 위한 상태. */
+  status: "존재" | "폐지";
+};
 
 /** 지역의무공동도급에 포함된 한 지역의 가공값. */
 export type DutyLgdng = {
@@ -22,10 +31,10 @@ export type LegalDistrictLookup = {
 
 /**
  * 법정동 목록을 한 번 읽어 존재하는 지역을 양방향으로 조회할 수 있게 한다.
- * @param rows 저장소에서 확인한 법정동 목록.
+ * @param rows 지역 조회에서 확인한 코드, 이름, 상태를 담은 목록.
  * @returns 코드와 이름으로 각각 조회할 수 있는 두 맵.
  */
-export function buildLegalDistrictLookup(rows: readonly LegalDistrict[]): LegalDistrictLookup {
+export function buildLegalDistrictLookup(rows: readonly LegalDistrictLookupRow[]): LegalDistrictLookup {
   // 존재하는 코드를 정확히 일치하는 이름으로 보완할 조회표다.
   const codeToName = new Map<string, string>();
   // 존재하는 이름을 정확히 일치하는 코드로 보완할 조회표다.

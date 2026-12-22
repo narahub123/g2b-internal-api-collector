@@ -3,19 +3,13 @@ import { revisionRoute, type NumberWithRevision } from "@/shared/lib/g2b/revisio
 /** 관리자 대시보드와 나라장터 하위 경로의 기준 주소. */
 export const ADMIN_HOME_PATH = "/admin";
 export const ADMIN_G2B_PATH = `${ADMIN_HOME_PATH}/g2b`;
-// 관리 기능과 사전 목록 화면의 기준 경로다.
+// 관리 기능 화면의 기준 경로다.
 export const ADMIN_MANAGE_PATH = `${ADMIN_HOME_PATH}/manage`;
-export const ADMIN_DICTIONARIES_PATH = `${ADMIN_MANAGE_PATH}/dictionaries`;
 // 공고 수집 큐는 공용 관리 기능 아래에서 접근한다.
 export const NOTICE_QUEUE_PATH = `${ADMIN_MANAGE_PATH}/notice-queue`;
 // 첨부파일 추출 설정을 편집하는 관리자 전용 페이지다.
 export const ADMIN_ATTACHMENT_EXTRACTION_PATH = `${ADMIN_MANAGE_PATH}/attachment-extraction`;
 export const NOTICE_LIST_PATH = `${ADMIN_G2B_PATH}/notices`;
-// 업종 및 근거법규 목록 페이지의 경로다.
-export const ADMIN_INDUSTRY_LAW_PATH = `${ADMIN_DICTIONARIES_PATH}/industry-law`;
-// 법정동 코드 목록 페이지의 경로다.
-export const ADMIN_LEGAL_DISTRICTS_PATH = `${ADMIN_DICTIONARIES_PATH}/legal-districts`;
-
 /** 공고번호와 차수를 URL 세그먼트로 인코딩해 관리자 공고 상세로 연결한다. */
 export function noticePath(key: NumberWithRevision) {
   return `${ADMIN_G2B_PATH}${revisionRoute("notices", key)}`;

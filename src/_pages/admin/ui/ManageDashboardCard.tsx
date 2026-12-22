@@ -1,6 +1,5 @@
 import { Settings } from "lucide-react";
 import { ADMIN_MANAGE_PATH } from "../config/routes";
-import { dictionaries } from "../manage/dictionaries";
 import { AdminDashboardCard } from "./AdminDashboardCard";
 
 /**
@@ -12,20 +11,13 @@ type ManagementItem = {
 
   /** 관리 카드에 표시할 기능의 이름이다. */
   label: string;
-
-  /** 기능 이름과 함께 표시할 부가 정보이며, 필요한 기능에만 지정한다. */
-  detail?: string;
 };
 
 /**
  * 관리자 대시보드에 전체 관리 기능 수와 개별 관리 기능을 표시한다.
  *
- * 공고 수집 큐, 첨부파일 추출 설정, 사전 목록 관리 순서로
- * 관리 기능을 구성하고 전체 기능 수를 계산한다.
- * 사전 목록 관리에는 등록된 사전의 종류 수를 함께 표시한다.
- *
- * 관리 기능과 사전 종류의 개수는 별도의 DB 조회나
- * API 호출 없이 기존 정의를 사용하여 계산한다.
+ * 공고 수집 큐와 첨부파일 추출 설정을 표시하고
+ * 화면에 표시할 목록에서 전체 기능 수를 계산한다.
  *
  * @returns 관리 랜딩 페이지로 이동할 수 있는 관리 현황 카드.
  */
@@ -43,13 +35,6 @@ export function ManageDashboardCard() {
     {
       id: "attachment-extraction",
       label: "첨부파일 추출 설정",
-    },
-
-    // 사전 목록 관리 기능과 현재 등록된 사전 종류 수를 표시한다.
-    {
-      id: "dictionaries",
-      label: "사전 목록 관리",
-      detail: `${dictionaries.length.toLocaleString("ko-KR")}종`,
     },
   ];
 
@@ -77,20 +62,25 @@ export function ManageDashboardCard() {
         </div>
 
         {/* 관리 기능 목록을 정의된 순서대로 표시한다. */}
-        {items.map(({ id, label, detail }) => (
-          <div
-            key={id}
-            className="flex justify-between gap-2 border-b py-2 text-sm last:border-b-0"
-          >
-            {/* 개별 관리 기능의 이름을 표시한다. */}
-            <dt className="text-muted-foreground">{label}</dt>
-
-            {/* 부가 정보가 지정된 기능에만 해당 정보를 표시한다. */}
-            {detail !== undefined && (
-              <dd className="text-right font-medium tabular-nums">{detail}</dd>
-            )}
-          </div>
-        ))}
+        {items.map(
+          /**
+           * 관리 기능의 식별자와 이름으로 표시 행을 구성한다.
+           * @param item 목록에서 관리 기능을 식별하고 표시하는 정보.
+           * @returns 관리 기능 이름이 표시되는 목록 행.
+           */
+          function renderManagementItem({ id, label }) {
+            // 고유 키를 사용해 관리 기능별 이름을 순서대로 표시한다.
+            return (
+              <div
+                key={id}
+                className="flex justify-between gap-2 border-b py-2 text-sm last:border-b-0"
+              >
+                {/* 개별 관리 기능의 이름을 표시한다. */}
+                <dt className="text-muted-foreground">{label}</dt>
+              </div>
+            );
+          },
+        )}
       </dl>
     </AdminDashboardCard>
   );
