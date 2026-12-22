@@ -99,16 +99,19 @@ export function openAttemptRetention(db: G2bDatabase) {
   // 발주계획은 별칭을 공통 저장 번호로 해석하고 실제 원본 번호도 같은 대상에 포함한다.
   const canonical = "CASE WHEN a.section = 'order-plans' THEN COALESCE(alias.plan_number, a.number) ELSE a.number END";
 
+  // 성공 근거와 경고를 같은 진단 JSON에서 읽으며 잘못된 JSON은 건너뛴다.
+  const evidence = postgres
+    ? "CASE WHEN pg_input_is_valid(candidate.diagnostics, 'jsonb') THEN candidate.diagnostics::jsonb END"
+    : "CASE WHEN json_valid(candidate.diagnostics) THEN candidate.diagnostics END";
+  // 경고가 있으면 이력을 보는 동안 실패 원인을 확인할 수 있게 최신 시도를 보존한다.
+  const warning = postgres ? `(${evidence})->>'warning'` : `json_extract((${evidence}), '$.warning')`;
+
   /**
    * 성공 종료 때 기록한 원본 키와 시각에 일치하는 정상 원본의 존재를 확인한다.
    * @param section 확인할 업무.
    * @returns 최신 성공 행을 검사하는 SQL 조건.
    */
   function savedEvidence(section: CollectionSection) {
-    // 진단 열에 남긴 성공 근거만 읽고 기존 진단이나 비정상 JSON은 안전하게 건너뛴다.
-    const evidence = postgres
-      ? "CASE WHEN pg_input_is_valid(candidate.diagnostics, 'jsonb') THEN candidate.diagnostics::jsonb END"
-      : "CASE WHEN json_valid(candidate.diagnostics) THEN candidate.diagnostics END";
     // 실제 저장 번호가 현재 정리 중인 번호와 일치해야 한다.
     const number = postgres ? `(${evidence})->>'retentionNumber'` : `json_extract((${evidence}), '$.retentionNumber')`;
     // 현재 원본의 수집 시각과 해당 시도가 저장한 시각이 일치해야 한다.
@@ -154,14 +157,20 @@ export function openAttemptRetention(db: G2bDatabase) {
             OVER (PARTITION BY target_number, revision, opening_revision) AS unfinished
         FROM attempts
       ), decisions AS (
-        SELECT candidate.*, CASE WHEN status = 'succeeded' AND ${savedEvidence(section)} THEN 1 ELSE 0 END AS confirmed
+        SELECT candidate.*, CASE WHEN status = 'succeeded' AND ${savedEvidence(section)} THEN 1 ELSE 0 END AS confirmed,
+          (${warning}) IS NOT NULL AS has_warning
         FROM ranked candidate WHERE position = 1
       )`;
   }
 
-  // 단건과 묶음 정리가 미완료 및 최신 실패·성공 보호 조건을 공유한다.
+  // 확인된 성공의 이전 이력은 정리하고 최신 성공은 경고가 없을 때만 정리한다.
+  const canDelete = `d.unfinished = 0 AND (
+      (d.confirmed = 1 AND (a.id <> d.id OR NOT d.has_warning)) OR
+      (d.status IN ('failed', 'deferred') AND a.id <> d.id)
+    )`;
+  // 삭제와 삭제 예정 건수에 같은 조건을 적용한다.
   const deletable = `SELECT a.id FROM attempts a JOIN decisions d USING (target_number, revision, opening_revision)
-    WHERE d.unfinished = 0 AND (d.confirmed = 1 OR (d.status IN ('failed', 'deferred') AND a.id <> d.id))`;
+    WHERE ${canDelete}`;
 
   const retention = {
     /**
@@ -229,12 +238,11 @@ export function openAttemptRetention(db: G2bDatabase) {
      * @returns 삭제 및 보류 건수를 담은 집계 행.
      */
     preview(section: CollectionSection) {
-      // 정리 가능한 행 수와 미확정 또는 원본 증거 부족으로 보류한 대상을 집계한다.
+      // 미확정, 최신 성공의 원본 증거 부족 및 경고 보존을 보류 대상으로 집계한다.
       return db.prepare(`${candidates(section, false)}
-        SELECT COALESCE(SUM(CASE WHEN d.unfinished = 0 AND
-          (d.confirmed = 1 OR (d.status IN ('failed', 'deferred') AND a.id <> d.id)) THEN 1 ELSE 0 END), 0) AS deletable,
+        SELECT COALESCE(SUM(CASE WHEN ${canDelete} THEN 1 ELSE 0 END), 0) AS deletable,
           COALESCE(SUM(CASE WHEN a.id = d.id AND
-            (d.unfinished > 0 OR (d.status = 'succeeded' AND d.confirmed = 0)) THEN 1 ELSE 0 END), 0) AS held
+            (d.unfinished > 0 OR (d.status = 'succeeded' AND (d.confirmed = 0 OR d.has_warning))) THEN 1 ELSE 0 END), 0) AS held
         FROM attempts a JOIN decisions d USING (target_number, revision, opening_revision)`).get(section);
     },
 

@@ -65,6 +65,11 @@ test("평가위원 배정요청 조회 실패는 경고로 기록하고 이미 �
     });
     assert.match(path, /selectPrpsEvlAlotHopeSpflListTab\.do$/);
     assert.equal(options.method, "POST");
+    // 성공한 원본 요청과 동일한 팝업 화면 식별자가 두 헤더에 모두 전달되어야 한다.
+    assert.equal(options.headers.get("submissionid"),
+      "FIUA027_01_wframe_popupCnts_bidPbancWfrm_mainWframe_ElmbAlotPV_wframe_popupCnts_sbmPrpsEvlAlotHopeSpfl");
+    assert.deepEqual(JSON.parse(options.headers.get("menu-info")),
+      { menuNo: "01051", menuCangVal: "PRPC006_01", bsneClsfCd: "%EC%97%85130025", scrnNo: "06146" });
     assert.deepEqual(JSON.parse(options.body), { dlPrpsEvlAlotHopeSpflM: {
       rfpNo, rfpOrd: "000", elmbSpflCd: "", elmbSpflNm: "", elmbSpflClsfCd: "",
       upElmbSpflCd: "", elmbAlotDmndScrnIndtOdr: "", elmbAlotDmndNbpsCnt: "", searchType: "",
