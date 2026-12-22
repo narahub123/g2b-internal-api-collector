@@ -5,6 +5,7 @@ import { g2bNumber } from "@/shared/model/g2b/g2b-number";
 import { orderPlanUnavailableMessage, orderPlanUnprocessableStatus } from "@/shared/config/g2b-order-plan";
 import { priorSpecUnavailableMessage, priorSpecUnavailableStatus } from "@/shared/config/g2b-prior-spec";
 import { Accordion } from "@/shared/ui/accordion";
+import { Button } from "@/shared/ui/button";
 import { InlineAccordion } from "@/shared/ui/inline-accordion";
 import { NoticePostsSection } from "./NoticePostsSection";
 import type { AttachmentPreviewLookup } from "@/shared/model/g2b/attachment-extraction";
@@ -20,12 +21,15 @@ import { NoticeConditionalGuidance } from "./NoticeConditionalGuidance";
 import { BaseAmountDisclosure, BaseAmountPanel } from "./BaseAmountDisclosure";
 import { BaseAmountDetail } from "./BaseAmountDetail";
 import {
+  displayValue,
+  record,
   getNoticeAttachmentFiles,
   getNoticeProposalFiles,
   getNoticeDisplay,
   relatedNoticeSectionTitle,
 } from "../model/notice-display";
 import { getPrivateNoticeAttachmentFiles, getPrivateNoticeDisplay } from "../model/private-notice-display";
+import { assignmentResultKey, proposalEvaluationVisibility, proposalRfp, usesGeneralProposalDisplay } from "../model/proposal-evaluation";
 import type { Notice } from "../model/types";
 import { etcNoticeDetail, getNoticeOriginalHref, getNoticeTitleHighlights, isMockNotice, noticeAttachmentGroup, noticeDetail, originalNoticeHref, privateNoticeResult } from "../model/notice-detail";
 import type { NumberWithRevision } from "@/shared/lib/g2b/revision-route";
@@ -227,6 +231,56 @@ export async function NoticeDetail({
     notice.documents,
   );
 
+  // 제안요청 파일 앞 두 종류의 뒤에 원본 순서대로 평가 관련 행을 배치한다.
+  const proposal = notice.documents?.proposal;
+  const evaluation = proposalEvaluationVisibility(proposalRfp(proposal));
+  const evaluationRowPosition = proposalFiles.findIndex(({ documentType }) =>
+    documentType !== "예산산출내역서" && documentType !== "제안요청서");
+  const before = evaluationRowPosition === -1 ? proposalFiles.length : evaluationRowPosition;
+  const proposalEvaluationRows: { before: number; label: string; content: ReactNode }[] = [];
+  if (usesGeneralProposalDisplay(notice.documents)) {
+    if (evaluation.evaluationTable) {
+      // TODO: 실제 예시 공고를 확보한 후 평가표 API 조회, 수집, 저장 및 상세 표시를 구현한다.
+      proposalEvaluationRows.push({
+        before,
+        label: "평가표",
+        content: (
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" variant="outline" size="sm" disabled>정성평가표</Button>
+            <Button type="button" variant="outline" size="sm" disabled>정량평가표 및 BMT 결과</Button>
+          </div>
+        ),
+      });
+    }
+    if (evaluation.assignment) {
+      // 성공한 빈 배열과 이전 결과가 없는 미수집 상태를 구분한다.
+      const savedAssignments = proposal?.[assignmentResultKey];
+      const assignments = Array.isArray(savedAssignments) ? savedAssignments.map(record) : undefined;
+      const total = assignments?.reduce((sum, row) => {
+        const count = Number(row.elmbAlotDmndNbpsCnt);
+        return sum + (Number.isFinite(count) ? count : 0);
+      }, 0);
+      proposalEvaluationRows.push({
+        before,
+        label: "평가위원 배정요청",
+        content: assignments ? (
+          <InlineAccordion title={`${assignments.length}건 · 총 ${total}명`} defaultOpen>
+            <NoticeTable
+              title="평가위원 배정요청"
+              columns={["대분류", "중분류", "소분류", "인원수"]}
+              rows={assignments.map((row) => [
+                { value: displayValue(row.lclsfNm) },
+                { value: displayValue(row.mclsfNm) },
+                { value: displayValue(row.sclsfNm) },
+                { value: displayValue(row.elmbAlotDmndNbpsCnt) },
+              ])}
+            />
+          </InlineAccordion>
+        ) : <span className="text-muted-foreground">수집된 정보가 없습니다.</span>,
+      });
+    }
+  }
+
   const proposalHrefBySeq = new Map(
     proposalFiles.map((file) => [file.seq, file.href] as const),
   );
@@ -281,7 +335,7 @@ export async function NoticeDetail({
     // 조회 실패 표시는 섹션이 유형별 모델에 존재할 때만 표시 근거가 된다.
     const files = fileKind === "proposal" ? proposalFiles : attachmentFiles;
     // 보존된 파일이 없으면 빈 목록 대신 기존 실패 문구를 섹션 본문에 둔다.
-    const fileFailure = fileKind && !files.length
+    const fileFailure = fileKind && !files.length && (fileKind !== "proposal" || !proposalEvaluationRows.length)
       ? documentFailures.find(({ kind }) => kind === fileKind)
       : undefined;
     // 필드와 하위 항목을 한 번 거르고 섹션 판정과 렌더링에 모두 전달한다.
@@ -301,7 +355,8 @@ export async function NoticeDetail({
     }
     // 표 안내를 보존하고 문서 표와 일반 표의 실제 데이터에 맞춰 표시 여부를 반환한다.
     return ("note" in section && typeof section.note === "string" && hasNoticeContent(section.note, true)) ||
-      (fileKind ? Boolean(files.length || fileFailure) : hasNoticeTableContent(section));
+      (fileKind ? Boolean(files.length || fileFailure || (fileKind === "proposal" && proposalEvaluationRows.length)) :
+        hasNoticeTableContent(section));
   });
   // 섹션에 표시하지 않는 실패만 아코디언 위에 남겨 같은 안내를 두 번 출력하지 않는다.
   const standaloneFailures = documentFailures.filter((failure) =>
@@ -527,6 +582,7 @@ export async function NoticeDetail({
               ) : fileKind === "proposal" ? (
                 <AttachmentTable
                   files={proposalFiles}
+                  additionalRows={proposalEvaluationRows}
                   getAttachmentPreview={previewLookup && ((seq) => proposalPdfBySeq.get(seq))}
                   showDocumentType
                   showFileSize={false}

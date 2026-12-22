@@ -1,3 +1,4 @@
+import { proposalEvaluationVisibility, proposalRfp, usesGeneralProposalDisplay } from "./proposal-evaluation";
 import { openingResultQuery } from "@/entities/opening-result/model/opening-result";
 import { noticeBaseAmountRows } from "./base-amount";
 import { agreementNoticeText, inlineRestrictionFields } from "./notice-inline-display";
@@ -172,6 +173,21 @@ export function getPublicProposalRows(
         seq: displayValue(row.rfpAtchFileSqno),
       }));
   });
+}
+
+/**
+ * 일반 공고 화면에 표시할 공개 제안요청 첨부를 고른다.
+ * @param payload 공고 상세 원본.
+ * @param documents 제안요청 상세 원본과 공고 유형 정보.
+ * @returns 접두사 제한을 적용한 화면용 공개 첨부 행.
+ */
+function visibleProposalRows(payload: RecordValue, documents: Notice["documents"]) {
+  const rows = getPublicProposalRows(payload, documents);
+  // 화면에서만 숨기고 공개 파일의 해석과 기존 다운로드 경로에는 영향을 주지 않는다.
+  const rfpNo = proposalRfp(documents?.proposal).rfpNo;
+  return usesGeneralProposalDisplay(documents) && typeof rfpNo === "string" && /^[TR]/.test(rfpNo)
+    ? rows.filter(({ kind }) => kind !== "긴급발주사유서" && kind !== "대기업참여제한예외사유서")
+    : rows;
 }
 
 // 빈 문자열은 표시 대상에서 제외하고 숫자는 문자열로 변환한다.
@@ -413,7 +429,7 @@ export function getNoticeProposalFiles(
   // 공개 제안요청 파일 주소는 외자 전용 맵에서도 같은 공고 식별자를 사용한다.
   const detail = noticeDetail(payload);
 
-  return getPublicProposalRows(payload, documents).map((row, index) => {
+  return visibleProposalRows(payload, documents).map((row, index) => {
     // 기존 제안요청 문서 다운로드 라우트와 API에서 받은 파일번호·순번을 유지한다.
     const href =
       row.fileNo &&
@@ -1038,7 +1054,11 @@ export function getNoticeDisplay(
 
   // 일반 첨부파일과 공개 제안요청 문서를 서로 다른 데이터 원본에서 추린다.
   const attachments = documentRows(documents);
-  const proposal = getPublicProposalRows(payload, documents);
+  const proposal = visibleProposalRows(payload, documents);
+  // 공개된 평가 자료만 있는 일반 공고도 제안요청정보를 구성한다.
+  const proposalEvaluation = proposalEvaluationVisibility(proposalRfp(documents?.proposal));
+  const showProposalEvaluation = usesGeneralProposalDisplay(documents) &&
+    detail.scsbdMthdCd === "낙030005" && (proposalEvaluation.evaluationTable || proposalEvaluation.assignment);
   // 경쟁적대화 원본은 비공개일 때 기초금액 표와 공개시각을 비운다.
   const baseAmounts = competitiveDialogue && detail.bsamtRlsYn === "N" ? [] : noticeBaseAmountRows(payload, detail);
   // 공개시각은 표에 표시할 첫 행에서만 읽는다.
@@ -1162,7 +1182,7 @@ export function getNoticeDisplay(
   ].filter(({ title, rows }) =>
     // 문서 표의 조회 실패만으로 섹션이 생기거나 기초금액 공개시각만 남는 경우를 막는다.
     (title !== "파일첨부" && title !== "제안요청정보" && title !== "기초금액공개") ||
-    rows.length > 0);
+    rows.length > 0 || (title === "제안요청정보" && showProposalEvaluation));
 
   // 외자 화면은 일반 섹션 정의 대신 검증한 전용 순서를 사용하고 첨부·제안요청 표를 재사용한다.
   if (foreignGoods) {

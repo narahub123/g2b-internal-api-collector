@@ -1,0 +1,125 @@
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const { renderMarkup } = require("../../helpers/g2b-test-setup.cjs");
+const { session, success, group, mockFetch, maintenancePage } = require("../../helpers/g2b-test-fixtures.cjs");
+
+/** 공고 워커에서 배정요청만 실패시켜도 정상 자료 저장과 완료 결과가 보존되는지 확인한다. */
+test("평가위원 배정요청 조회 실패는 경고로 기록하고 이미 수집한 결과를 보존한다", async (t) => {
+  // 저장 호출 경계에서 재조회용 원본과 수집 이력 인수를 캡처한다.
+  let saved = null;
+  const completions = [];
+  const repository = {
+    find: async () => saved,
+    findUsableNotice: async () => saved,
+    save: async (notice) => {
+      saved = JSON.parse(JSON.stringify(notice));
+      return true;
+    },
+    collectionAttempts: {
+      start: async () => 1,
+      finish: async (...args) => { completions.push(args); },
+    },
+  };
+  const repoPath = require.resolve("../../../src/server/g2b/repository");
+  const original = require.cache[repoPath];
+  require.cache[repoPath] = { id: repoPath, filename: repoPath, loaded: true, exports: {
+    getG2bRepository: () => repository,
+    prepareNoticeLookupConnection: () => {},
+  } };
+  t.after(() => {
+    if (original) require.cache[repoPath] = original;
+    else delete require.cache[repoPath];
+  });
+
+  // 제안요청 상세에서만 실제 제안요청 식별값을 돌려준다.
+  const input = { number: "R26BK01783006", revision: "000", methodCode: "",
+    lookup: { businessCode: "03", rawRevision: "000", registrationType: "통050002" } };
+  let step = "첫 수집";
+  let rfpNo = "R26DH00063189";
+  let releaseAssignment = "Y";
+  let assignmentCalls = 0;
+  const assignmentRows = [
+    { lclsfNm: "정보통신", mclsfNm: "정보기술관리", sclsfNm: "정보기술운영·유지", elmbAlotDmndNbpsCnt: 4 },
+    { lclsfNm: "정보통신", mclsfNm: "정보보호", sclsfNm: "정보보안", elmbAlotDmndNbpsCnt: 2 },
+    { lclsfNm: "정보통신", mclsfNm: "정보보호", sclsfNm: "개인정보보호", elmbAlotDmndNbpsCnt: 2 },
+  ];
+  // 공개 첨부와 별도로 평가위원 응답의 HTTP, 검증, 점검, 성공 상태를 바꾼다.
+  mockFetch(t, (path, options) => {
+    if (path === "/") return session();
+    if (path.endsWith("/srchWorkPrgs.do")) return success({ dlWorkPrgsL: [] });
+    if (path.endsWith("/selectNtcPstList.do")) return success({ dlPstL: [] });
+    if (path.endsWith("/selectItemAnncMngV.do")) return success({ dmItemMap: {
+      bidPbancNo: input.number, bidPbancOrd: input.revision, bidPbancNm: step, prcmBsneSeCd: "03",
+      rfpNo: "R26REQUEST", rfpOrd: "001", scsbdMthdCd: "낙030005", itemPbancUntyAtchFileNo: group,
+    } });
+    if (path.endsWith("/selectUntyAtchFileList.do")) return success({ dlUntyAtchFileL: [{
+      untyAtchFileNo: group, atchFileSqno: "1", scrnIndtYn: "Y", dwnldPrmsYn: "Y", orgnlAtchFileNm: step + ".pdf",
+    }] });
+    if (path.endsWith("/selectRfpDtl.do")) return success({
+      dlRfpM: { rfpNo, rfpOrd: "000", ctrtImplPicYn: "",
+        elmbAlotDmndWrtYn: "Y", elmbAlotRlsYn: releaseAssignment, evstRlsYn: "Y" },
+      dlUntyAtchFileL: ["첨020196", "첨020066", "첨020109", "첨020195", "첨020197"].map((code, index) => ({
+        rfpAtchFileKndCd: code, rfpAtchDocRlsYn: "Y", rfpUntyAtchFileNo: group,
+        rfpAtchFileSqno: String(index + 1), orgnlAtchFileNm: code + ".pdf",
+      })),
+    });
+    assert.match(path, /selectPrpsEvlAlotHopeSpflListTab\.do$/);
+    assert.equal(options.method, "POST");
+    assert.deepEqual(JSON.parse(options.body), { dlPrpsEvlAlotHopeSpflM: {
+      rfpNo, rfpOrd: "000", elmbSpflCd: "", elmbSpflNm: "", elmbSpflClsfCd: "",
+      upElmbSpflCd: "", elmbAlotDmndScrnIndtOdr: "", elmbAlotDmndNbpsCnt: "", searchType: "",
+    } });
+    assignmentCalls++;
+    if (step === "첫 수집") return new Response(null, { status: 503 });
+    if (step === "형식 오류") return success();
+    if (step === "점검") return maintenancePage();
+    return success({ result: step === "빈 결과" ? [] : assignmentRows });
+  });
+  const { executeNoticeJob } = require("../../../src/features/collect-g2b/api/collect-and-save-notice");
+  const { assignmentResultKey } = require("../../../src/entities/notice/model/proposal-evaluation");
+  const { getNoticeProposalFiles, getPublicProposalRows } = require("../../../src/entities/notice/model/notice-display");
+  const { NoticeDetail } = require("../../../src/entities/notice/ui/NoticeDetail");
+
+  /** 워커 결과와 실제 저장 호출에 전달된 본문 및 첨부를 확인한다. */
+  async function collect() {
+    const result = await executeNoticeJob({ id: 1, input, force: true, executions: 1 });
+    assert.equal(result.kind, "success", result.error);
+    assert.equal(completions.at(-1)[1], "succeeded");
+    assert.equal(saved.title, step);
+    assert.equal(saved.documents.attachments.dlUntyAtchFileL[0].orgnlAtchFileNm, step + ".pdf");
+    assert.equal(saved.documents.proposal.dlUntyAtchFileL.length, 5);
+    return saved.documents.proposal[assignmentResultKey];
+  }
+
+  assert.equal(await collect(), undefined);
+  assert.match(JSON.stringify(completions.at(-1)[3]), /평가위원 배정요청 조회/);
+  step = "정상";
+  assert.deepEqual(await collect(), assignmentRows);
+  for (const failedStep of ["형식 오류", "점검"]) {
+    step = failedStep;
+    assert.deepEqual(await collect(), assignmentRows);
+    assert.match(JSON.stringify(completions.at(-1)[3]), /평가위원 배정요청 조회/);
+  }
+
+  // 접두사에 해당하는 문서는 화면에서만 빠지며 다운로드 해석은 유지된다.
+  assert.equal(getPublicProposalRows(saved.payload, saved.documents).length, 5);
+  const screenFiles = getNoticeProposalFiles(saved.payload, saved.documents);
+  assert.equal(screenFiles.length, 3);
+  assert.ok(screenFiles.every(({ href }) => href?.includes("/proposal-download?")));
+  const markup = await renderMarkup(await NoticeDetail({ notice: saved, links: {} }));
+  assert.match(markup, /aria-expanded="true"[^>]*>3건 · 총 8명/);
+  assert.match(markup, /<button[^>]*disabled[^>]*>정성평가표/);
+  assert.match(markup, /<button[^>]*disabled[^>]*>정량평가표 및 BMT 결과/);
+  assert.match(markup, /예산산출내역서[\s\S]+제안요청서[\s\S]+정성평가표[\s\S]+3건 · 총 8명[\s\S]+기타문서/);
+  assert.doesNotMatch(markup, /긴급발주사유서|대기업참여제한예외사유서/);
+
+  // 정상 빈 배열이 이전 결과를 지우며 비공개 상태에서는 API를 생략한다.
+  step = "빈 결과";
+  assert.deepEqual(await collect(), []);
+  releaseAssignment = "N";
+  rfpNo = "A26DH00063189";
+  assert.equal(await collect(), undefined);
+  assert.equal(assignmentCalls, 5);
+  assert.equal(getNoticeProposalFiles(saved.payload, saved.documents).length, 5);
+});
+
