@@ -536,7 +536,19 @@ export async function collectNotice(
   // 일반 부가 조회 오류는 공고 저장을 허용하지만 점검이 있으면 공고 저장을 보류한다.
   const outcomes = await Promise.allSettled([
     progress ? progress.observe("body", attachmentRequest, (attachments) => ({ documents: { attachments } })) : attachmentRequest,
-    progress ? progress.observe("proposal", proposalRequest, ({ proposal }) => ({ documents: { proposal } })) : proposalRequest,
+    // 조회 대상이 아니어도 출처를 정상 완료해 다른 출처의 비PDF 등록 대기를 해제한다.
+    progress && proposalRequest
+      ? progress.observe("proposal", proposalRequest,
+        /**
+         * 조회를 마친 제안요청 문서를 조기 첨부 후보 구성기에 전달한다.
+         * @param result 제안요청 조회가 반환한 문서와 배정요청 처리 결과.
+         * @returns 첨부 후보 구성에 필요한 제안요청 문서 원본.
+         */
+        function proposalFragment(result) {
+          // 조기 등록에 필요한 문서만 전달하고 배정요청 상태는 원래 결과에 남긴다.
+          return { documents: { proposal: result.proposal } };
+        })
+      : progress ? progress.observe("proposal", undefined) : proposalRequest,
     linkedRows ? collectNoticeContractLinks(key, linkedRows, recordFailure) : undefined,
     isEtc ? { targetRevisions: [], succeededRevisions: [], failures: [] } : collectNoticeOpeningResults(payload),
     progress ? progress.observe("posts", postsRequest) : postsRequest,

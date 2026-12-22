@@ -38,6 +38,8 @@ test("평가위원 배정요청 조회 실패는 경고로 기록하고 이미 �
   let rfpNo = "R26DH00063189";
   let releaseAssignment = "Y";
   let assignmentCalls = 0;
+  // 제안요청 원본 API의 접근 거부와 배정요청 경고를 구분해 검증한다.
+  let denyProposal = false;
   const assignmentRows = [
     { lclsfNm: "정보통신", mclsfNm: "정보기술관리", sclsfNm: "정보기술운영·유지", elmbAlotDmndNbpsCnt: 4 },
     { lclsfNm: "정보통신", mclsfNm: "정보보호", sclsfNm: "정보보안", elmbAlotDmndNbpsCnt: 2 },
@@ -55,6 +57,8 @@ test("평가위원 배정요청 조회 실패는 경고로 기록하고 이미 �
     if (path.endsWith("/selectUntyAtchFileList.do")) return success({ dlUntyAtchFileL: [{
       untyAtchFileNo: group, atchFileSqno: "1", scrnIndtYn: "Y", dwnldPrmsYn: "Y", orgnlAtchFileNm: step + ".pdf",
     }] });
+    // 실제 제안요청의 접근 거부는 조기 등록이 활성화된 경우에도 수집 실패로 기록한다.
+    if (path.endsWith("/selectRfpDtl.do") && denyProposal) return new Response(null, { status: 403 });
     if (path.endsWith("/selectRfpDtl.do")) return success({
       dlRfpM: { rfpNo, rfpOrd: "000", ctrtImplPicYn: "",
         elmbAlotDmndWrtYn: "Y", elmbAlotRlsYn: releaseAssignment, evstRlsYn: "Y" },
@@ -126,5 +130,22 @@ test("평가위원 배정요청 조회 실패는 경고로 기록하고 이미 �
   assert.equal(await collect(), undefined);
   assert.equal(assignmentCalls, 5);
   assert.equal(getNoticeProposalFiles(saved.payload, saved.documents).length, 5);
+
+  // 조기 등록을 활성화하고 제안요청 API만 실제 실패시키는 경우를 검증한다.
+  denyProposal = true;
+  // 접근 거부가 한 번 진단에 전달되는지 검사할 모의 기록 함수다.
+  const recordFailure = t.mock.fn();
+  // 실제 파일을 등록하지 않고 조기 등록 경로만 활성화한다.
+  const publish = t.mock.fn();
+  // 워커가 사용하는 수집 진입점에서 제안요청 및 조기 등록 결과를 확인한다.
+  const { collectNotice } = require("../../../src/features/collect-g2b/api/notices");
+  const { notice } = await collectNotice(input, input.methodCode, recordFailure, input.lookup, publish);
+  // 대상 공고의 접근 거부는 여전히 오류 진단과 문서 상태로 남으며 배정요청은 시작하지 않는다.
+  assert.equal(recordFailure.mock.callCount(), 1);
+  assert.match(recordFailure.mock.calls[0].arguments[0].message, /접근이 거부/);
+  assert.ok(notice.documents.unavailable.includes("proposal"));
+  assert.equal(notice.documents.proposalAccessDenied, true);
+  assert.equal(notice.documents.proposal, undefined);
+  assert.equal(assignmentCalls, 5);
 });
 
