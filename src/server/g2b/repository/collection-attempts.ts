@@ -437,7 +437,7 @@ export function openCollectionAttempts(db: G2bDatabase) {
       const key = await db.transaction(async () => {
         // 미종료 시도만 갱신해 이미 처리된 실행에서 중복 등록을 막는다.
         const { rows: [completed] } = await finish.run(new Date().toISOString(), status, error,
-          status === "succeeded" ? serializeRetentionEvidence(saved) : diagnostics ? JSON.stringify(diagnostics) : null,
+          status === "succeeded" ? serializeRetentionEvidence(saved, diagnostics) : diagnostics ? JSON.stringify(diagnostics) : null,
           attachmentNumber ?? null, id);
         // 실제 성공 전환에서만 후보를 등록한다. 쓰기 실패 시 상태도 롤백한다.
         if (completed && status === "succeeded" && attachmentCandidates?.length) {

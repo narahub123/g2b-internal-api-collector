@@ -1,3 +1,4 @@
+import type { CollectionDiagnostic } from "@/shared/api/g2b/collection-diagnostic";
 import type { G2bDatabase } from "./database";
 import type { CollectionSection } from "./collection-attempts";
 
@@ -54,11 +55,14 @@ export function attemptLockName(key: AttemptRetentionKey) {
 /**
  * 성공 이력이 남을 때 나중에 원본과 대조할 저장 근거를 직렬화한다.
  * @param evidence 실제 원본을 저장한 수집 경로가 전달한 근거.
- * @returns 저장 키와 시각을 담은 JSON 또는 근거가 없는 경우 null.
+ * @param warning 성공 상태를 변경하지 않는 수집 진단.
+ * @returns 저장 근거와 경고를 담은 JSON 또는 둘 다 없는 경우 null.
  */
-export function serializeRetentionEvidence(evidence?: CollectionSaveEvidence) {
-  // 실패 진단에서 사용하는 필드와 구분하여 기존 성공이나 실패 진단을 근거로 해석하지 않는다.
-  return evidence ? JSON.stringify({ retentionNumber: evidence.number, retentionCollectedAt: evidence.collectedAt }) : null;
+export function serializeRetentionEvidence(evidence?: CollectionSaveEvidence, warning?: CollectionDiagnostic) {
+  // 기존 정리 쿼리가 읽는 키를 그대로 유지하면서 필요한 경우 경고를 함께 기록한다.
+  return evidence || warning ? JSON.stringify({
+    retentionNumber: evidence?.number, retentionCollectedAt: evidence?.collectedAt, warning,
+  }) : null;
 }
 
 /**

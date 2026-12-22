@@ -607,7 +607,7 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
           // 진단은 JSON 객체로 재해석하지 않고 직렬화한 문자열을 전달한다.
           const payload = JSON.stringify(Array.from(unique.values(), (attempt) => ({
             id: attempt.id, status: attempt.status, finished_at: attempt.finishedAt, error: attempt.error,
-            diagnostics: attempt.status === "succeeded" ? serializeRetentionEvidence(attempt.saved)
+            diagnostics: attempt.status === "succeeded" ? serializeRetentionEvidence(attempt.saved, attempt.diagnostics)
               : attempt.diagnostics ? JSON.stringify(attempt.diagnostics) : null,
             attachment_number: attempt.attachmentNumber ?? null,
           })));
@@ -632,7 +632,7 @@ export function openNoticeQueue(db: G2bDatabase): NoticeQueue {
           for (const attempt of attempts) {
             // 성공 근거와 실패 진단을 상태와 함께 기록해 첨부 이벤트를 먼저 생성한다.
             const { rows } = await finishAttempt.run(attempt.status, attempt.finishedAt, attempt.error,
-              attempt.status === "succeeded" ? serializeRetentionEvidence(attempt.saved)
+              attempt.status === "succeeded" ? serializeRetentionEvidence(attempt.saved, attempt.diagnostics)
                 : attempt.diagnostics ? JSON.stringify(attempt.diagnostics) : null, attempt.attachmentNumber ?? null, attempt.id, id);
             // 이미 종료된 시도는 반환되지 않으므로 이 작업의 변경 대상에서 제외된다.
             targets.push(...rows as AttemptRetentionKey[]);

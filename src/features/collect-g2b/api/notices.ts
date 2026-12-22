@@ -23,7 +23,8 @@ import { collectOrderPlan } from "./order-plans";
 import { collectPriorSpec } from "./prior-specs";
 import { fetchEtcNotice, fetchLinkedInstitutionNotice } from "./etc-notice";
 import { fetchReserveAttachmentNotice, fetchReserveNotice } from "./reserve-notice";
-import { collectionValidationError } from "@/shared/api/g2b/collection-diagnostic";
+import { assignmentResultKey, proposalEvaluationVisibility, proposalRfp } from "@/entities/notice/model/proposal-evaluation";
+import { collectionError, collectionValidationError } from "@/shared/api/g2b/collection-diagnostic";
 import { findNoticeLookup } from "./notice-period";
 import { prepareNoticeLookupConnection } from "@/server/g2b/repository";
 import { constructionBusinessCode, constructionSpecificationKinds } from "@/entities/notice/model/construction-specifications";
@@ -72,15 +73,19 @@ const leaseEmptyRequestFields = [
  * @param rfpNo 제안요청 번호.
  * @param rfpOrd 제안요청 차수.
  * @param prcmBsneSeCd 조달 업무 구분 코드.
- * @returns 제안요청 문서 목록을 포함한 원본 응답.
+ * @param collectAssignment 일반 공고에서 평가위원 배정요청을 추가 조회할지 나타낸다.
+ * @param recordWarning 배정요청 실패 원인을 기존 시도 기록에 전달한다.
+ * @returns 제안요청 원본과 평가위원 배정요청의 실패 여부.
  */
 async function collectProposal(
   rfpNo: string,
   rfpOrd: string | number,
   prcmBsneSeCd: string,
+  collectAssignment: boolean,
+  recordWarning?: (error: unknown) => void,
 ) {
   const request = await createG2bSession();
-  return collectDocumentList(
+  const proposal = await collectDocumentList(
     "/pr/prp/prpc/Rfp/selectRfpDtl.do",
     submissionPrefix + "sbmRfp",
     {
@@ -88,6 +93,35 @@ async function collectProposal(
     },
     request,
   );
+  // 제안요청 첨부 응답을 유지하고 추가 조회의 성공과 실패를 구분한다.
+  const rfp = proposalRfp(proposal);
+  if (!collectAssignment || !proposalEvaluationVisibility(rfp).assignment) return { proposal };
+
+  // 팝업 원본과 동일한 submission과 응답의 제안요청 식별자를 사용한다.
+  const path = "/pr/prp/prpc/PrpsEvlAlotHopeSpfl/selectPrpsEvlAlotHopeSpflListTab.do";
+  const submissionId = "sbmPrpsEvlAlotHopeSpfl";
+  try {
+    if (typeof rfp.rfpNo !== "string" || !rfp.rfpNo.trim() ||
+        !/^\d{1,3}$/.test(String(rfp.rfpOrd))) {
+      throw collectionValidationError("평가위원 배정요청에 필요한 제안요청 식별자가 없습니다.", "dlRfpM");
+    }
+    const result = await postG2b(path, submissionId, {
+      dlPrpsEvlAlotHopeSpflM: {
+        rfpNo: rfp.rfpNo, rfpOrd: rfp.rfpOrd,
+        elmbSpflCd: "", elmbSpflNm: "", elmbSpflClsfCd: "", upElmbSpflCd: "",
+        elmbAlotDmndScrnIndtOdr: "", elmbAlotDmndNbpsCnt: "", searchType: "",
+      },
+    }, request);
+    // 빈 배열도 성공으로 저장해 이전 결과를 갱신할 수 있게 한다.
+    if (!Array.isArray(result.result)) {
+      throw collectionValidationError("평가위원 배정요청 응답에 결과 배열이 없습니다.", "result");
+    }
+    return { proposal: { ...proposal, [assignmentResultKey]: result.result } };
+  } catch (error) {
+    // 이 API의 실패는 진단에 남기고, 점검 응답도 공고 전체의 중단으로 전파하지 않는다.
+    recordWarning?.(collectionError(error, { step: "평가위원 배정요청 조회", request: { path, submissionId } }));
+    return { proposal, assignmentFailed: true };
+  }
 }
 
 /**
@@ -287,7 +321,8 @@ async function collectNoticeBaseAmount(
  * @param recordFailure 본문 저장을 계속할 수 있는 부가 조회 실패를 이력에 남기는 콜백.
  * @param lookup 기간 목록에서 확보한 원본 차수와 상세 경로 선택 정보.
  * @param publishAttachments 현재 공고 워커 실행권으로 조기 후보를 등록하는 선택 함수.
- * @returns 저장할 공고 원본과 이번 요청에서 처리한 개찰차수별 결과.
+ * @param recordWarning 전체 수집을 계속하는 배정요청 조회 실패를 기록한다.
+ * @returns 공고 원본, 개찰차수별 결과와 배정요청 실패 여부.
  * @throws 공고 상세 조회 또는 식별자 검증에 실패하거나 상세·부가 조회에서 점검을 확인한 경우.
  */
 export async function collectNotice(
@@ -296,7 +331,8 @@ export async function collectNotice(
   recordFailure?: (error: unknown) => void,
   lookup?: NoticeLookup,
   publishAttachments?: (files: readonly AttachmentRegistrationCandidate[]) => Promise<void>,
-): Promise<{ notice: Notice; openingReport: OpeningCollectionReport }> {
+  recordWarning?: (error: unknown) => void,
+): Promise<{ notice: Notice; openingReport: OpeningCollectionReport; assignmentFailed?: boolean }> {
   const collectedAt = new Date().toISOString();
   // 이전 큐에 저장된 연계 행은 전용 요청에 필요한 통합번호를 목록에서 한 번 복원한다.
   const metadata = lookup?.registrationType === "통050001" && !lookup.linkedInstitutionKey
@@ -483,7 +519,9 @@ export async function collectNotice(
   const proposalRequest = !isEtc && !privateSource && detail.scsbdMthdCd === "낙030005" &&
     detail.rfpNo?.trim() &&
     /^\d{1,3}$/.test(String(detail.rfpOrd))
-    ? collectProposal(detail.rfpNo, detail.rfpOrd, detail.prcmBsneSeCd)
+    ? collectProposal(detail.rfpNo, detail.rfpOrd, detail.prcmBsneSeCd,
+      !construction && !technicalService && !foreignGoods && !lease && !reserveCode && !linkedInstitutionKey,
+      recordWarning)
     : undefined;
   // 일반·민간 게시글은 각각 해당하는 공고 유형에서만 조회한다.
   const postsRequest = isEtc || privateSource ? undefined : collectNoticePosts(key, recordFailure, false, progress);
@@ -496,7 +534,7 @@ export async function collectNotice(
   // 일반 부가 조회 오류는 공고 저장을 허용하지만 점검이 있으면 공고 저장을 보류한다.
   const outcomes = await Promise.allSettled([
     progress ? progress.observe("body", attachmentRequest, (attachments) => ({ documents: { attachments } })) : attachmentRequest,
-    progress ? progress.observe("proposal", proposalRequest, (proposal) => ({ documents: { proposal } })) : proposalRequest,
+    progress ? progress.observe("proposal", proposalRequest, ({ proposal }) => ({ documents: { proposal } })) : proposalRequest,
     linkedRows ? collectNoticeContractLinks(key, linkedRows, recordFailure) : undefined,
     isEtc ? { targetRevisions: [], succeededRevisions: [], failures: [] } : collectNoticeOpeningResults(payload),
     progress ? progress.observe("posts", postsRequest) : postsRequest,
@@ -557,7 +595,7 @@ export async function collectNotice(
   const documents: NonNullable<Notice["documents"]> = {
     attachments:
       attachments.status === "fulfilled" ? attachments.value : undefined,
-    proposal: proposal.status === "fulfilled" ? proposal.value : undefined,
+    proposal: proposal.status === "fulfilled" ? proposal.value?.proposal : undefined,
     unavailable: [],
     // 이전 일반 상세 자료와 전용 API 원본으로 수집한 기술용역 자료를 구별한다.
     technicalService: technicalService ? true : undefined,
@@ -592,6 +630,8 @@ export async function collectNotice(
 
   return {
     openingReport,
+    // 저장 단계는 이 실패인 경우에만 동일 제안요청의 이전 결과를 보존한다.
+    assignmentFailed: proposal.status === "fulfilled" ? proposal.value?.assignmentFailed : undefined,
     notice: {
       ...key,
       title: detail.bidPbancNm,

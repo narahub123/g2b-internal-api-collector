@@ -27,7 +27,8 @@ export function withNoticeAttemptCompletions<T>(id: number, attempts: NoticeAtte
 export async function trackCollectionAttempt<Result>(
   target: CollectionTarget,
   collect: (recordFailure: (error: unknown) => void, recordSave: (evidence: CollectionSaveEvidence) => void,
-    recordAttachments: (candidates: readonly AttachmentRegistrationCandidate[]) => void) => Promise<Result>,
+    recordAttachments: (candidates: readonly AttachmentRegistrationCandidate[]) => void,
+    recordWarning: (error: unknown) => void) => Promise<Result>,
   job?: { id: number; onPartialFailure: (error: unknown) => void },
 ) {
   let history: ReturnType<typeof getG2bRepository>["collectionAttempts"];
@@ -43,6 +44,8 @@ export async function trackCollectionAttempt<Result>(
   }
   activeAttempts.add(id);
   const partial: unknown[] = [];
+  // 공고 완료 상태에 영향을 주지 않는 부가 실패를 별도로 보관한다.
+  const warnings: unknown[] = [];
   // 실제 저장을 마친 수집 경로에서만 성공 정리 근거를 전달한다.
   let saved: CollectionSaveEvidence | undefined;
   // 성공 시도에서만 완료 처리로 전달할 첨부 후보를 보관한다.
@@ -63,8 +66,19 @@ export async function trackCollectionAttempt<Result>(
     // 일부 자료라도 실패하면 종료 처리에서 성공 근거를 사용하지 않는다.
     saved = evidence;
   };
+  /**
+   * 기존 부분 실패로 처리할 부가 조회 오류를 기록한다.
+   * @param error 조회 실패의 원인.
+   */
   const recordFailure = (error: unknown) => {
     partial.push(error);
+  };
+  /**
+   * 성공 종료에도 진단으로 남길 부가 조회 오류를 기록한다.
+   * @param error 공고 저장과 완료 상태에 영향을 주지 않는 오류.
+   */
+  const recordWarning = (error: unknown) => {
+    warnings.push(error);
   };
   /**
    * 워커는 종료 근거를 완료 트랜잭션에 넘기고 일반 경로는 즉시 기록한다.
@@ -103,20 +117,23 @@ export async function trackCollectionAttempt<Result>(
     let result: Result;
     try {
       // 저장 결과를 수집 결과와 별도로 받아 기존 호출자 반환 형식을 유지한다.
-      result = await collect(recordFailure, recordSave, recordAttachments);
+      result = await collect(recordFailure, recordSave, recordAttachments, recordWarning);
     } catch (error) {
-      await finishFailure(error, partial, findMaintenance(error) ? "deferred" : "failed");
+      await finishFailure(error, [...partial, ...warnings], findMaintenance(error) ? "deferred" : "failed");
       throw error;
     }
     if (partial.length) {
       const error = new AggregateError(partial, "일부 나라장터 자료를 수집하지 못했습니다.");
-      await finishFailure(error, [], "failed");
+      await finishFailure(error, warnings, "failed");
       job?.onPartialFailure(error);
     } else {
       // 공고와 연결된 발주계획은 요청 번호 대신 나라장터가 응답한 번호로 저장될 수 있다.
       const attachmentNumber = target.section === "order-plans" && result && typeof result === "object" &&
         "number" in result && typeof result.number === "string" ? result.number : undefined;
-      await finish("succeeded", null, undefined, attachmentNumber);
+      // 원본 저장 근거와 함께 경고 진단을 남기되 성공 완료 및 첨부 등록은 그대로 진행한다.
+      const diagnostics = warnings.length ? describeCollectionError(warnings.length === 1 ? warnings[0] :
+        new AggregateError(warnings, "일부 부가 자료를 조회하지 못했습니다.")) : undefined;
+      await finish("succeeded", null, diagnostics, attachmentNumber);
     }
     return result;
   } finally {

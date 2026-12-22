@@ -6,6 +6,7 @@ import type { AttachmentExtractionSettingsValue } from "@/shared/model/g2b/attac
 import { mergeNoticeBaseAmount } from "@/entities/notice/model/base-amount";
 import { mergeNoticePosts, noticePostRecord } from "@/entities/notice/model/notice-posts";
 import { etcNoticeDetail, noticeAttachmentGroup, noticeDetail, privateNoticeResult } from "@/entities/notice/model/notice-detail";
+import { assignmentResultKey, proposalRfp } from "@/entities/notice/model/proposal-evaluation";
 import { getRelatedNoticeKeys } from "@/entities/notice/model/notice-display";
 import type { Notice } from "@/entities/notice/model/types";
 import type { LegalDistrictLookup } from "@/entities/notice/model/duty-legal-districts";
@@ -31,9 +32,9 @@ import { findMaintenance } from "@/shared/api/g2b/g2b-maintenance";
 function saveCollectedNotice(input: NoticeQueueInput, jobId: number, onPartialFailure: (error: unknown) => void,
   publishAttachments?: (files: readonly AttachmentRegistrationCandidate[]) => Promise<void>, legalDistricts?: LegalDistrictLookup) {
   const { number, revision, methodCode } = input;
-  return trackCollectionAttempt({ section: "notices", number, revision, methodCode }, async (recordFailure, recordSave) => {
+  return trackCollectionAttempt({ section: "notices", number, revision, methodCode }, async (recordFailure, recordSave, _recordAttachments, recordWarning) => {
     // 첨부 등록을 수집 과정에 연결하고 원본 병합은 전체 조회가 끝난 뒤 수행한다.
-    const { notice, openingReport } = await collectNotice({ number, revision }, methodCode, recordFailure, input.lookup, publishAttachments);
+    const { notice, openingReport, assignmentFailed } = await collectNotice({ number, revision }, methodCode, recordFailure, input.lookup, publishAttachments, recordWarning);
     const repository = getG2bRepository();
     const documents = notice.documents;
     const isEtc = Boolean(etcNoticeDetail(notice.payload));
@@ -47,12 +48,23 @@ function saveCollectedNotice(input: NoticeQueueInput, jobId: number, onPartialFa
     const missingBaseAmount = notice.baseAmount && (notice.baseAmount.unavailable?.length ||
       notice.baseAmount.posts?.entries.some((post) => !post.body ||
         (!post.attachments && attachmentGroup(noticePostRecord(post.detail?.dlPstM).untyAtchFileNo))));
-    if (documents?.unavailable?.length || missingPosts || missingBaseAmount || missingPrivatePosts || missingPrivateCodes ||
+    if (assignmentFailed || documents?.unavailable?.length || missingPosts || missingBaseAmount || missingPrivatePosts || missingPrivateCodes ||
         notice.contractRequests === undefined || notice.contracts === undefined) {
       // 일시적인 문서 조회 실패 때문에 이전에 저장한 원본 목록을 잃지 않도록 한다.
       const previous = await collectionAsyncStep("저장소 이전 공고 조회", () =>
         repository.findUsableNotice(input));
       if (documents) {
+        // 배정요청만 실패하면 같은 제안요청 번호·차수의 이전 성공 배열을 새 원본에 병합한다.
+        const savedProposal = previous?.documents?.proposal;
+        if (assignmentFailed && documents.proposal && Array.isArray(savedProposal?.[assignmentResultKey])) {
+          const current = proposalRfp(documents.proposal);
+          const saved = proposalRfp(savedProposal);
+          if (current.rfpNo && current.rfpNo === saved.rfpNo && current.rfpOrd != null &&
+              /^\d{1,3}$/.test(String(current.rfpOrd)) && /^\d{1,3}$/.test(String(saved.rfpOrd)) &&
+              Number(current.rfpOrd) === Number(saved.rfpOrd)) {
+            documents.proposal[assignmentResultKey] = savedProposal[assignmentResultKey];
+          }
+        }
         for (const kind of documents.unavailable ?? []) {
           // 같은 규격서 그룹의 원본 목록만 부분 실패 시 유지한다.
           if (kind === "construction-specifications") {
