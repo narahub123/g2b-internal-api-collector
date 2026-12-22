@@ -38,9 +38,6 @@ test("관리자 정적 메뉴는 실제 조상 경로를 링크로 사용한다"
     ["/admin/manage", ["관리자", "관리"]],
     ["/admin/manage/notice-queue", ["관리자", "관리", "공고 수집 큐"]],
     ["/admin/manage/attachment-extraction", ["관리자", "관리", "첨부파일 추출 설정"]],
-    ["/admin/manage/dictionaries", ["관리자", "관리", "사전 목록"]],
-    ["/admin/manage/dictionaries/industry-law", ["관리자", "관리", "사전 목록", "업종 코드"]],
-    ["/admin/manage/dictionaries/legal-districts", ["관리자", "관리", "사전 목록", "법정동 코드"]],
   ];
   // 루트의 링크가 중복되지 않고 중첩 메뉴의 조상을 순서대로 연결하는지 확인한다.
   for (const [path, labels] of cases) {
@@ -87,7 +84,7 @@ test("마이페이지 메뉴와 상세는 실제 상위 화면에 연결한다",
 
 test("제외 경로와 미등록 경로에는 임의의 계층을 만들지 않는다", () => {
   // 기존 리디렉션 주소, 미등록 메뉴 및 상세 경로 깊이가 틀린 주소를 검사한다.
-  for (const path of ["/", "/admin-other", "/admin/g2b/notice-queue", "/admin/g2b/notices/123", "/admin/g2b/notices/123/01/extra", "/admin/g2b/order-plans/123/01", "/admin/manage/dictionaries/unknown"]) {
+  for (const path of ["/", "/admin-other", "/admin/g2b/notice-queue", "/admin/g2b/notices/123", "/admin/g2b/notices/123/01/extra", "/admin/g2b/order-plans/123/01", "/admin/manage/dictionaries"]) {
     // 관리자 탐색에서 알려진 화면만 반환해야 한다.
     assert.deepEqual(getAdminBreadcrumbs(path), []);
   }

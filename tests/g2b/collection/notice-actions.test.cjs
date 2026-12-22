@@ -23,8 +23,31 @@ test('정기 호출은 인증하고 실행 가능한 작업만 호출하며 실�
   const originalFetch = global.fetch;
   const calls = [];
   let fail = true;
-  global.fetch = async (url, init) => {
+  /**
+   * 워커의 지역 조회를 별도로 응답하고 GitHub 호출만 집계한다.
+   * @param {URL | string} url 워커 또는 GitHub 요청 주소.
+   * @param {RequestInit} init 전달된 HTTP 요청 옵션.
+   * @returns {Promise<Response>} 익명 세션, 지역 목록 또는 워크플로 호출 응답.
+   */
+  global.fetch = async function respondToRequest(url, init) {
+    // 워커의 나라장터 초기화는 GitHub 디스패치 횟수에 포함하지 않는다.
+    if (String(url) === "https://www.g2b.go.kr/") {
+      // 지역 POST에 사용할 모의 익명 세션을 발급한다.
+      return new Response(null, { headers: { "Set-Cookie": "G2B_TEST=anonymous; Path=/; Secure" } });
+    }
+    // 지역 API가 전체 목록을 정상 반환하는 상황을 재현한다.
+    if (String(url) === "https://www.g2b.go.kr/fa/fac/faca/Bsne/selectCtpvSgnguList.do") {
+      // 지역 목록 검증을 통과시켜 워크플로 호출 흐름을 검사한다.
+      return Response.json({
+        ErrorCode: 0,
+        dlCtpvSgnguL: [
+          { lgdngCd: "1100000000", lgdngNm: "서울특별시", useYn: "Y", currentPage: 1, totCnt: 1, nextRowYn: "N" },
+        ],
+      });
+    }
+    // 호출 횟수 검사에는 워크플로 요청만 기록한다.
     calls.push({ url: String(url), init });
+    // 실패 토글을 사용해 워크플로 디스패치의 실패 후 복구를 재현한다.
     return new Response(null, { status: fail ? 502 : 204 });
   };
   const tick = (token = 'cron-test-token') => POST(new Request('http://localhost', {
@@ -152,14 +175,14 @@ test('정리 작업은 완료 후 24시간이 지난 성공만 삭제하고 실�
   };
   const reports = [];
   await cleanupQueueRuns(request, now, true, (line) => reports.push(line));
-  assert.equal(reports.length, 3);
+  assert.equal(reports.length, 2);
   assert.match(reports[0], /notice-collection\.yml.*삭제 대상 1건/);
   assert.match(reports[1], /attachment-processing\.yml.*삭제 대상 1건/);
-  assert.match(reports[2], /dictionary-collection\.yml.*삭제 대상 1건/);
   assert.deepEqual(deleted, []);
   await assert.rejects(cleanupQueueRuns((path, method) => {
     if (path.includes('/notice-collection.yml/')) throw new Error('HTTP 403');
     return request(path, method);
   }, now, false, () => {}), /notice-collection.*403/);
-  assert.deepEqual(deleted, [1, 1]);
+  // 공고 조회만 실패했으므로 첨부 워크플로의 성공 실행만 정리된다.
+  assert.deepEqual(deleted, [1]);
 });

@@ -1,9 +1,8 @@
-// 공고, 첨부와 사전의 성공 기록에 같은 보존 기간을 적용한다.
+// 공고와 첨부의 성공 기록에 같은 보존 기간을 적용한다.
 const retentionMs = 24 * 60 * 60_000;
 const workflowPaths = [
   '/actions/workflows/notice-collection.yml/runs',
   '/actions/workflows/attachment-processing.yml/runs',
-  '/actions/workflows/dictionary-collection.yml/runs',
 ];
 
 function expiredSuccess(run, cutoff) {
