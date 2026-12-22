@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { buildLegalDistrictLookup, type LegalDistrictLookup } from "@/entities/notice/model/duty-legal-districts";
-import { getLegalDistrictRows } from "@/server/collections/legal-districts";
+import { fetchG2bRegions } from "@/shared/api/g2b/g2b-region-lookup";
 import { getG2bDatabase, getG2bRepository, withNoticeConnectionWarmup } from "@/server/g2b/repository";
 import { acquireNoticeWorkerLease } from "@/server/g2b/repository/notice-worker-lease";
 import { openNoticeAttachmentRuns, type NoticeAttachmentRun } from "@/server/g2b/repository/notice-attachment-runs";
@@ -17,18 +17,26 @@ import { listNoticePeriodTargets } from "./notice-period";
 const queuePollMs = 1000;
 
 /**
- * 큐를 반복 처리하기 전에 워커가 사용할 법정동 조회표를 확보한다.
- * 사전이 없거나 조회가 실패하면 진단을 한 번 기록하고 원본 정보로 수집을 계속한다.
+ * 큐를 반복 처리하기 전에 나라장터 지역을 조회해 지역의무공동도급 보완용 조회표로 변환한다.
+ * 조회 또는 검증에 실패하면 진단을 한 번 기록하고 원본 정보로 수집을 계속한다.
  * @returns 존재하는 지역의 양방향 조회표. 확보에 실패하면 비어 있는 조회표.
  */
 async function loadWorkerLegalDistricts(): Promise<LegalDistrictLookup> {
   try {
-    // 작업 건수와 무관하게 워커 실행당 한 번만 저장된 사전을 읽는다.
-    const rows = await getLegalDistrictRows();
-    // 저장본이 없으면 예외와 같은 진단 경로를 사용한다.
-    if (!rows) throw new Error("저장된 법정동코드 사전이 없습니다.");
-    // 존재하는 지역의 코드와 이름을 반복 처리 전에 조회표로 만든다.
-    return buildLegalDistrictLookup(rows);
+    // 개별 공고를 선점하기 전에 검증된 지역 목록을 한 번 확보한다.
+    const regions = await fetchG2bRegions();
+    // 나라장터의 사용 상태를 기존 지역 보완 규칙에서 쓰는 상태로 변환한다.
+    return buildLegalDistrictLookup(regions.map(
+      /**
+       * 나라장터 지역 행을 공고의 양방향 조회표 입력으로 변환한다.
+       * @param region 나라장터가 제공하는 검증된 지역 정보.
+       * @returns 코드, 전체 이름 및 조회표 등록 여부를 결정하는 상태.
+       */
+      function toLookupRow({ code, name, active }) {
+        // 사용 중인 지역만 기존 조회표에 등록되도록 상태를 전달한다.
+        return { code, name, status: active ? "존재" : "폐지" };
+      },
+    ));
   } catch (error) {
     // 표준 수집 오류 진단으로 남기고 사전 오류를 개별 공고 재시도로 전파하지 않는다.
     logNoticeQueueError("load-legal-districts", error);
