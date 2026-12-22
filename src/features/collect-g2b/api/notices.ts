@@ -99,7 +99,9 @@ async function collectProposal(
 
   // 팝업 원본과 동일한 submission과 응답의 제안요청 식별자를 사용한다.
   const path = "/pr/prp/prpc/PrpsEvlAlotHopeSpfl/selectPrpsEvlAlotHopeSpflListTab.do";
-  const submissionId = "sbmPrpsEvlAlotHopeSpfl";
+  // 배정요청 팝업의 화면 식별자를 두 헤더에 함께 전달해야 나라장터가 공개 조회를 처리한다.
+  const submissionId = submissionPrefix + "ElmbAlotPV_wframe_popupCnts_sbmPrpsEvlAlotHopeSpfl";
+  const menuInfo = '{"menuNo":"01051","menuCangVal":"PRPC006_01","bsneClsfCd":"%EC%97%85130025","scrnNo":"06146"}';
   try {
     if (typeof rfp.rfpNo !== "string" || !rfp.rfpNo.trim() ||
         !/^\d{1,3}$/.test(String(rfp.rfpOrd))) {
@@ -111,7 +113,7 @@ async function collectProposal(
         elmbSpflCd: "", elmbSpflNm: "", elmbSpflClsfCd: "", upElmbSpflCd: "",
         elmbAlotDmndScrnIndtOdr: "", elmbAlotDmndNbpsCnt: "", searchType: "",
       },
-    }, request);
+    }, request, menuInfo);
     // 빈 배열도 성공으로 저장해 이전 결과를 갱신할 수 있게 한다.
     if (!Array.isArray(result.result)) {
       throw collectionValidationError("평가위원 배정요청 응답에 결과 배열이 없습니다.", "result");
