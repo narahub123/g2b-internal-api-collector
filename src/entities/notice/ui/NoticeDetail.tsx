@@ -333,6 +333,13 @@ export async function NoticeDetail({
     "공고서": publicAttachmentFiles(attachmentGroup(detail?.itemPbancUntyAtchFileNo),
       notice.documents.attachments, "mas-notice"),
   } : undefined;
+  // MAS 공고서의 기존 첨부 추출 결과를 파일 순번별로 연결한다.
+  const masNoticePdfBySeq = new Map(
+    (masFiles?.["공고서"] ?? []).map((file) => [
+      file.seq,
+      previewLookup?.("notice", mainAttachmentGroup, file.seq),
+    ]),
+  );
   // 유형별 표시 모델에 관계와 첨부의 실제 표시 상태를 더한 뒤 최상위 본문을 판정한다.
   const visibleSections = sections.map((section) => {
     // 제목은 원본 순서를 유지하면서 관계 및 문서 분기를 찾는 데 사용한다.
@@ -619,9 +626,16 @@ export async function NoticeDetail({
                       notice.documents?.unavailable?.includes("attachments")) && (
                       <p className="mb-2 text-sm text-muted-foreground">첨부 목록을 갱신하지 못해 이전 목록을 표시합니다.</p>
                     )}
-                    <AttachmentTable files={masFiles[title]} getDownloadHref={(file) => file.downloadable
-                      ? `/api/notices/${encodeURIComponent(number)}/${encodeURIComponent(revision)}/attachments/${file.seq}?source=${title === "규격서" ? "mas-specification" : "mas-notice"}`
-                      : undefined} />
+                    <AttachmentTable
+                      files={masFiles[title]}
+                      getAttachmentPreview={title === "공고서" && previewLookup
+                          ? (seq) => masNoticePdfBySeq.get(seq)
+                          : undefined
+                      }
+                      getDownloadHref={(file) => file.downloadable
+                        ? `/api/notices/${encodeURIComponent(number)}/${encodeURIComponent(revision)}/attachments/${file.seq}?source=${title === "규격서" ? "mas-specification" : "mas-notice"}`
+                        : undefined}
+                    />
                   </>
                 ) : (
                   // 목록 수집 실패는 빈 파일 목록과 구분한다.
