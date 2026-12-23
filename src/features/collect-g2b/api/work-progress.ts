@@ -2,7 +2,8 @@ import type { NoticeKey } from "@/entities/notice";
 import { postG2b } from "./request";
 import { collectionValidationError } from "@/shared/api/g2b/collection-diagnostic";
 
-const workProgressMenu =
+// 통합검색에서 업무진행과 공고 기본정보 조회에 사용하는 메뉴 정보다.
+export const unifiedSearchMenu =
   '{"menuNo":"13677","menuCangVal":"FIUA009_01","bsneClsfCd":"%EC%97%85130020","scrnNo":"05665"}';
 
 // 업무 진행과 계약 상세 API가 공유하는 통합검색 경로.
@@ -30,7 +31,7 @@ export async function fetchWorkProgress({
       },
     },
     fetch,
-    workProgressMenu,
+    unifiedSearchMenu,
   );
   if (!Array.isArray(result.dlWorkPrgsL))
     throw collectionValidationError("나라장터 업무 진행 응답 형식이 올바르지 않습니다.", "dlWorkPrgsL");

@@ -72,6 +72,8 @@ test('기간 목록은 외자 공고의 낙찰방법 세부기준번호를 큐 �
   // 선행 0을 포함한 기준번호가 후속 상세 수집 입력에 보존되는지 확인한다.
   const [target] = await listNoticePeriodTargets(start, end, f.dependencies);
   assert.equal(target.lookup.scsbdMthdDtlsCrtrNo, '00120');
+  // 목록 행의 낙찰방법은 업무진행에 값이 없을 때 사용할 수 있게 함께 보존한다.
+  assert.equal(target.lookup.methodCode, '낙030029');
 });
 
 test('통신 오류와 429를 같은 페이지에서 재시도한다', async () => {

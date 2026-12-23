@@ -4,7 +4,6 @@ import { baseAmountAdjustmentFile, noticeBaseAmountRows, type NoticeBaseAmount }
 import { baseAmountMenu, baseAmountSubmissionPrefix, fetchBaseAmountDetail } from "./base-amount";
 import type { Notice, NoticeKey } from "@/entities/notice";
 import { etcNoticeBusinessCode, etcNoticeDetail, noticeAttachmentGroup } from "@/entities/notice/model/notice-detail";
-import { isLeaseBusinessCode } from "@/shared/lib/g2b/g2b-business";
 import { fetchPrivateNotice, fetchPrivateNoticeCodeNames, fetchPrivateNoticePosts, privateNoticeBusinessCodes } from "./private-notice";
 import { noticePostRecord, noticePostRows, type NoticePost } from "@/entities/notice/model/notice-posts";
 import { getNoticeOrderPlanNumber } from "@/entities/order-plan/model/order-plan";
@@ -23,6 +22,7 @@ import { collectOrderPlan } from "./order-plans";
 import { collectPriorSpec } from "./prior-specs";
 import { fetchEtcNotice, fetchLinkedInstitutionNotice } from "./etc-notice";
 import { fetchMasNotice } from "./mas-notice";
+import { classifyMainNoticeDetail, fetchNoticeClassificationInfo } from "./notice-detail-route";
 import { fetchReserveAttachmentNotice, fetchReserveNotice } from "./reserve-notice";
 import { assignmentResultKey, proposalEvaluationVisibility, proposalRfp } from "@/entities/notice/model/proposal-evaluation";
 import { collectionError, collectionValidationError } from "@/shared/api/g2b/collection-diagnostic";
@@ -314,13 +314,13 @@ async function collectNoticeBaseAmount(
 }
 
 /**
- * 목록이나 업무 진행 내역으로 일반·전용 상세 API를 선택하고 상세, 문서와 계약 연결을 수집한다.
+ * 통합검색 진입 유형을 먼저 선택하고 일반 상세에서 필요한 기준번호를 보완한 뒤 상세, 문서와 계약 연결을 수집한다.
  * 일반 공고는 공지사항, 발주계획, 사전규격과 개찰결과도 수집한다.
  * 일반 부가 조회 오류는 허용하며, 점검을 확인하면 공고 행을 저장할 호출자에게 오류를 전달한다.
  * 사전규격 상세 조회 불가 응답은 공고의 표시 상태로 반환한다.
  * 독립적으로 완료된 관련 자료는 저장될 수 있다.
  * @param key 공고번호와 차수.
- * @param methodCode 상세 조회에 전달하는 낙찰방법 코드.
+ * @param methodCode 상세 요청의 낙찰방법 코드이자 동일 업무진행 행에 코드가 없을 때의 판정값.
  * @param recordFailure 본문 저장을 계속할 수 있는 부가 조회 실패를 이력에 남기는 콜백.
  * @param lookup 기간 목록에서 확보한 원본 차수와 상세 경로 선택 정보.
  * @param publishAttachments 현재 공고 워커 실행권으로 조기 후보를 등록하는 선택 함수.
@@ -361,31 +361,60 @@ export async function collectNotice(
   // 목록 또는 정확한 업무진행 행의 코드가 있으면 다른 차수의 값으로 덮어쓰지 않는다.
   const knownCode = metadata?.businessCode || matchingProgress?.prcmBsneSeCd;
   // BK 번호가 없는 기타 공고는 기존 업무진행 응답에서 유형을 보완한다.
-  const isEtc = Boolean(unified) || (knownCode ? knownCode === etcNoticeBusinessCode :
-    workProgress?.some((row) => row?.prcmBsneSeCd === etcNoticeBusinessCode));
-  // 이전 민간 응답의 유형 보완 규칙은 정확한 식별자가 없을 때 적용한다.
+  const fallbackEtc = !knownCode && workProgress?.some((row) => row?.prcmBsneSeCd === etcNoticeBusinessCode);
+  // 이전 민간 응답의 유형 보완 규칙은 정확한 업무구분이 없을 때 적용한다.
   const businessCode = knownCode || workProgress?.find(
     (row) => privateNoticeBusinessCodes.has(row?.prcmBsneSeCd),
   )?.prcmBsneSeCd;
-  // 통합·기타 공고 분류가 우선이며 민간 공고는 별도 세션으로 상세를 수집한다.
-  const privateSource = !isEtc && privateNoticeBusinessCodes.has(businessCode)
+  // 통합·연계기관은 전용 경로를 유지하고 일반 공고는 원본 순서에 따라 민간을 기타보다 먼저 판정한다.
+  const isPrivate = !unified && privateNoticeBusinessCodes.has(businessCode);
+  // 이전 업무진행 응답에 BK 번호 없이 들어온 기타 행은 민간 유형이 확인되지 않은 경우에만 사용한다.
+  const isEtc = Boolean(unified) || (!isPrivate && (knownCode === etcNoticeBusinessCode || Boolean(fallbackEtc)));
+  // 동일 공고의 업무진행 낙찰방법을 우선하고 목록·수동 입력으로 전달된 값은 보완용으로 사용한다.
+  const routingMethod = (typeof matchingProgress?.scsbdMthdCd === "string" && matchingProgress.scsbdMthdCd.trim()) ||
+    metadata?.methodCode || methodCode.trim();
+  // 원본 통합검색은 민간과 기타 다음에 MAS를 선택하고 나머지만 일반 상세로 넘긴다.
+  const mas = !isPrivate && !isEtc && routingMethod === "낙030004";
+  // 민간 공고는 전용 응답과 후속 게시글·첨부에서 사용할 세션을 함께 확보한다.
+  const privateSource = isPrivate
     ? await fetchPrivateNotice({ ...key, revision: metadata?.rawRevision ?? key.revision })
     : undefined;
-  // 전용 경로를 사용하는 기존 공고 유형이 확정되면 공사 상세 분기를 적용하지 않는다.
-  const construction = !isEtc && !privateSource && knownCode === constructionBusinessCode;
-  // 기술용역으로 확인된 공고는 통합검색 화면과 같은 전용 상세 제출을 사용한다.
-  const technicalService = !isEtc && !privateSource && knownCode === "05";
-  // 일반 상세 대상 중 업무구분이 물품 외자로 확인된 공고만 전용 제출로 조회한다.
-  const foreignGoods = !isEtc && !privateSource && knownCode === "02";
-  // 내자·외자·일반용역 리스는 확인한 업무 코드로 같은 전용 상세를 조회한다.
-  const lease = !isEtc && !privateSource && isLeaseBusinessCode(knownCode);
-  // 비축 내자·외자는 같은 전용 API를 사용하므로 확인된 코드가 있을 때만 분기한다.
-  const reserveCode = !isEtc && !privateSource && (knownCode === "12" || knownCode === "13")
-    ? knownCode : undefined;
-  // 원본 통합검색은 기존 전용 유형을 판별한 뒤 다수공급자계약 낙찰방법으로 MAS 상세를 연다.
-  const mas = !linkedInstitutionKey && !isEtc && !privateSource && !reserveCode && !lease &&
-    !foreignGoods && !technicalService && !construction &&
-    (methodCode || matchingProgress?.scsbdMthdCd) === "낙030004";
+  // 일반 상세에 진입한 공고에서만 MainBidPbancM 본문 유형을 판정한다.
+  const usesMainDetail = !isPrivate && !isEtc && !mas;
+  // 목록의 기준번호는 원본 코드의 선행 0을 보존하고 공란만 조회 보완 대상으로 삼는다.
+  const criteria = metadata?.scsbdMthdDtlsCrtrNo?.trim() ?? "";
+  // 내자와 일반용역의 하위 분기에 기준번호가 필요한 경우에만 기본정보의 응답을 기다린다.
+  const classificationInfo = usesMainDetail && (knownCode === "01" || knownCode === "03") && !criteria
+    ? await fetchNoticeClassificationInfo(key).catch(
+      /**
+       * 보완 조회가 실패하면 원인을 기록하고 확보한 판정값을 사용하도록 전달한다.
+       * @param error 기본정보 조회 중 발생한 오류.
+       * @returns 기존 값으로 판정할 수 있도록 반환하는 undefined.
+       * @throws 점검으로 수집을 중단할 때 점검 오류를 전달한다.
+       */
+      function handleClassificationFailure(error: unknown) {
+        // 점검이면 후속 상세 요청을 시작하지 않고 공고 수집을 중단한다.
+        const maintenance = findMaintenance(error);
+        if (maintenance) throw maintenance;
+        // 일반 오류는 정상 공란과 구분해 이력에 남긴 뒤 상세 수집을 진행한다.
+        recordFailure?.(error);
+        return undefined;
+      },
+    ) : undefined;
+  // 조회에 성공하면 확인된 낙찰방법을 사용하고, 기준번호가 비어 있어도 후속 분기를 계속 판정한다.
+  const mainDetail = usesMainDetail
+    ? classifyMainNoticeDetail(knownCode, classificationInfo?.method || routingMethod, classificationInfo?.criteria ?? criteria)
+    : undefined;
+  // 실제 전용 API를 사용하는 유형만 전용 응답 검증과 부가 조회에 참여시킨다.
+  const construction = mainDetail === "construction";
+  // 기술용역 전용 제출과 응답 검증에 사용한다.
+  const technicalService = mainDetail === "technical-service";
+  // 04 일반용역 외자는 전용 제출 구현 전까지 품목 상세 응답 형식을 사용한다.
+  const foreignGoods = mainDetail === "foreign-goods";
+  // 리스 세 업무구분의 공통 전용 제출과 부가 조회에 사용한다.
+  const lease = mainDetail === "lease";
+  // 비축 전용 제출과 후속 품목 요청에 원래 업무구분을 전달한다.
+  const reserveCode = mainDetail === "reserve" && (knownCode === "12" || knownCode === "13") ? knownCode : undefined;
   // 외자·리스·비축 응답에서 공통으로 사용하는 전용 상세 맵을 선택한다.
   const dedicatedDetail = foreignGoods || lease || Boolean(reserveCode);
   // 기준번호를 기록하기 전에 큐에 들어간 외자 공고만 같은 번호와 차수의 목록 행을 다시 확인한다.
@@ -398,6 +427,8 @@ export async function collectNotice(
   const raw = linkedInstitutionKey ? await fetchLinkedInstitutionNotice(linkedInstitutionKey) :
     unified ? await fetchEtcNotice(requestKey, unified.businessCode) :
     isEtc ? await fetchEtcNotice(key) : privateSource ? privateSource.raw :
+    // 통합검색에서 선택한 MAS는 일반 상세의 업무별 제출을 실행하지 않는다.
+    mas ? await fetchMasNotice(key) :
     // 비축 품목의 후속 페이지까지 검증한 뒤 기존 문서와 연관 자료 수집으로 넘어간다.
     reserveCode ? await fetchReserveNotice(key, reserveCode, submissionPrefix + "sbmBidPbacRqdc") :
     // 리스 본문·품목·진행현황은 원본 제출 형식으로 요청하고 오류는 공통 수집 처리에 전달한다.
@@ -432,7 +463,8 @@ export async function collectNotice(
       "/pn/pnp/pnpe/TechBidPbac/selectTechAnncMngV.do",
       submissionPrefix + "selectTechAnncMngV",
       { dmItemMap: { bidPbancNo: key.number, bidPbancOrd: key.revision } },
-    ) : mas ? await fetchMasNotice(key) : await postG2b(
+    ) : await postG2b(
+    // 공사 외의 기본 상세와 전용 제출을 구현하기 전인 하위 유형은 품목 상세를 사용한다.
     construction ? "/pn/pnp/pnpe/facilBidPbac/selectFacilAnncMngV.do" :
       "/pn/pnp/pnpe/ItemBidPbac/selectItemAnncMngV.do",
     submissionPrefix + "selectItemAnncMngV",

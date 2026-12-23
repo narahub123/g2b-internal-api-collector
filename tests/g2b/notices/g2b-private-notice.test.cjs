@@ -28,7 +28,8 @@ test('민간공고 21~24는 원본 상세 API를 사용하고 응답을 보존�
   for (businessCode of ['21', '22', '23', '24']) {
     const lookup = businessCode === '22' ? undefined :
       { registrationType: '통050002', businessCode, rawRevision: key.revision };
-    const { notice } = await collectNotice(key, '낙030001', undefined, lookup);
+    // 낙찰방법이 MAS여도 민간 업무구분의 전용 상세가 우선한다.
+    const { notice } = await collectNotice(key, '낙030004', undefined, lookup);
     assert.equal(notice.title, detail.bidPbancNm);
     assert.deepEqual(notice.payload.result, result);
     assert.equal(notice.payload.dmItemMap.prcmBsneSeCd, businessCode);
