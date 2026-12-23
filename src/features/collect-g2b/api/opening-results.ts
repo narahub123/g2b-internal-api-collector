@@ -340,8 +340,11 @@ export async function collectOpeningGroups(
 
 /**
  * 공고 원본에서 개찰 조회 조건을 생성하고 아직 필요한 결과를 수집한다.
+ * @param payload 공고 식별과 기본 진행현황을 읽을 상세 응답.
+ * @param catalogProgress 기존 업무진행 요청으로 확보한 카탈로그 행. 해당 유형에서 조회 실패 시 빈 배열을 전달한다.
  * @returns 개찰차수별 결과. 공고 저장 여부는 호출자가 결정한다.
  */
-export function collectNoticeOpeningResults(payload: Record<string, unknown>) {
-  return collectOpeningGroups(groupOpeningResultQueries(openingResultQueries(payload)));
+export function collectNoticeOpeningResults(payload: Record<string, unknown>, catalogProgress?: readonly unknown[]) {
+  // 기존 조회 조건과 차수별 중복 방지 흐름에 상세 또는 업무진행 행을 넘긴다.
+  return collectOpeningGroups(groupOpeningResultQueries(openingResultQueries(payload, catalogProgress)));
 }

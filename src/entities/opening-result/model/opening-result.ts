@@ -154,20 +154,26 @@ export function openingResultQuery(
 
 /**
  * 공고의 진행현황 행에서 업무별 상세 맵을 사용해 개찰 조회 조건을 구성한다.
- * @param payload 일반·외자·리스 공고의 상세 원본.
+ * @param payload 공고의 식별자와 상세 진행현황을 담은 원본.
+ * @param catalogProgress 카탈로그 수집에서 이미 확보한 업무진행 행. 빈 배열은 조회 대상이 없음을 뜻한다.
  * @returns 개찰차수와 분류 기준으로 중복을 제거한 조회 조건.
  */
-export function openingResultQueries(payload: Record<string, unknown>) {
+export function openingResultQueries(payload: Record<string, unknown>, catalogProgress?: readonly unknown[]) {
   // 전용 상세는 일반 맵 대신 dlBidPbancM에 공고의 식별값을 제공한다.
   const notice = (payload.dmItemMap ?? payload.dlBidPbancM) as Record<string, unknown> | undefined;
   // 리스 전용 응답은 외자와 달리 dlBidPgstL에 개찰대상 진행현황을 제공한다.
-  const rows = !payload.dmItemMap && isLeaseBusinessCode(notice?.prcmBsneSeCd)
-    ? payload.dlBidPgstL : payload.dlBidBasePgstL;
+  const rows = catalogProgress ?? (!payload.dmItemMap && isLeaseBusinessCode(notice?.prcmBsneSeCd)
+    ? payload.dlBidPgstL : payload.dlBidBasePgstL);
   const queries = new Map<string, OpeningResultQuery>();
   if (!notice || !Array.isArray(rows)) return [];
   for (const row of rows) {
     if (!row || typeof row !== "object" || Array.isArray(row)) continue;
-    const query = openingResultQuery(row as Record<string, unknown>, notice);
+    // 카탈로그 업무진행 행의 업무구분과 상태코드를 확인한 뒤 공통 조회 조건에 적용한다.
+    const progress = row as Record<string, unknown>;
+    if (catalogProgress && (progress.prcmBsneSeCd !== notice.prcmBsneSeCd ||
+        typeof progress.bidPgst !== "string" || !/^입160\d{3}$/.test(progress.bidPgst))) continue;
+    // 원본을 보존하면서 상태 필드 이름만 기존 상세 진행현황 형식에 맞춘다.
+    const query = openingResultQuery(catalogProgress ? { ...progress, bidPgstCd: progress.bidPgst } : progress, notice);
     if (query)
       queries.set(`${query.openingRevision}/${query.classification}`, query);
   }

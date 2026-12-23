@@ -74,7 +74,8 @@ export async function NoticeDetailPage({ params }: { params: Promise<NoticeKey> 
     ...(notice.contractRequests ?? []).map(contractRequestPath),
     ...(orderPlanNumber ? [orderPlanPath(orderPlanNumber)] : []),
     ...(spec ? [priorSpecPath(spec)] : []),
-    openingResultPath(key),
+    // 카탈로그에는 입찰진행현황 링크가 없으므로 저장된 개찰결과는 연관정보에서 표시한다.
+    ...(!notice.documents?.catalog ? [openingResultPath(key)] : []),
   ];
   // 이미 묶음 조회한 관련 공고는 원본을 다시 읽지 않고 링크 여부를 정한다.
   const relatedNotices = new Map(relations.filter(({ section }) => section === "notices")

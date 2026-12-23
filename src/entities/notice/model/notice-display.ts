@@ -1,6 +1,7 @@
 import { proposalEvaluationVisibility, proposalRfp, usesGeneralProposalDisplay } from "./proposal-evaluation";
 import { openingResultQuery } from "@/entities/opening-result/model/opening-result";
 import { noticeBaseAmountRows } from "./base-amount";
+import { getCatalogNoticeSections } from "./catalog-notice-display";
 import { agreementNoticeText, inlineRestrictionFields } from "./notice-inline-display";
 import type { Notice } from "./types";
 import { constructionSectionOrder, getConstructionNoticeSections } from "./construction-notice-display";
@@ -739,6 +740,8 @@ export function getNoticeDisplay(
   }
   // 공고 기본정보·안내정보·평가정보를 각각 원본 응답에서 분리한다.
   const detail = noticeDetail(payload);
+  // 전용 원본을 보유한 카탈로그 공고에서 섹션 순서와 연관정보 위치를 적용한다.
+  const catalog = documents?.catalog === true && payload.dlBidPbancM !== undefined;
   // 예전 일반 상세 저장본은 계속 일반 화면을 사용하고 전용 원본 맵이 있는 저장본만 전환한다.
   const foreignGoods = documents?.foreignGoods === true && payload.dlBidPbancM !== undefined;
   // 전용 API로 수집한 리스 저장본은 전용 표시 모델을 사용한다.
@@ -1058,9 +1061,9 @@ export function getNoticeDisplay(
       ),
     },
   ].filter((group) =>
-    // 보충 링크만 있을 때 기존의 별도 연관정보 위치를 유지하도록 병합 대상만 선별한다.
+    // 카탈로그는 보충 링크만 있어도 정해진 위치에 병합하고, 실제 표시 여부는 공통 상세에 맡긴다.
     group.title !== relatedNoticeSectionTitle ||
-    group.fields.length > 0 || relatedNotices.length > 0 || hasContractLinks);
+    catalog || group.fields.length > 0 || relatedNotices.length > 0 || hasContractLinks);
 
   // 일반 첨부파일과 공개 제안요청 문서를 서로 다른 데이터 원본에서 추린다.
   const attachments = documentRows(documents);
@@ -1070,7 +1073,9 @@ export function getNoticeDisplay(
   const showProposalEvaluation = usesGeneralProposalDisplay(documents) &&
     detail.scsbdMthdCd === "낙030005" && (proposalEvaluation.evaluationTable || proposalEvaluation.assignment);
   // 경쟁적대화 원본은 비공개일 때 기초금액 표와 공개시각을 비운다.
-  const baseAmounts = competitiveDialogue && detail.bsamtRlsYn === "N" ? [] : noticeBaseAmountRows(payload, detail);
+  // 카탈로그 화면은 예정가격 방식에 관계없이 원본의 기초금액 목록을 사용한다.
+  const baseAmounts = competitiveDialogue && detail.bsamtRlsYn === "N" ? []
+    : documents?.catalog ? noticeBaseAmountRows(payload) : noticeBaseAmountRows(payload, detail);
   // 공개시각은 표에 표시할 첫 행에서만 읽는다.
   const baseAmountPublishedAt = displayFieldValue("inptDt", record(baseAmounts[0]).inptDt);
   // 원본 순서의 표 후보를 구성하고 실제 본문 노출은 공통 상세에서 결정한다.
@@ -1126,9 +1131,8 @@ export function getNoticeDisplay(
           ["baseAmountDetail", "상세보기"],
         ],
       ),
-      note: baseAmountPublishedAt
-        ? `공개시각 ${baseAmountPublishedAt}`
-        : undefined,
+      // 공개된 첫 행에 공개시각이 있을 때 기존 표 안내로 표시한다.
+      note: baseAmountPublishedAt ? `공개시각 ${baseAmountPublishedAt}` : undefined,
     },
     table(
       "지명업체",
@@ -1194,6 +1198,12 @@ export function getNoticeDisplay(
     (title !== "파일첨부" && title !== "제안요청정보" && title !== "기초금액공개") ||
     rows.length > 0 || (title === "제안요청정보" && showProposalEvaluation));
 
+  // 카탈로그 원본은 공통 표와 노출 대상인 연관정보를 카탈로그 상세 순서에 맞춰 배치한다.
+  if (catalog) {
+    // 보충 링크의 병합 위치를 유지하도록 공통 연관정보 후보를 넘긴다.
+    const relations = groups.find(({ title }) => title === relatedNoticeSectionTitle);
+    return getCatalogNoticeSections(payload, { fields, table, record }, tables, relations);
+  }
   // 외자 화면은 일반 섹션 정의 대신 검증한 전용 순서를 사용하고 첨부·제안요청 표를 재사용한다.
   if (foreignGoods) {
     return getForeignGoodsNoticeSections(payload, { fields, table, record }, relatedNotices, openingResultPath, tables);
