@@ -53,8 +53,9 @@ export async function fetchMasNotice(key: NoticeKey) {
   const raw = await postG2b(path + "/selectMasPbancInfoList.do", prefix + "sbmSrch", {
     dlParamM: { ...identity, masSrngPrcsSeCd: "", srchDivCd: "", prcmBsneSeCd: "" },
   });
-  // 원본 본문 배열에는 요청한 단일 공고가 있어야 한다.
-  const detail = Array.isArray(raw.result1) && raw.result1.length === 1 ? raw.result1[0] : undefined;
+  // 원본 본문은 단일 공고 객체로 반환되므로 객체 형식을 먼저 확인한다.
+  const detail = raw.result1 && typeof raw.result1 === "object" && !Array.isArray(raw.result1)
+    ? raw.result1 : undefined;
   // 다른 공고나 차수에 대한 부가 요청과 저장을 방지한다.
   if (!detail || detail.bidPbancNo !== key.number || detail.bidPbancOrd !== key.revision ||
       typeof detail.bidPbancNm !== "string" || !detail.bidPbancNm.trim()) {

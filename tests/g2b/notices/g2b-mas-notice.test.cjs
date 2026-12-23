@@ -69,11 +69,11 @@ test("MAS 상세는 업무구분 01을 요구하지 않고 두 심사 구분의 
           // 먼저 조회한 본문과 정규화하지 않은 차수를 기록한다.
           calls.push("본문");
           assert.equal(input.dlParamM.bidPbancOrd, "010");
-          return success({ result1: [{
+          return success({ result1: {
             bidPbancNo: requested.number, bidPbancOrd: "010", bidPbancNm: "모의 MAS 공고",
             pbancPstgDt: "2026/12/18 14:15", prcmBsneSeCd: "03", scsbdMthdCd: "낙030004",
             itemPbancUntyAtchFileNo: group, pbancSpecUntyAtchFileNo: "00000000-0000-0000-0000-000000000002",
-          }] });
+          } });
         }
         // 두 탭은 본문에서 구한 공고 정보로만 요청해야 한다.
         if (path.endsWith("/selectMasPbancDtlItemLst.do")) {
@@ -107,6 +107,9 @@ test("MAS 상세는 업무구분 01을 요구하지 않고 두 심사 구분의 
       // 본문 검증이 선행되고 두 품목과 두 첨부 출처를 모두 확인한다.
       assert.deepEqual(calls, ["본문", "마170001", "마170002", "ITEM_PBANC_UNTY_ATCH_FILE_NO", "PBANC_SPEC_UNTY_ATCH_FILE_NO"]);
       assert.equal(notice.documents.mas, true);
+      // HAR과 같은 단일 객체가 원본 응답 키에 유지되는지 확인한다.
+      assert.equal(Array.isArray(notice.payload.result1), false);
+      assert.deepEqual(notice.payload.result1, notice.payload.dmItemMap);
       assert.deepEqual(notice.payload.masItems.dlMasItemNxtmL, []);
       assert.deepEqual(notice.payload.mscItems.dlMasItemNxtmL, []);
       assert.deepEqual(getRelatedNoticeKeys(notice.payload), [{ ...requested, revision: "009" }]);
@@ -161,7 +164,7 @@ test("MAS 본문 차수가 다르면 후속 품목과 문서를 조회하지 않
     // 하나라도 다른 후속 호출이 들어오면 허용하지 않는다.
     assert.ok(path.endsWith("/selectMasPbancInfoList.do"));
     // 같은 공고번호의 다른 차수를 응답해 상세 검증 실패를 유도한다.
-    return success({ result1: [{ bidPbancNo: key.number, bidPbancOrd: "019", bidPbancNm: "다른 차수" }] });
+    return success({ result1: { bidPbancNo: key.number, bidPbancOrd: "019", bidPbancNm: "다른 차수" } });
   });
   // 일반 상세 요청으로 이어지지 않고 현재 수집을 실패 처리해야 한다.
   await assert.rejects(collectNotice(key, "", undefined, { rawRevision: key.revision }), /MAS 공고의 상세 응답/);
