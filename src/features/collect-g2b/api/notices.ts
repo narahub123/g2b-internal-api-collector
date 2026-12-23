@@ -22,6 +22,7 @@ import { collectContract } from "./contracts";
 import { collectOrderPlan } from "./order-plans";
 import { collectPriorSpec } from "./prior-specs";
 import { fetchEtcNotice, fetchLinkedInstitutionNotice } from "./etc-notice";
+import { fetchMasNotice } from "./mas-notice";
 import { fetchReserveAttachmentNotice, fetchReserveNotice } from "./reserve-notice";
 import { assignmentResultKey, proposalEvaluationVisibility, proposalRfp } from "@/entities/notice/model/proposal-evaluation";
 import { collectionError, collectionValidationError } from "@/shared/api/g2b/collection-diagnostic";
@@ -381,6 +382,10 @@ export async function collectNotice(
   // 비축 내자·외자는 같은 전용 API를 사용하므로 확인된 코드가 있을 때만 분기한다.
   const reserveCode = !isEtc && !privateSource && (knownCode === "12" || knownCode === "13")
     ? knownCode : undefined;
+  // 원본 통합검색은 기존 전용 유형을 판별한 뒤 다수공급자계약 낙찰방법으로 MAS 상세를 연다.
+  const mas = !linkedInstitutionKey && !isEtc && !privateSource && !reserveCode && !lease &&
+    !foreignGoods && !technicalService && !construction &&
+    (methodCode || matchingProgress?.scsbdMthdCd) === "낙030004";
   // 외자·리스·비축 응답에서 공통으로 사용하는 전용 상세 맵을 선택한다.
   const dedicatedDetail = foreignGoods || lease || Boolean(reserveCode);
   // 기준번호를 기록하기 전에 큐에 들어간 외자 공고만 같은 번호와 차수의 목록 행을 다시 확인한다.
@@ -427,7 +432,7 @@ export async function collectNotice(
       "/pn/pnp/pnpe/TechBidPbac/selectTechAnncMngV.do",
       submissionPrefix + "selectTechAnncMngV",
       { dmItemMap: { bidPbancNo: key.number, bidPbancOrd: key.revision } },
-    ) : await postG2b(
+    ) : mas ? await fetchMasNotice(key) : await postG2b(
     construction ? "/pn/pnp/pnpe/facilBidPbac/selectFacilAnncMngV.do" :
       "/pn/pnp/pnpe/ItemBidPbac/selectItemAnncMngV.do",
     submissionPrefix + "selectItemAnncMngV",
@@ -492,6 +497,8 @@ export async function collectNotice(
     isEtc ? noticeAttachmentGroup(payload) : detail.itemPbancUntyAtchFileNo?.trim();
   // 규격서 첨부는 일반 공고 첨부와 별도 그룹으로 조회한다.
   const specificationGroup = construction ? attachmentGroup(detail.pbancSpecUntyAtchFileNo) : undefined;
+  // MAS 규격 첨부는 품목공고 파일과 독립된 공개 그룹에서 조회한다.
+  const masSpecificationGroup = mas ? attachmentGroup(detail.pbancSpecUntyAtchFileNo) : undefined;
   // 나라장터는 국가계약법 적격심사 대상 중 전문 유지보수공사에만 별도의 적용 기준을 조회한다.
   const checkMainTradeRate = construction && detail.lcrtTyCd === "계040001" &&
     detail.scsbdMthdCd === "낙030001" && detail.cbsarSeCd === "건060002" &&
@@ -512,13 +519,14 @@ export async function collectNotice(
   if (baseAmountApplies) parts.push("base-posts", "adjustment");
   const progress = publishAttachments ? createNoticeAttachmentProgress({
     ...key, title: detail.bidPbancNm, collectedAt, payload,
-    documents: { linkedInstitution: linkedInstitutionKey ? true : undefined },
+    // 조기 등록도 MAS 품목 첨부의 원본 경로를 선택한다.
+    documents: { linkedInstitution: linkedInstitutionKey ? true : undefined, mas: mas ? true : undefined },
   }, parts, publishAttachments) : undefined;
   // 본문 첨부와 제안요청을 각각 시작하고 성공한 원본을 즉시 넘긴다.
   const attachmentRequest = group
-    ? collectAttachments(group, privateSource ? "private-notice" : isEtc ? "etc-notice" : "notice", privateSource?.request)
+    ? collectAttachments(group, privateSource ? "private-notice" : isEtc ? "etc-notice" : mas ? "mas-notice" : "notice", privateSource?.request)
     : undefined;
-  const proposalRequest = !isEtc && !privateSource && detail.scsbdMthdCd === "낙030005" &&
+  const proposalRequest = !mas && !isEtc && !privateSource && detail.scsbdMthdCd === "낙030005" &&
     detail.rfpNo?.trim() &&
     /^\d{1,3}$/.test(String(detail.rfpOrd))
     ? collectProposal(detail.rfpNo, detail.rfpOrd, detail.prcmBsneSeCd,
@@ -526,11 +534,11 @@ export async function collectNotice(
       recordWarning)
     : undefined;
   // 일반·민간 게시글은 각각 해당하는 공고 유형에서만 조회한다.
-  const postsRequest = isEtc || privateSource ? undefined : collectNoticePosts(key, recordFailure, false, progress);
+  const postsRequest = mas || isEtc || privateSource ? undefined : collectNoticePosts(key, recordFailure, false, progress);
   const privatePostsRequest = privateSource
     ? fetchPrivateNoticePosts(key, detail.pbancSttsCd, privateSource.request, recordFailure, progress) : undefined;
   // 검증된 상세가 적용 유형이면 이번 수집에서만 조건부 안내를 판정한다.
-  const guidanceType = isEtc || privateSource || linkedInstitutionKey ? undefined
+  const guidanceType = mas || isEtc || privateSource || linkedInstitutionKey ? undefined
     : construction ? "construction" : technicalService ? "technical" : foreignGoods ? "foreign"
     : detail.prcmBsneSeCd === "01" ? "goods" : undefined;
   // 일반 부가 조회 오류는 공고 저장을 허용하지만 점검이 있으면 공고 저장을 보류한다.
@@ -550,7 +558,7 @@ export async function collectNotice(
         })
       : progress ? progress.observe("proposal", undefined) : proposalRequest,
     linkedRows ? collectNoticeContractLinks(key, linkedRows, recordFailure) : undefined,
-    isEtc ? { targetRevisions: [], succeededRevisions: [], failures: [] } : collectNoticeOpeningResults(payload),
+    mas || isEtc ? { targetRevisions: [], succeededRevisions: [], failures: [] } : collectNoticeOpeningResults(payload),
     progress ? progress.observe("posts", postsRequest) : postsRequest,
     orderPlanLookupNumber ? collectOrderPlan(orderPlanLookupNumber, false, { fromNotice: true }) : undefined,
     priorSpecNumber ? collectPriorSpec(priorSpecNumber) : undefined,
@@ -580,11 +588,13 @@ export async function collectNotice(
     ) : undefined,
     // 비축의 첨부 표시 기준과 안내 조회는 파일 목록과 독립적으로 진행한다.
     reserveCode ? fetchReserveAttachmentNotice(key) : undefined,
+    // MAS 규격 그룹이 있을 때만 공고규격 첨부 목록을 조회한다.
+    masSpecificationGroup ? collectAttachments(masSpecificationGroup, "mas-specification") : undefined,
   ]);
   // 모든 분기가 종료되면 시작된 등록을 마쳐 실행권 밖에 쓰기를 남기지 않는다.
   await progress?.flush();
   // 부가 조회별 결과를 분리해 기존 저장 항목과 규격서 목록에 반영한다.
-  const [attachments, proposal, contractLinks, openingResults, posts, orderPlan, priorSpec, privatePosts, privateCodeNames, baseAmount, specifications, mainTradeRate, guidance, related, reserveAttachmentNotice] = outcomes;
+  const [attachments, proposal, contractLinks, openingResults, posts, orderPlan, priorSpec, privatePosts, privateCodeNames, baseAmount, specifications, mainTradeRate, guidance, related, reserveAttachmentNotice, masSpecifications] = outcomes;
   const collectedOrderPlan = orderPlan.status === "fulfilled" ? orderPlan.value : undefined;
   if (recordFailure) {
     if (collectedOrderPlan?.attachmentFailure) recordFailure(collectedOrderPlan.attachmentFailure.reason);
@@ -617,6 +627,12 @@ export async function collectNotice(
     foreignGoods: foreignGoods ? true : undefined,
     // 전용 API로 수집한 리스 공고에서만 원본에 맞는 상세 화면을 활성화한다.
     lease: lease ? true : undefined,
+    // MAS 전용 원본이 있는 저장본에는 구매공고 상세 탭을 표시한다.
+    mas: mas ? true : undefined,
+    // 첨부 순번이 두 그룹에서 겹칠 수 있으므로 규격 목록을 별도로 유지한다.
+    masSpecifications: masSpecifications.status === "fulfilled" ? masSpecifications.value : undefined,
+    // 저장된 파일이 없어도 관리자에게 규격 목록 조회 실패를 표시한다.
+    masSpecificationFailed: masSpecifications.status === "rejected" ? true : undefined,
     // 이전 일반 상세 저장본과 구분해 비축 전용 표시 모델을 선택한다.
     reserve: reserveCode ? true : undefined,
     // 적용일 이후 비축 공고에서만 파일첨부 안내 원본과 치환 날짜를 보관한다.

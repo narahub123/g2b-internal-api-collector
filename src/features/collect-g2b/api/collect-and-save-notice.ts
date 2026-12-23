@@ -43,12 +43,12 @@ function saveCollectedNotice(input: NoticeQueueInput, jobId: number, onPartialFa
       notice.privatePosts.details.some((entry) => !entry || (!entry.attachments &&
         attachmentGroup(noticePostRecord(noticePostRecord(entry.raw.result).noceMap).untyAtchFileNo))));
     const missingPrivateCodes = isPrivate && !notice.privateCodeNames;
-    const missingPosts = !isEtc && !isPrivate && (!notice.posts || notice.posts.entries.some((post) => !post.body ||
+    const missingPosts = !documents?.mas && !isEtc && !isPrivate && (!notice.posts || notice.posts.entries.some((post) => !post.body ||
       (!post.attachments && attachmentGroup(noticePostRecord(post.detail?.dlPstM).untyAtchFileNo))));
     const missingBaseAmount = notice.baseAmount && (notice.baseAmount.unavailable?.length ||
       notice.baseAmount.posts?.entries.some((post) => !post.body ||
         (!post.attachments && attachmentGroup(noticePostRecord(post.detail?.dlPstM).untyAtchFileNo))));
-    if (assignmentFailed || documents?.unavailable?.length || missingPosts || missingBaseAmount || missingPrivatePosts || missingPrivateCodes ||
+    if (assignmentFailed || documents?.masSpecificationFailed || documents?.unavailable?.length || missingPosts || missingBaseAmount || missingPrivatePosts || missingPrivateCodes ||
         notice.contractRequests === undefined || notice.contracts === undefined) {
       // 일시적인 문서 조회 실패 때문에 이전에 저장한 원본 목록을 잃지 않도록 한다.
       const previous = await collectionAsyncStep("저장소 이전 공고 조회", () =>
@@ -65,6 +65,16 @@ function saveCollectedNotice(input: NoticeQueueInput, jobId: number, onPartialFa
             documents.proposal[assignmentResultKey] = savedProposal[assignmentResultKey];
           }
         }
+        // MAS 규격 목록의 부분 실패 시 동일한 그룹에 속한 이전 성공 응답만 유지한다.
+        if (documents.masSpecificationFailed && previous?.documents?.mas) {
+          // 현재 그룹과 저장된 그룹이 같을 때만 이전 첨부를 복구한다.
+          const group = attachmentGroup(noticeDetail(notice.payload).pbancSpecUntyAtchFileNo);
+          // 정정으로 새 그룹이 발급된 경우 이전 문서를 연결하지 않는다.
+          if (group && group === attachmentGroup(noticeDetail(previous.payload).pbancSpecUntyAtchFileNo)) {
+            // 실패 표시는 유지하고 확인된 이전 목록을 표시한다.
+            documents.masSpecifications = previous.documents.masSpecifications;
+          }
+        }
         for (const kind of documents.unavailable ?? []) {
           // 같은 규격서 그룹의 원본 목록만 부분 실패 시 유지한다.
           if (kind === "construction-specifications") {
@@ -78,7 +88,7 @@ function saveCollectedNotice(input: NoticeQueueInput, jobId: number, onPartialFa
             continue;
           }
           // 전용 비축 응답으로 갱신할 때도 같은 첨부 그룹의 기존 파일만 유지한다.
-          if ((isEtc || isPrivate || documents.reserve) && kind === "attachments") {
+          if ((isEtc || isPrivate || documents.reserve || documents.mas) && kind === "attachments") {
             const group = noticeAttachmentGroup(notice.payload);
             if (!previous || !group || group !== noticeAttachmentGroup(previous.payload)) continue;
           }
@@ -120,7 +130,7 @@ function saveCollectedNotice(input: NoticeQueueInput, jobId: number, onPartialFa
           }
         }
       }
-      if (!isEtc && !isPrivate) notice.posts = mergeNoticePosts(notice.posts, previous?.posts);
+      if (!documents?.mas && !isEtc && !isPrivate) notice.posts = mergeNoticePosts(notice.posts, previous?.posts);
       if (missingBaseAmount && notice.baseAmount && previous?.baseAmount) {
         notice.baseAmount = mergeNoticeBaseAmount(notice.baseAmount, previous.baseAmount);
       }

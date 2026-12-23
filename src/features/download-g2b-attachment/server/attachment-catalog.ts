@@ -253,7 +253,15 @@ function buildAttachmentJobs(source: AttachmentSource, owner: AttachmentOwner) {
     const group = noticeAttachmentGroup(notice.payload);
     const attachments = notice.documents?.attachments;
     const rows = attachments?.dlUntyAtchFileL;
-    if (privateNoticeResult(notice.payload)) {
+    // MAS 두 그룹은 같은 순번을 사용해도 각각의 출처로 공개 첨부를 등록한다.
+    if (notice.documents?.mas) {
+      // 규격 첨부 그룹은 품목공고와 다른 원본 번호로 관리한다.
+      const detail = record(notice.payload.dmItemMap);
+      // 품목공고는 기존 등록 식별자를 유지하고 규격은 별도 출처로 등록한다.
+      append("notice", group, attachments, "mas-notice");
+      append("mas-specification", attachmentGroup(detail.pbancSpecUntyAtchFileNo),
+        notice.documents.masSpecifications, "mas-specification");
+    } else if (privateNoticeResult(notice.payload)) {
       append("notice", group, attachments, "private-notice");
     } else {
       for (const file of getNoticeAttachmentFiles(notice.payload, notice.documents)) {

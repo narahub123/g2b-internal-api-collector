@@ -8,6 +8,7 @@ import { getTechnicalServiceSections, technicalServiceSectionOrder } from "./tec
 import { etcNoticeDetail, noticeAttachmentGroup, noticeDetail, privateNoticeResult } from "./notice-detail";
 import { getForeignGoodsNoticeSections } from "./foreign-goods-notice-display";
 import { getLeaseNoticeSections } from "./lease-notice-display";
+import { getMasNoticeSections } from "./mas-notice-display";
 import { getReserveNoticeSections } from "./reserve-notice-display";
 import { getLinkedInstitutionNoticeSections } from "./linked-institution-notice-display";
 import { attachmentGroup, publicAttachmentFiles } from "@/shared/model/g2b/g2b-attachments";
@@ -552,7 +553,8 @@ export function getRelatedNoticeKeys(payload: RecordValue) {
   // 외자 전용 상세는 관련공고 배열을 공고 맵 안에 제공한다.
   const foreignRelated = record(payload.dlBidPbancM).relaPbancList;
   // 리스와 비축은 별도 관련공고 응답의 데이터 맵에 같은 형식의 공고번호와 차수를 제공한다.
-  const dedicatedRelated = record(payload.reserveRelated ?? payload.leaseRelated).relaPbancList;
+  const dedicatedRelated = record(payload.reserveRelated ?? payload.leaseRelated ??
+    record(payload.masRelated).dmParamMap).relaPbancList;
   // 업무별 관련공고 배열의 공고번호·차수 형식이 같아 공통 변환을 사용한다.
   const relatedList = Array.isArray(foreignRelated) ? foreignRelated :
     Array.isArray(dedicatedRelated) ? dedicatedRelated :
@@ -727,6 +729,14 @@ export function getNoticeDisplay(
   // 같은 응답 맵을 사용하는 기존 통합 자료와 전용 연계기관 화면을 수집 출처로 구분한다.
   if (etc) return documents?.linkedInstitution
     ? getLinkedInstitutionNoticeSections(etc, displayValue) : etcNoticeSections(etc, getRelatedNoticeKeys(payload));
+  // 전용 원본이 저장된 MAS 공고는 일반 입찰 상세의 표시 조건을 적용하기 전에 처리한다.
+  if (documents?.mas) {
+    // 구매공고 본문 아래에 공통 연관정보를 배치하고 기존 추출 결과를 전달한다.
+    return [
+      ...getMasNoticeSections(record(payload.dmItemMap), { fields, table }),
+      { title: relatedNoticeSectionTitle, fields: [], relatedNotices: getRelatedNoticeKeys(payload) },
+    ];
+  }
   // 공고 기본정보·안내정보·평가정보를 각각 원본 응답에서 분리한다.
   const detail = noticeDetail(payload);
   // 예전 일반 상세 저장본은 계속 일반 화면을 사용하고 전용 원본 맵이 있는 저장본만 전환한다.

@@ -18,7 +18,7 @@ export type AttachmentDownload =
   | { kind: "direct"; href: string }
   // 공통 메타데이터를 재조회할 때 사용할 공개 목록의 해당 행과 출처다.
   | { kind: "public"; scope: "order-plan" | "prior-spec" | "notice-post" | "private-notice" |
-      "base-amount-adjustment" | "construction-specification"; row: Record<string, unknown> }
+      "base-amount-adjustment" | "construction-specification" | "mas-notice" | "mas-specification"; row: Record<string, unknown> }
   // 제안요청서의 다운로드 해석에는 파일 작업의 그룹·순번·이름·경로를 사용한다.
   | { kind: "proposal" };
 
