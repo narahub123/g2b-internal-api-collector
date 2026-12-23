@@ -595,7 +595,9 @@ export async function collectNotice(
         })
       : progress ? progress.observe("proposal", undefined) : proposalRequest,
     linkedRows ? collectNoticeContractLinks(key, linkedRows, recordFailure) : undefined,
-    mas || isEtc ? { targetRevisions: [], succeededRevisions: [], failures: [] } : collectNoticeOpeningResults(payload),
+    // 카탈로그는 상세에 입찰진행현황이 없으므로 최초 업무진행 조회를 재사용한다.
+    mas || isEtc ? { targetRevisions: [], succeededRevisions: [], failures: [] }
+      : collectNoticeOpeningResults(payload, catalog ? workProgress ?? [] : undefined),
     progress ? progress.observe("posts", postsRequest) : postsRequest,
     orderPlanLookupNumber ? collectOrderPlan(orderPlanLookupNumber, false, { fromNotice: true }) : undefined,
     priorSpecNumber ? collectPriorSpec(priorSpecNumber) : undefined,

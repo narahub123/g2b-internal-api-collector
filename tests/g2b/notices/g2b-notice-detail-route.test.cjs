@@ -248,6 +248,18 @@ test("카탈로그 상세는 공통 연관정보와 기존 업무 링크를 표�
   const contractOnly = await renderMarkup(await NoticeDetail({ notice, links: { contractPath: () => "/contract" } }));
   assert.match(contractOnly, />연관정보<[\s\S]*href="\/contract"/);
 
+  // 개찰결과처럼 관리자 보충 링크만 있을 때도 물품 바로 앞의 공통 섹션에 표시한다.
+  const items = [{ bidPbancItemSqno: 1, dtlsPrnmNm: "표시 물품" }];
+  const supplementalOnly = await renderMarkup(await NoticeDetail({
+    notice: { ...notice, contracts: [], payload: { ...notice.payload, dlBidPbancItemL: items } },
+    links: {},
+    supplementalRelations: createElement("a", { href: "/opening" }, "개찰결과"),
+  }));
+  // 본문 제목의 실제 렌더링 순서와 링크가 들어간 섹션을 함께 확인한다.
+  const headings = [...supplementalOnly.matchAll(/<h2\b[^>]*><button\b[^>]*>([^<]+)</g)].map(([, title]) => title);
+  assert.deepEqual(headings, ["공고일반", "연관정보", "구매대상물품"]);
+  assert.match(supplementalOnly, />연관정보<[\s\S]*href="\/opening"/);
+
   // 공통 추출기가 인식하는 원본 필드에 사전규격과 발주계획 및 두 관련 공고를 넣는다.
   Object.assign(notice.payload.dlBidPbancM, {
     bfSpecRegNo: "SPEC-TEST", oderPlanUntyNo: "PLAN-TEST",
@@ -257,7 +269,7 @@ test("카탈로그 상세는 공통 연관정보와 기존 업무 링크를 표�
     ],
   });
   // 연관정보가 구매대상물품보다 먼저 배치되는지 확인할 표시 행을 넣는다.
-  notice.payload.dlBidPbancItemL = [{ bidPbancItemSqno: 1, dtlsPrnmNm: "표시 물품" }];
+  notice.payload.dlBidPbancItemL = items;
   // 저장 공고의 상세 주소와 미수집 공고의 나라장터 원본 주소를 같은 섹션에서 확인한다.
   const markup = await renderMarkup(await NoticeDetail({
     notice, orderPlanNumber: "PLAN-TEST",
@@ -316,5 +328,129 @@ test("카탈로그는 잘못된 후속 물품 페이지를 반환하지 않는�
       }));
       assert.deepEqual(pages, [1, 2]);
     });
+  }
+});
+
+// 개찰 조회 조건 검증에는 실제 데이터베이스나 네트워크가 필요하지 않다.
+const { openingResultQueries } = require("../../../src/entities/opening-result/model/opening-result");
+
+/** 카탈로그 업무진행 행의 식별자·상태 검증과 개찰차수별 분류 중복 제거를 확인한다. */
+test("카탈로그 개찰 조건은 동일 공고의 유효한 업무진행 행만 사용한다", function verifyCatalogOpeningQueries() {
+  // 상세 응답과 업무진행 응답의 공고 식별자를 일치시킨다.
+  const notice = { bidPbancNo: key.number, bidPbancOrd: key.revision, prcmBsneSeCd: "03" };
+  const row = { ...notice, bidPbancOrd: 0, bidPrgrsOrd: 1, bidClsfNo: 1, bidPgst: "입160005" };
+  // 잘못된 행이 각각 다른 개찰차수로 잘못 편입되지 않도록 고유한 값으로 구분한다.
+  const rows = [
+    row, { ...row }, { ...row, bidClsfNo: "2", bidPgst: "입160010" },
+    { ...row, bidPbancNo: "R26BK00000002", bidPrgrsOrd: 2 },
+    { ...row, bidPbancOrd: "001", bidPrgrsOrd: 3 },
+    { ...row, prcmBsneSeCd: "01", bidPrgrsOrd: 4 },
+    { ...row, prcmBsneSeCd: "", bidPrgrsOrd: 5 },
+    { ...row, bidClsfNo: "", bidPrgrsOrd: 6 },
+    { ...row, bidPrgrsOrd: "invalid" },
+    { ...row, bidPgst: "입160003", bidPrgrsOrd: 7 },
+    { ...row, bidPgst: undefined, bidPgstNm: "유찰", bidPrgrsOrd: 8 },
+  ];
+  // 빈 카탈로그 목록은 상세의 일반 진행현황으로 넘어가지 않는다.
+  const payload = { dlBidPbancM: notice, dlBidBasePgstL: [{ ...row, bidPgstCd: row.bidPgst }] };
+  assert.deepEqual(openingResultQueries(payload, []), []);
+  // 정상화된 차수와 분류, 공통 상태 및 API 경로를 확인한다.
+  const queries = openingResultQueries(payload, rows);
+  assert.deepEqual(queries.map(({ openingRevision, classification, endpoint }) => [openingRevision, classification, endpoint]), [
+    ["001", "1", "selectOnbsRsltFbid"], ["001", "2", "selectOnbsRsltSbidGods"],
+  ]);
+  // 상태 필드는 변환 결과에만 사용하고 업무진행 원본에 추가하지 않는다.
+  assert.equal(Object.hasOwn(row, "bidPgstCd"), false);
+});
+
+// 설정된 경우에만 운영과 같은 마이그레이션을 적용한 격리 PostgreSQL을 사용한다.
+const catalogPostgresUrl = process.env.G2B_POSTGRES_TEST_URL;
+const { createPostgresTestDatabase } = require("../../helpers/postgres-test-database.cjs");
+
+/** 모의 나라장터 응답으로 수집, 관계 저장, 관리자 상세 표시까지 실제 PostgreSQL 경로를 확인한다. */
+test("카탈로그 개찰결과를 저장하고 관리자 연관정보에 한 번 표시한다", { skip: !catalogPostgresUrl }, async function verifySavedCatalogOpening(t) {
+  // 프로젝트 저장소가 이 테스트의 격리 DB에 연결되도록 설정한다.
+  const localUrl = await createPostgresTestDatabase(t, catalogPostgresUrl);
+  const previousUrl = process.env.DATABASE_URL;
+  process.env.DATABASE_URL = localUrl;
+  const { closeG2bDatabase, getG2bDatabase, getG2bRepository } = require("../../../src/server/g2b/repository");
+  const { openWorkRelations } = require("../../../src/server/g2b/repository/work-relations");
+  const { executeNoticeJob } = require("../../../src/features/collect-g2b/api/collect-and-save-notice");
+  const { NoticeDetailPage } = require("../../../src/_pages/admin/g2b/notices/ui/NoticeDetailPage");
+  // 두 개찰차수는 같은 상세 링크를 쓰며, 동일 분류의 반복 행은 한 번만 조회해야 한다.
+  const detail = { bidPbancNo: key.number, bidPbancOrd: key.revision, bidPbancNm: "카탈로그 개찰 공고", prcmBsneSeCd: "03" };
+  const progress = { ...detail, bidPrgrsOrd: "001", bidClsfNo: "1", bidPgst: "입160005" };
+  const openings = [];
+  let progressCalls = 0;
+  /**
+   * 외부 조회 없이 업무진행과 개찰결과를 정상 응답으로 대체한다.
+   * @param path 호출 경로.
+   * @param options 개찰 요청 본문.
+   * @returns 모의 HTTP 응답.
+   */
+  mockFetch(t, function respond(path, options) {
+    // 기존 세션과 공고 부가 공지 응답을 제공한다.
+    if (path === "/") return session();
+    if (path.endsWith("/selectNtcPstList.do")) return success({ dlPstL: [] });
+    // 수집 시 업무진행 응답을 한 번 요청하는지 기록한다.
+    if (path.endsWith("/srchWorkPrgs.do")) {
+      progressCalls++;
+      return success({ dlWorkPrgsL: [progress, progress, { ...progress, bidPrgrsOrd: "002" }] });
+    }
+    // 카탈로그 상세에는 진행현황을 제공하지 않는다.
+    if (path.endsWith("/selectCtglBidPbacDtlInfo.do")) {
+      return success({ dlBidPbancM: detail, dlBidPbancItemL: [], dmItemBaseAmtList: [] });
+    }
+    // 검증을 통과한 유찰 조회만 기록해 정상 결과로 저장하도록 한다.
+    assert.match(path, /selectOnbsRsltFbid\.do$/);
+    const result = JSON.parse(options.body).dlSrchOnbsRsltBidInM;
+    openings.push(result.bidPrgrsOrd);
+    return success({ result: { bidPrgrs: result } });
+  });
+  /**
+   * 실제 관리자 페이지에서 라우터 컨트롤을 제외한 상세 본문을 렌더링한다.
+   * @returns 연관정보와 상세 내용을 포함한 HTML.
+   */
+  async function renderCatalogBody() {
+    // 페이지가 기존 관계 로더와 링크 생성기를 적용한 결과를 받는다.
+    const page = await NoticeDetailPage({ params: Promise.resolve(key) });
+    // 현재 공고의 본문에서만 표시 여부를 확인한다.
+    const body = page.props.children.find((element) => element?.props?.notice);
+    return renderMarkup(await NoticeDetail({ ...body.props, renderActions: undefined }));
+  }
+  try {
+    // 카탈로그 분류가 준비된 실제 큐 입력과 저장 진입점을 사용한다.
+    const repository = getG2bRepository();
+    // 확인된 차수의 관계만 저장된 경우 빈 연관정보나 개찰결과 링크가 나오지 않는다.
+    await repository.save({
+      ...key, title: detail.bidPbancNm, collectedAt: "2026-01-01T00:00:00Z",
+      documents: { catalog: true }, payload: { dlBidPbancM: detail },
+    }, ["001"]);
+    assert.doesNotMatch(await renderCatalogBody(), />연관정보<|href="[^"]*\/opening-results\//);
+    const input = { ...key, title: detail.bidPbancNm, methodCode: "", lookup: {
+      rawRevision: key.revision, businessCode: "03", scsbdMthdDtlsCrtrNo: "00450",
+    } };
+    const [id] = await repository.noticeQueue.enqueue([input], true);
+    assert.equal((await executeNoticeJob({ id, input, force: true, executions: 1 })).kind, "success");
+    assert.equal(progressCalls, 1);
+    assert.deepEqual(openings.sort(), ["001", "002"]);
+    // 개찰결과가 저장된 두 차수는 공고 관계 조회에서 모두 링크 가능 상태다.
+    const graph = openWorkRelations(getG2bDatabase());
+    const relations = await graph.list({ ...key, section: "notices" });
+    assert.deepEqual(relations.filter(({ section }) => section === "opening-results")
+      .map(({ openingRevision, available }) => [openingRevision, available]).sort(), [["001", true], ["002", true]]);
+    // 실제 관리자 페이지에서 공통 상세 본문의 링크를 렌더링한다.
+    const markup = await renderCatalogBody();
+    assert.match(markup, />연관정보</);
+    assert.equal([...markup.matchAll(/href="\/admin\/g2b\/opening-results\/R26BK00000001\/000"/g)].length, 1);
+    // 같은 공고를 다시 수집해도 이미 저장된 개찰 상세의 요청은 반복하지 않는다.
+    assert.equal((await executeNoticeJob({ id, input, force: true, executions: 2 })).kind, "success");
+    assert.equal(progressCalls, 2);
+    assert.deepEqual(openings.sort(), ["001", "002"]);
+  } finally {
+    // 격리 DB의 연결을 닫고 기존 환경값을 복구한다.
+    await closeG2bDatabase();
+    if (previousUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = previousUrl;
   }
 });
