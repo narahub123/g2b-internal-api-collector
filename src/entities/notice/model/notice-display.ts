@@ -1129,10 +1129,8 @@ export function getNoticeDisplay(
           ["baseAmountDetail", "상세보기"],
         ],
       ),
-      // 카탈로그 원본은 기초금액이 비어 있어도 건수를 표시하고 행이 있으면 공개시각을 함께 표시한다.
-      note: documents?.catalog
-        ? `전체 ${baseAmounts.length}건${baseAmountPublishedAt ? ` (공개시각 : ${baseAmountPublishedAt})` : ""}`
-        : baseAmountPublishedAt ? `공개시각 ${baseAmountPublishedAt}` : undefined,
+      // 공개된 첫 행에 공개시각이 있을 때 기존 표 안내로 표시한다.
+      note: baseAmountPublishedAt ? `공개시각 ${baseAmountPublishedAt}` : undefined,
     },
     table(
       "지명업체",
@@ -1196,13 +1194,13 @@ export function getNoticeDisplay(
   ].filter(({ title, rows }) =>
     // 문서 표의 조회 실패만으로 섹션이 생기거나 기초금액 공개시각만 남는 경우를 막는다.
     (title !== "파일첨부" && title !== "제안요청정보" && title !== "기초금액공개") ||
-    // 카탈로그는 원본의 기초금액 건수와 파일첨부 조회 실패를 공통 상세 영역에서 표시한다.
-    rows.length > 0 || (documents?.catalog && (title === "기초금액공개" || title === "파일첨부")) ||
-    (title === "제안요청정보" && showProposalEvaluation));
+    rows.length > 0 || (title === "제안요청정보" && showProposalEvaluation));
 
-  // 카탈로그 원본은 공통 기초금액과 첨부 표를 원본 상세의 섹션 순서에 맞춰 배치한다.
+  // 카탈로그 원본은 공통 표와 노출 대상인 연관정보를 카탈로그 상세 순서에 맞춰 배치한다.
   if (documents?.catalog && payload.dlBidPbancM !== undefined) {
-    return getCatalogNoticeSections(payload, { fields, table, record }, tables);
+    // 공통 조건을 충족한 연관정보 후보만 넘겨 기존 상세의 링크 병합 처리를 사용한다.
+    const relations = groups.find(({ title }) => title === relatedNoticeSectionTitle);
+    return getCatalogNoticeSections(payload, { fields, table, record }, tables, relations);
   }
   // 외자 화면은 일반 섹션 정의 대신 검증한 전용 순서를 사용하고 첨부·제안요청 표를 재사용한다.
   if (foreignGoods) {

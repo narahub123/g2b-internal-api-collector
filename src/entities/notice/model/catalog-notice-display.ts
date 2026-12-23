@@ -2,7 +2,17 @@
 import { formatG2bDisplayDate, formatG2bDisplayDateTime, formatG2bDisplayRate } from "@/shared/lib/g2b/g2b-display-format";
 import { formatG2bPhone } from "@/shared/lib/g2b-phone";
 // 기존 상세 화면의 공통 필드 및 표 생성 계약을 재사용한다.
-import type { fields, record, table } from "./notice-display";
+import type { fields, getRelatedNoticeKeys, record, table } from "./notice-display";
+
+// 공통 표시 모델이 만든 연관정보 섹션을 카탈로그 화면에 삽입하는 데 사용한다.
+type CatalogRelations = {
+  // 기존 상세가 관계 섹션을 식별하는 제목이다.
+  title: string;
+  // 사전규격과 발주계획 등 기존 변환을 거친 표시 필드다.
+  fields: ReturnType<typeof fields>;
+  // 공통 상세가 내부 또는 원본 링크를 구성할 관련 공고 키다.
+  relatedNotices?: ReturnType<typeof getRelatedNoticeKeys>;
+};
 
 /**
  * 분리된 원본 날짜와 시각을 합쳐 입찰 일정에 표시한다.
@@ -25,12 +35,14 @@ function catalogDateTime(day: unknown, time: unknown) {
  * @param payload 공고 본문과 구매대상물품의 페이지별 원본.
  * @param builders 기존 공고 상세 필드와 표의 변환 함수.
  * @param commonTables 기존 기초금액공개와 파일첨부를 재사용할 표 목록.
- * @returns 나라장터 상세 순서로 정렬한 섹션과 기존 공통 테이블에 전달할 행.
+ * @param relations 공통 노출 조건을 충족한 연관정보 섹션. 대상이 없으면 생략한다.
+ * @returns 기존 상세 테이블과 연관정보 위치를 반영한 카탈로그 섹션 목록.
  */
 export function getCatalogNoticeSections(
   payload: Record<string, unknown>,
   builders: { fields: typeof fields; table: typeof table; record: typeof record },
   commonTables: ReturnType<typeof table>[],
+  relations?: CatalogRelations,
 ) {
   // 원본 응답을 복사하지 않고 공통 변환기에 전달할 표시값만 만든다.
   const { fields, table, record } = builders;
@@ -107,6 +119,8 @@ export function getCatalogNoticeSections(
         ["pbancInstUntyGrpNm", "공고기관"], ["contact", "공고담당자"], ["bidBlffNm", "집행관"],
       ]),
     },
+    // 기존 공고처럼 구매대상물품 앞에 공통 연관정보를 표시한다.
+    ...(relations ? [relations] : []),
     // 공통 테이블에서 원본의 열과 순번 순서를 유지한다.
     table("구매대상물품", items, [
       ["dmstUntyGrpNm", "수요기관"], ["dtlsPrnmNm", "세부품명"], ["dlvgdsPlacNm", "납품장소"],

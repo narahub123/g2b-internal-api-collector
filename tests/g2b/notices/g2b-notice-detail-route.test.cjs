@@ -219,13 +219,64 @@ test("카탈로그는 원본 페이지와 기존 기초가격·첨부를 공통 
   assert.match(markup, /최종 공고가 아닙니다/);
   assert.match(markup, /aria-label="구매대상물품"[\s\S]*다음 장 물품/);
   assert.match(markup, /기초금액조회/);
+  assert.match(markup, /공개시각 2026\/12\/22 10:00:00/);
   assert.match(markup, /카탈로그 첨부\.pdf/);
   assert.doesNotMatch(markup, /화면에 표시하지 않는 원본|카탈로그입찰공고서/);
-  // 공시된 기초금액이 없는 원본에서는 건수만 표시하고 조회 버튼을 숨긴다.
+  // 공개 금액과 첨부가 없으면 섹션과 빈 건수 문구를 모두 숨긴다.
   restored.payload.dmItemBaseAmtList = [];
+  restored.documents.attachments.dlUntyAtchFileL = [];
   const empty = await renderMarkup(await NoticeDetail({ notice: restored, links: {} }));
-  assert.match(empty, /전체 0건/);
-  assert.doesNotMatch(empty, /기초금액조회/);
+  assert.doesNotMatch(empty, /기초금액공개|기초금액조회|전체 0건|파일첨부|연관정보/);
+  // 첨부 조회 실패는 빈 아코디언 없이 공통 오류 문구로 남긴다.
+  restored.documents.unavailable = ["attachments"];
+  const failed = await renderMarkup(await NoticeDetail({ notice: restored, links: {} }));
+  assert.match(failed, /파일첨부를 가져오지 못했습니다/);
+  assert.doesNotMatch(failed, />파일첨부</);
+});
+
+/** 카탈로그의 계약과 원본 관련공고가 기존 연관정보 섹션과 링크를 사용하는지 확인한다. */
+test("카탈로그 상세는 공통 연관정보와 기존 업무 링크를 표시한다", async function verifyCatalogRelations() {
+  // 보충 링크를 공통 상세의 입력 형식으로 전달할 React 요소를 준비한다.
+  const { createElement } = require("react");
+  // 공고 원본에 관계 필드가 없으면 계약만으로 연관정보가 나타나는지 먼저 확인한다.
+  const notice = {
+    ...key, title: "카탈로그 공고", documents: { catalog: true },
+    contracts: [{ number: "CN-TEST", revision: "000" }],
+    payload: { dlBidPbancM: { bidPbancNm: "카탈로그 공고", prcmBsneSeCd: "03" } },
+  };
+  // 계약현황의 기존 링크를 받아 같은 섹션에 표시한다.
+  const contractOnly = await renderMarkup(await NoticeDetail({ notice, links: { contractPath: () => "/contract" } }));
+  assert.match(contractOnly, />연관정보<[\s\S]*href="\/contract"/);
+
+  // 공통 추출기가 인식하는 원본 필드에 사전규격과 발주계획 및 두 관련 공고를 넣는다.
+  Object.assign(notice.payload.dlBidPbancM, {
+    bfSpecRegNo: "SPEC-TEST", oderPlanUntyNo: "PLAN-TEST",
+    relaPbancList: [
+      { bidPbancNo: "R26BK00000002", bidPbancOrd: "1" },
+      { bidPbancNo: "R26BK00000003", bidPbancOrd: "0" },
+    ],
+  });
+  // 연관정보가 구매대상물품보다 먼저 배치되는지 확인할 표시 행을 넣는다.
+  notice.payload.dlBidPbancItemL = [{ bidPbancItemSqno: 1, dtlsPrnmNm: "표시 물품" }];
+  // 저장 공고의 상세 주소와 미수집 공고의 나라장터 원본 주소를 같은 섹션에서 확인한다.
+  const markup = await renderMarkup(await NoticeDetail({
+    notice, orderPlanNumber: "PLAN-TEST",
+    supplementalRelations: createElement("a", { href: "/supplement" }, "보충 링크"),
+    links: {
+      contractPath: () => "/contract",
+      noticePath: ({ number, revision }) => number === "R26BK00000002" ? `/notice/${revision}` : undefined,
+      priorSpecPath: () => "/spec",
+      orderPlanPath: () => "/plan",
+    },
+  }));
+  // 보충 링크와 공통 섹션이 각각 한 번만 렌더링되고 기존 업무 링크가 함께 표시된다.
+  assert.equal([...markup.matchAll(/>연관정보</g)].length, 1);
+  assert.equal([...markup.matchAll(/href="\/supplement"/g)].length, 1);
+  assert.match(markup, /href="\/notice\/001"/);
+  assert.match(markup, /href="https:\/\/www\.g2b\.go\.kr\/[^"]*bidPbancNo=R26BK00000003/);
+  assert.match(markup, /href="\/spec"/);
+  assert.match(markup, /href="\/plan"/);
+  assert.ok(markup.indexOf(">연관정보<") < markup.indexOf(">구매대상물품<"));
 });
 
 /** 후속 페이지에서 API 오류나 중복 물품을 받으면 공고 전체 수집이 실패하는지 확인한다. */
