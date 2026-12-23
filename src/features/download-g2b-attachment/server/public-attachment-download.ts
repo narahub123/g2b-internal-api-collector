@@ -24,7 +24,7 @@ export async function resolvePublicAttachmentDownload(
   group: string | undefined,
   attachments: Record<string, unknown> | undefined,
   seq: string,
-  scope: "order-plan" | "prior-spec" | "notice-post" | "private-notice" | "base-amount-adjustment" | "construction-specification",
+  scope: "order-plan" | "prior-spec" | "notice-post" | "private-notice" | "base-amount-adjustment" | "construction-specification" | "mas-notice" | "mas-specification",
   expectedPath?: string,
   signal?: AbortSignal,
   expectedKind?: string,

@@ -16,6 +16,10 @@ import { LinkedInstitutionBadge } from "./LinkedInstitutionBadge";
 import { DetailInterest } from "@/features/g2b-interest/DetailInterest";
 import { resolveG2bBusinessBadge } from "@/shared/lib/g2b/g2b-business";
 import { NoticeValue } from "./NoticeValue";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/shared/ui/tabs";
+import { attachmentGroup, publicAttachmentFiles } from "@/shared/model/g2b/g2b-attachments";
+import { table } from "../model/notice-display";
+import { getMasItemTables } from "../model/mas-notice-display";
 import { NoticeTable } from "./NoticeTable";
 import { NoticeConditionalGuidance } from "./NoticeConditionalGuidance";
 import { BaseAmountDisclosure, BaseAmountPanel } from "./BaseAmountDisclosure";
@@ -308,7 +312,8 @@ export async function NoticeDetail({
   const relationsInGeneral = isEtc && Boolean(notice.documents?.linkedInstitution);
   // 계약과 보충 관계가 함께 들어갈 섹션을 한 곳만 선택한다.
   const supplementalTarget = sections.find(({ title }) =>
-    title === relatedNoticeSectionTitle || (relationsInGeneral && title === "공고일반"));
+    title === relatedNoticeSectionTitle || (relationsInGeneral && title === "공고일반") ||
+      (notice.documents?.mas && title === "관련공고정보"));
   // 병합할 대상이 없을 때만 기존 위치의 별도 연관정보 영역을 사용한다.
   const standaloneRelations = supplementalTarget ? undefined : supplementalRelations;
   // 수집 실패 문구는 파일이 남았는지와 관계없이 기존 상태 정보로 구성한다.
@@ -318,6 +323,15 @@ export async function NoticeDetail({
       ? "나라장터에서 제안요청정보 조회를 거부했습니다(403)."
       : `${kind === "attachments" ? "파일첨부" : "제안요청정보"}를 가져오지 못했습니다.`,
   })) ?? [];
+  // MAS의 품목 탭은 원본 응답 키별로 렌더링한다.
+  const masTables = notice.documents?.mas ? getMasItemTables(notice.payload, { record, table }) : undefined;
+  // 같은 파일 순번이 그룹마다 존재할 수 있어 출처별로 공개 목록을 만든다.
+  const masFiles = notice.documents?.mas ? {
+    "규격서": publicAttachmentFiles(attachmentGroup(detail?.pbancSpecUntyAtchFileNo),
+      notice.documents.masSpecifications, "mas-specification"),
+    "공고서": publicAttachmentFiles(attachmentGroup(detail?.itemPbancUntyAtchFileNo),
+      notice.documents.attachments, "mas-notice"),
+  } : undefined;
   // 유형별 표시 모델에 관계와 첨부의 실제 표시 상태를 더한 뒤 최상위 본문을 판정한다.
   const visibleSections = sections.map((section) => {
     // 제목은 원본 순서를 유지하면서 관계 및 문서 분기를 찾는 데 사용한다.
@@ -343,6 +357,12 @@ export async function NoticeDetail({
     // 최상위 렌더링에 필요한 정보와 표시할 필드를 함께 반환한다.
     return { section, title, supplemental, contracts, relatedNotices, fileKind, fileFailure, files, fields };
   }).filter(({ section, supplemental, contracts, relatedNotices, fileKind, fileFailure, files, fields }) => {
+    // 빈 응답도 정상인 품목 탭은 유지하며, 첨부는 공개 파일 또는 조회 실패가 있을 때 표시한다.
+    if (masTables && section.title === "신청대상물품") return true;
+    if (masFiles && section.title === "규격서")
+      return masFiles[section.title].length > 0 || Boolean(notice.documents?.masSpecificationFailed);
+    if (masFiles && section.title === "공고서")
+      return masFiles[section.title].length > 0 || Boolean(notice.documents?.unavailable?.includes("attachments"));
     // 관계 정보가 있는 필드 섹션은 원래 필드값이 없어도 표시한다.
     if ("fields" in section) {
       // 중첩 표의 제목은 제외하고 안내 문구나 셀이 있을 때 본문으로 간주한다.
@@ -360,6 +380,8 @@ export async function NoticeDetail({
   });
   // 섹션에 표시하지 않는 실패만 아코디언 위에 남겨 같은 안내를 두 번 출력하지 않는다.
   const standaloneFailures = documentFailures.filter((failure) =>
+    // MAS 품목공고 첨부 조회 실패는 원본 공고서 영역에 표시한다.
+    !(notice.documents?.mas && failure.kind === "attachments") &&
     !visibleSections.some(({ fileFailure }) => fileFailure === failure));
   // 렌더링에 사용하는 항목과 같은 순서로 기본 펼침 대상을 지정한다.
   const openSections = [
@@ -570,7 +592,39 @@ export async function NoticeDetail({
                 </p>
               )}
               {/* 연계기관의 첨부파일 섹션에도 기존 공개 문서 표를 표시한다. */}
-              {fileFailure ? (
+              {masTables && title === "신청대상물품" ? (
+                <Tabs defaultValue="MAS">
+                  {/* 원본과 같은 순서로 두 심사 구분을 선택한다. */}
+                  <TabsList aria-label="신청대상물품 구분">
+                    {masTables.map(({ tab }) => <TabsTrigger key={tab} value={tab}>{tab}</TabsTrigger>)}
+                  </TabsList>
+                  {/* 각 탭은 해당 조회 결과만 표시하고 빈 결과를 안내한다. */}
+                  {masTables.map(({ tab, data }) => (
+                    <TabsContent key={tab} value={tab}>
+                      {data.rows.length ? <NoticeTable {...data} /> : (
+                        <p className="text-sm text-muted-foreground">신청대상물품이 없습니다.</p>
+                      )}
+                    </TabsContent>
+                  ))}
+                </Tabs>
+              ) : masFiles && (title === "규격서" || title === "공고서") ? (
+                masFiles[title].length ? (
+                  // 그룹 출처를 다운로드 주소에 포함해 같은 순번의 다른 파일과 구별한다.
+                  <>
+                    {/* 이전 응답을 표시하는 경우 목록 갱신 실패도 같은 첨부 영역에 표시한다. */}
+                    {(title === "규격서" ? notice.documents?.masSpecificationFailed :
+                      notice.documents?.unavailable?.includes("attachments")) && (
+                      <p className="mb-2 text-sm text-muted-foreground">첨부 목록을 갱신하지 못해 이전 목록을 표시합니다.</p>
+                    )}
+                    <AttachmentTable files={masFiles[title]} getDownloadHref={(file) => file.downloadable
+                      ? `/api/notices/${encodeURIComponent(number)}/${encodeURIComponent(revision)}/attachments/${file.seq}?source=${title === "규격서" ? "mas-specification" : "mas-notice"}`
+                      : undefined} />
+                  </>
+                ) : (
+                  // 목록 수집 실패는 빈 파일 목록과 구분한다.
+                  <p className="text-sm text-muted-foreground">첨부 목록을 가져오지 못했습니다.</p>
+                )
+              ) : fileFailure ? (
                 <p className="text-sm text-muted-foreground">{fileFailure.message}</p>
               ) : fileKind === "attachments" ? (
                 <AttachmentTable

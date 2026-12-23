@@ -43,6 +43,25 @@ export async function downloadNoticeAttachment(
         ? new Response(null, { status: 302, headers: { Location: url.href, "Cache-Control": "no-store" } })
         : new Response(null, { status: 404 });
     }
+    // MAS 파일은 저장한 두 첨부 그룹 중 요청한 출처를 확인해 조회한다.
+    const masSource = query.get("source");
+    if (masSource === "mas-notice" || masSource === "mas-specification") {
+      // MAS 전용으로 수집된 공고만 이 첨부 출처를 사용할 수 있다.
+      if (!notice.documents?.mas) return new Response(null, { status: 404 });
+      // 각 출처에 실제로 저장한 첨부 그룹과 목록을 사용한다.
+      const specification = masSource === "mas-specification";
+      // 편의용 공통 맵에서도 원본 규격 그룹 번호를 읽을 수 있다.
+      const detail = noticePostRecord(notice.payload.dmItemMap);
+      // 다른 그룹에서 같은 순번을 가진 파일을 선택하지 않도록 그룹을 구분한다.
+      const group = attachmentGroup(specification ? detail.pbancSpecUntyAtchFileNo : detail.itemPbancUntyAtchFileNo);
+      // 기존 공개 첨부 검증을 거쳐 현재 다운로드할 수 있는 주소를 확인한다.
+      const url = await resolvePublicAttachmentDownload(group,
+        specification ? notice.documents.masSpecifications : notice.documents.attachments, seq, masSource);
+      // 공개 파일만 나라장터로 이동하고 검증되지 않은 경우 파일 없음으로 응답한다.
+      return url
+        ? new Response(null, { status: 302, headers: { Location: url.href, "Cache-Control": "no-store" } })
+        : new Response(null, { status: 404 });
+    }
     // 기존 첨부 흐름은 민간공고 데이터만 사용한다.
     if (!privateNoticeResult(notice.payload)) return new Response(null, { status: 404 });
     const post = query.get("post");

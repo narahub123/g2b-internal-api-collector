@@ -41,6 +41,12 @@ export type Notice = NoticeSummary & {
     lease?: true;
     // 비축 전용 API로 수집한 저장본에서 전용 상세를 표시한다.
     reserve?: true;
+    // MAS 전용 본문과 두 품목 탭을 저장한 경우 표시하는 식별값이다.
+    mas?: true;
+    // 품목공고 첨부와 구분한 MAS 공고규격 그룹의 원본 응답이다.
+    masSpecifications?: Record<string, unknown>;
+    // 재수집할 수 있도록 MAS 규격 조회 실패 상태를 보존한다.
+    masSpecificationFailed?: true;
     // 비축 파일첨부 안내의 적용일과 변경되지 않은 메뉴 응답을 저장한다.
     reserveAttachmentNotice?: {
       // 원본 안내에 넣는 YYYYMMDD 형식의 시행일이다.

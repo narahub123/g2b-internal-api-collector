@@ -175,8 +175,8 @@ for (const [unified, source, business, direct] of [
       assert.deepEqual([bidPbancNo, untyBidPbancNo], direct ? ['', unified] : [source, '']);
       return startIndex === 1 ? [row] : [];
     });
-    // 전용 상세를 한 번만 호출하고 요청한 저장 키에서 응답 원본을 다시 읽는다.
-    const { notice } = await collectNotice(key, '');
+    // 다수공급자계약 코드가 함께 와도 연계기관 상세를 우선하고 원본을 같은 키에 저장한다.
+    const { notice } = await collectNotice(key, '낙030004');
     assert.equal(detailCalls, 1);
     assert.equal(notice.documents.linkedInstitution, true);
     assert.deepEqual(notice.payload, { ErrorCode: 0, dlUntyBidPbancM: data });

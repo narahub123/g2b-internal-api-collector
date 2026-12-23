@@ -1,6 +1,18 @@
 import { getNoticeAttachmentKindName } from "./attachment-kind-codes";
 
 export const attachmentSources = {
+  // MAS 공개 파일 제어가 사용하는 품목공고 첨부 원본 경로다.
+  "mas-notice": {
+    bsnePath: "pnpn",
+    tblNm: "PBANC_BID_PBANC",
+    colNm: "ITEM_PBANC_UNTY_ATCH_FILE_NO",
+  },
+  // MAS 공개 파일 제어가 사용하는 공고규격 첨부 원본 경로다.
+  "mas-specification": {
+    bsnePath: "pnpn",
+    tblNm: "PBANC_BID_PBANC",
+    colNm: "PBANC_SPEC_UNTY_ATCH_FILE_NO",
+  },
   notice: {
     bsnePath: "PNPE",
     tblNm: "PBANC_BID_PBANC",
