@@ -174,20 +174,22 @@ function parseRow(value: unknown) {
 }
 
 /**
- * 목록 행에서 상세 경로와 외자 전용 제출에 사용할 값을 읽는다.
+ * 목록 행에서 상세 경로, 내자·일반용역의 하위 유형 판정 및 외자 전용 제출에 사용할 값을 읽는다.
  * @param row 공고번호와 차수가 확인된 목록 응답 행.
  * @returns 필수 식별값이 있는 행의 조회 정보. 식별값이 빠지면 undefined.
  */
 function readLookup(row: Record<string, unknown>): NoticeLookup | undefined {
-  // 조회 경로 식별자와 외자 공고별 기준번호를 목록 원본에서 읽는다.
+  // 조회 경로 식별자와 상세 선택에 필요한 공고별 기준번호를 목록 원본에서 읽는다.
   const { untyBidPbancRegTyCd, prcmBsneSeCd, bidPbancUntyNo, bidPbancUntyOrd,
-    untyBidPbancNo, untyBidPbancOrd, scsbdMthdDtlsCrtrNo } = row;
+    untyBidPbancNo, untyBidPbancOrd, scsbdMthdCd, scsbdMthdDtlsCrtrNo } = row;
   // 기본 조회 정보가 있는 행에서만 업무별 상세 요청 값을 구성한다.
   if (typeof untyBidPbancRegTyCd === "string" && untyBidPbancRegTyCd &&
       typeof prcmBsneSeCd === "string" && prcmBsneSeCd && typeof bidPbancUntyOrd === "string") {
-    // 외자 기준번호는 선행 0을 보존하고 원본 값이 없으면 빈 요청값으로 전달한다.
+    // 기준번호의 선행 0을 보존하고 외자의 누락값은 기존 제출 형식에 맞춰 빈 문자열로 전달한다.
     return {
       registrationType: untyBidPbancRegTyCd, businessCode: prcmBsneSeCd, rawRevision: bidPbancUntyOrd,
+      // 단건 번호 조회도 같은 목록 행의 낙찰방법을 판정에 사용할 수 있게 보존한다.
+      ...(typeof scsbdMthdCd === "string" && scsbdMthdCd.trim() ? { methodCode: scsbdMthdCd.trim() } : {}),
       // XML연계등록 행의 통합 키는 목록에 노출된 연계기관 공고 키와 별도로 보존한다.
       ...(untyBidPbancRegTyCd === "통050001" && typeof untyBidPbancNo === "string" &&
         untyBidPbancNo.trim() && typeof untyBidPbancOrd === "string" && /^\d{1,3}$/.test(untyBidPbancOrd)
@@ -198,6 +200,10 @@ function readLookup(row: Record<string, unknown>): NoticeLookup | undefined {
       ...(prcmBsneSeCd === "02" ? {
         scsbdMthdDtlsCrtrNo: typeof scsbdMthdDtlsCrtrNo === "string" ? scsbdMthdDtlsCrtrNo : "",
       } : {}),
+      // 내자·일반용역은 유효한 목록 값만 넘겨 누락된 공고의 기본정보 조회를 허용한다.
+      ...((prcmBsneSeCd === "01" || prcmBsneSeCd === "03") &&
+        typeof scsbdMthdDtlsCrtrNo === "string" && scsbdMthdDtlsCrtrNo.trim()
+        ? { scsbdMthdDtlsCrtrNo: scsbdMthdDtlsCrtrNo.trim() } : {}),
     };
   }
 }

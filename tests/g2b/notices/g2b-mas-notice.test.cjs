@@ -58,9 +58,12 @@ test("MAS 상세는 업무구분 01을 요구하지 않고 두 심사 구분의 
       mockFetch(scenario, function respond(path, options) {
         // 공통 익명 세션 준비를 처리한다.
         if (path === "/") return session();
-        // 목록 업무구분 없이 일치하는 업무진행 행의 낙찰방법을 보완한다.
+        // 첫 사례는 동일 차수의 MAS 코드를 쓰고, 두 번째는 다른 차수를 제외해 목록 코드로 보완한다.
         if (path.endsWith("/srchWorkPrgs.do")) return success({
-          dlWorkPrgsL: [{ bidPbancNo: requested.number, bidPbancOrd: "010", scsbdMthdCd: "낙030004" }],
+          dlWorkPrgsL: [
+            { bidPbancNo: requested.number, bidPbancOrd: "009", prcmBsneSeCd: "07", scsbdMthdCd: "낙030001" },
+            ...(emptyMsc ? [] : [{ bidPbancNo: requested.number, bidPbancOrd: "010", prcmBsneSeCd: "07", scsbdMthdCd: "낙030004" }]),
+          ],
         });
         // 각 API가 쓰는 원본 요청 데이터 맵을 검사한다.
         const input = JSON.parse(options.body);
@@ -103,7 +106,11 @@ test("MAS 상세는 업무구분 01을 요구하지 않고 두 심사 구분의 
         }] });
       });
       // 실제 수집 진입점을 호출한다. 조회 메타데이터에 업무구분을 제공하지 않는다.
-      const { notice } = await collectNotice(requested, "", undefined, { rawRevision: "010" });
+      const { notice } = await collectNotice(requested, "낙030001", undefined, {
+        registrationType: "통050002", businessCode: "07", rawRevision: "010",
+        // 공사 업무구분보다 먼저 MAS를 선택하며 두 사례에서 서로 다른 판정값 출처를 검증한다.
+        methodCode: emptyMsc ? "낙030004" : "낙030001",
+      });
       // 본문 검증이 선행되고 두 품목과 두 첨부 출처를 모두 확인한다.
       assert.deepEqual(calls, ["본문", "마170001", "마170002", "ITEM_PBANC_UNTY_ATCH_FILE_NO", "PBANC_SPEC_UNTY_ATCH_FILE_NO"]);
       assert.equal(notice.documents.mas, true);

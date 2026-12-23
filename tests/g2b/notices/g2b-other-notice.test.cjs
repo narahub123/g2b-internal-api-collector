@@ -39,7 +39,8 @@ test('기타 공고는 업무진행을 한 번 조회하고 기타 상세와 공
       orgnlAtchFileNm: '공고문.pdf', scrnIndtYn: index === 5 ? 'N' : 'Y',
     })) });
   });
-  const { notice, openingReport } = await collectNotice(key, '');
+  // 낙찰방법이 MAS여도 기타 업무구분을 먼저 분류한다.
+  const { notice, openingReport } = await collectNotice(key, '낙030004');
   assert.deepEqual(calls, ['srchWorkPrgs.do', 'selectUntyBidPbancDtlInfo.do', 'selectUntyAtchFileList.do']);
   assert.equal(notice.number, key.number);
   assert.deepEqual(notice.payload.dlUntyBidPbancM, detail);
