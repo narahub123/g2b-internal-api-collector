@@ -24,6 +24,7 @@ import { fetchEtcNotice, fetchLinkedInstitutionNotice } from "./etc-notice";
 import { fetchMasNotice } from "./mas-notice";
 import { classifyMainNoticeDetail, fetchNoticeClassificationInfo } from "./notice-detail-route";
 import { fetchReserveAttachmentNotice, fetchReserveNotice } from "./reserve-notice";
+import { fetchCatalogNotice } from "./catalog-notice";
 import { assignmentResultKey, proposalEvaluationVisibility, proposalRfp } from "@/entities/notice/model/proposal-evaluation";
 import { collectionError, collectionValidationError } from "@/shared/api/g2b/collection-diagnostic";
 import { findNoticeLookup } from "./notice-period";
@@ -409,14 +410,16 @@ export async function collectNotice(
   const construction = mainDetail === "construction";
   // 기술용역 전용 제출과 응답 검증에 사용한다.
   const technicalService = mainDetail === "technical-service";
+  // 기존 분류 결과를 카탈로그 전용 요청과 저장본 표시에 사용한다.
+  const catalog = mainDetail === "catalog";
   // 04 일반용역 외자는 전용 제출 구현 전까지 품목 상세 응답 형식을 사용한다.
   const foreignGoods = mainDetail === "foreign-goods";
   // 리스 세 업무구분의 공통 전용 제출과 부가 조회에 사용한다.
   const lease = mainDetail === "lease";
   // 비축 전용 제출과 후속 품목 요청에 원래 업무구분을 전달한다.
   const reserveCode = mainDetail === "reserve" && (knownCode === "12" || knownCode === "13") ? knownCode : undefined;
-  // 외자·리스·비축 응답에서 공통으로 사용하는 전용 상세 맵을 선택한다.
-  const dedicatedDetail = foreignGoods || lease || Boolean(reserveCode);
+  // 카탈로그·외자·리스·비축 응답에서 공통으로 사용하는 전용 상세 맵을 선택한다.
+  const dedicatedDetail = catalog || foreignGoods || lease || Boolean(reserveCode);
   // 기준번호를 기록하기 전에 큐에 들어간 외자 공고만 같은 번호와 차수의 목록 행을 다시 확인한다.
   const foreignGoodsCriteria = foreignGoods
     ? metadata?.scsbdMthdDtlsCrtrNo ??
@@ -429,6 +432,8 @@ export async function collectNotice(
     isEtc ? await fetchEtcNotice(key) : privateSource ? privateSource.raw :
     // 통합검색에서 선택한 MAS는 일반 상세의 업무별 제출을 실행하지 않는다.
     mas ? await fetchMasNotice(key) :
+    // 카탈로그는 구매대상물품의 후속 페이지까지 검증한 원본으로 상세 처리를 진행한다.
+    catalog && knownCode ? await fetchCatalogNotice(key, knownCode, submissionPrefix + "selectCtglBidPbac") :
     // 비축 품목의 후속 페이지까지 검증한 뒤 기존 문서와 연관 자료 수집으로 넘어간다.
     reserveCode ? await fetchReserveNotice(key, reserveCode, submissionPrefix + "sbmBidPbacRqdc") :
     // 리스 본문·품목·진행현황은 원본 제출 형식으로 요청하고 오류는 공통 수집 처리에 전달한다.
@@ -562,7 +567,7 @@ export async function collectNotice(
     detail.rfpNo?.trim() &&
     /^\d{1,3}$/.test(String(detail.rfpOrd))
     ? collectProposal(detail.rfpNo, detail.rfpOrd, detail.prcmBsneSeCd,
-      !construction && !technicalService && !foreignGoods && !lease && !reserveCode && !linkedInstitutionKey,
+      !catalog && !construction && !technicalService && !foreignGoods && !lease && !reserveCode && !linkedInstitutionKey,
       recordWarning)
     : undefined;
   // 일반·민간 게시글은 각각 해당하는 공고 유형에서만 조회한다.
@@ -570,7 +575,7 @@ export async function collectNotice(
   const privatePostsRequest = privateSource
     ? fetchPrivateNoticePosts(key, detail.pbancSttsCd, privateSource.request, recordFailure, progress) : undefined;
   // 검증된 상세가 적용 유형이면 이번 수집에서만 조건부 안내를 판정한다.
-  const guidanceType = mas || isEtc || privateSource || linkedInstitutionKey ? undefined
+  const guidanceType = catalog || mas || isEtc || privateSource || linkedInstitutionKey ? undefined
     : construction ? "construction" : technicalService ? "technical" : foreignGoods ? "foreign"
     : detail.prcmBsneSeCd === "01" ? "goods" : undefined;
   // 일반 부가 조회 오류는 공고 저장을 허용하지만 점검이 있으면 공고 저장을 보류한다.
@@ -655,6 +660,8 @@ export async function collectNotice(
     unavailable: [],
     // 이전 일반 상세 자료와 전용 API 원본으로 수집한 기술용역 자료를 구별한다.
     technicalService: technicalService ? true : undefined,
+    // 카탈로그 전용 원본으로 다시 수집한 공고에 전용 표시 모델을 적용한다.
+    catalog: catalog ? true : undefined,
     // 외자 전용 상세를 수집한 저장본에만 전용 화면을 활성화한다.
     foreignGoods: foreignGoods ? true : undefined,
     // 전용 API로 수집한 리스 공고에서만 원본에 맞는 상세 화면을 활성화한다.

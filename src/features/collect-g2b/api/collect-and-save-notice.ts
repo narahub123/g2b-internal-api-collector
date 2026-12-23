@@ -87,8 +87,8 @@ function saveCollectedNotice(input: NoticeQueueInput, jobId: number, onPartialFa
             // 공사 규격서는 문서 목록 속성 아래에 따로 저장한다.
             continue;
           }
-          // 전용 비축 응답으로 갱신할 때도 같은 첨부 그룹의 기존 파일만 유지한다.
-          if ((isEtc || isPrivate || documents.reserve || documents.mas) && kind === "attachments") {
+          // 전용 카탈로그·비축 등을 다시 수집할 때도 같은 첨부 그룹의 기존 파일만 유지한다.
+          if ((isEtc || isPrivate || documents.catalog || documents.reserve || documents.mas) && kind === "attachments") {
             const group = noticeAttachmentGroup(notice.payload);
             if (!previous || !group || group !== noticeAttachmentGroup(previous.payload)) continue;
           }
