@@ -312,8 +312,7 @@ export async function NoticeDetail({
   const relationsInGeneral = isEtc && Boolean(notice.documents?.linkedInstitution);
   // 계약과 보충 관계가 함께 들어갈 섹션을 한 곳만 선택한다.
   const supplementalTarget = sections.find(({ title }) =>
-    title === relatedNoticeSectionTitle || (relationsInGeneral && title === "공고일반") ||
-      (notice.documents?.mas && title === "관련공고정보"));
+    title === relatedNoticeSectionTitle || (relationsInGeneral && title === "공고일반"));
   // 병합할 대상이 없을 때만 기존 위치의 별도 연관정보 영역을 사용한다.
   const standaloneRelations = supplementalTarget ? undefined : supplementalRelations;
   // 수집 실패 문구는 파일이 남았는지와 관계없이 기존 상태 정보로 구성한다.
@@ -325,6 +324,8 @@ export async function NoticeDetail({
   })) ?? [];
   // MAS의 품목 탭은 원본 응답 키별로 렌더링한다.
   const masTables = notice.documents?.mas ? getMasItemTables(notice.payload, { record, table }) : undefined;
+  // 원본 품목이 있는 첫 탭을 기본값으로 사용하며 둘 다 비었으면 섹션을 숨긴다.
+  const defaultMasTab = masTables?.find(({ enabled }) => enabled)?.tab;
   // 같은 파일 순번이 그룹마다 존재할 수 있어 출처별로 공개 목록을 만든다.
   const masFiles = notice.documents?.mas ? {
     "규격서": publicAttachmentFiles(attachmentGroup(detail?.pbancSpecUntyAtchFileNo),
@@ -357,8 +358,9 @@ export async function NoticeDetail({
     // 최상위 렌더링에 필요한 정보와 표시할 필드를 함께 반환한다.
     return { section, title, supplemental, contracts, relatedNotices, fileKind, fileFailure, files, fields };
   }).filter(({ section, supplemental, contracts, relatedNotices, fileKind, fileFailure, files, fields }) => {
-    // 빈 응답도 정상인 품목 탭은 유지하며, 첨부는 공개 파일 또는 조회 실패가 있을 때 표시한다.
-    if (masTables && section.title === "신청대상물품") return true;
+    // 한 탭이라도 원본 품목이 있으면 신청대상물품을 표시한다.
+    if (masTables && section.title === "신청대상물품") return Boolean(defaultMasTab);
+    // 첨부는 공개 파일 또는 조회 실패가 있을 때 표시한다.
     if (masFiles && section.title === "규격서")
       return masFiles[section.title].length > 0 || Boolean(notice.documents?.masSpecificationFailed);
     if (masFiles && section.title === "공고서")
@@ -536,7 +538,10 @@ export async function NoticeDetail({
                                 {briefingParticipationAction}
                               </div>
                             ) : (
-                              <NoticeValue value={value} suffix={title === "공고일반" && noticeTitle ? titleSuffix : guidance ? <span className="text-destructive"> {guidance}</span> : undefined} />
+                              <NoticeValue value={value}
+                                masGuidance={notice.documents?.mas && (label === "협상성립" || label === "알림사항" ||
+                                  label === "적격성평가(사전자격심사) 서류 제출방법")}
+                                suffix={title === "공고일반" && noticeTitle ? titleSuffix : guidance ? <span className="text-destructive"> {guidance}</span> : undefined} />
                             )}
                             {priorSpecUnavailable && <p className="text-muted-foreground">{priorSpecUnavailableMessage}</p>}
                           </>
@@ -593,18 +598,16 @@ export async function NoticeDetail({
               )}
               {/* 연계기관의 첨부파일 섹션에도 기존 공개 문서 표를 표시한다. */}
               {masTables && title === "신청대상물품" ? (
-                <Tabs defaultValue="MAS">
-                  {/* 원본과 같은 순서로 두 심사 구분을 선택한다. */}
+                <Tabs defaultValue={defaultMasTab}>
+                  {/* 원본 순서로 두 탭을 표시하고 품목이 비어 있는 탭은 선택을 막는다. */}
                   <TabsList aria-label="신청대상물품 구분">
-                    {masTables.map(({ tab }) => <TabsTrigger key={tab} value={tab}>{tab}</TabsTrigger>)}
+                    {masTables.map(({ tab, enabled }) => (
+                      <TabsTrigger key={tab} value={tab} disabled={!enabled}>{tab}</TabsTrigger>
+                    ))}
                   </TabsList>
-                  {/* 각 탭은 해당 조회 결과만 표시하고 빈 결과를 안내한다. */}
-                  {masTables.map(({ tab, data }) => (
-                    <TabsContent key={tab} value={tab}>
-                      {data.rows.length ? <NoticeTable {...data} /> : (
-                        <p className="text-sm text-muted-foreground">신청대상물품이 없습니다.</p>
-                      )}
-                    </TabsContent>
+                  {/* 품목을 받은 탭에만 해당 응답의 표를 연결한다. */}
+                  {masTables.filter(({ enabled }) => enabled).map(({ tab, data }) => (
+                    <TabsContent key={tab} value={tab}><NoticeTable {...data} /></TabsContent>
                   ))}
                 </Tabs>
               ) : masFiles && (title === "규격서" || title === "공고서") ? (

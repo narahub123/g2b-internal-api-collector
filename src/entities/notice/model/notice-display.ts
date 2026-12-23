@@ -731,8 +731,11 @@ export function getNoticeDisplay(
     ? getLinkedInstitutionNoticeSections(etc, displayValue) : etcNoticeSections(etc, getRelatedNoticeKeys(payload));
   // 전용 원본이 저장된 MAS 공고는 일반 입찰 상세의 표시 조건을 적용하기 전에 처리한다.
   if (documents?.mas) {
-    // 검증된 본문과 관련공고를 원본 구매공고 순서대로 배치한다.
-    return getMasNoticeSections(record(payload.dmItemMap), { fields, table }, getRelatedNoticeKeys(payload));
+    // 구매공고 본문 아래에 공통 연관정보를 배치하고 기존 추출 결과를 전달한다.
+    return [
+      ...getMasNoticeSections(record(payload.dmItemMap), { fields, table }),
+      { title: relatedNoticeSectionTitle, fields: [], relatedNotices: getRelatedNoticeKeys(payload) },
+    ];
   }
   // 공고 기본정보·안내정보·평가정보를 각각 원본 응답에서 분리한다.
   const detail = noticeDetail(payload);

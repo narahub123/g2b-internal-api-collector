@@ -129,7 +129,7 @@ test("MAS 상세는 업무구분 01을 요구하지 않고 두 심사 구분의 
       const tabs = getMasItemTables(notice.payload, { record, table });
       assert.deepEqual(tabs.map(({ tab, data }) => [tab, data.rows.length]), [["MAS", 1], ["MSC", emptyMsc ? 0 : 1]]);
       assert.deepEqual(getNoticeDisplay(notice.payload, notice.documents, () => undefined).map(({ title }) => title),
-        ["관련공고정보", "공고정보", "규격서", "공고서", "신청안내", "신청대상물품"]);
+        ["구매공고", "규격서", "공고서", "신청안내", "신청대상물품", "연관정보"]);
       // 실제 상세 렌더링에서 두 탭의 레이블과 그룹별 다운로드 경로를 확인한다.
       const html = await renderMarkup(await NoticeDetail({ notice, links: { noticePath: () => undefined } }));
       assert.match(html, /role="tab"[^>]*>MAS</);
@@ -170,4 +170,62 @@ test("MAS 본문 차수가 다르면 후속 품목과 문서를 조회하지 않
   await assert.rejects(collectNotice(key, "", undefined, { rawRevision: key.revision }), /MAS 공고의 상세 응답/);
   // 본문 확인 이전의 요청만 발생했는지 확인한다.
   assert.deepEqual(requests, ["srchWorkPrgs.do", "selectMasPbancInfoList.do"]);
+});
+
+/**
+ * 네 가지 품목 조합을 관리자 상세 렌더링으로 검증하고 본문 표시가 원본과 분리되는지 확인한다.
+ */
+test("MAS 구매공고 상세는 공통 연관정보와 마감일시, 강조 문구 및 탭 가용성을 표시한다", async function verifyMasDisplay() {
+  // HAR의 인코딩 형식과 필드 값을 사용해 강조 및 일시 표시의 회귀를 확인한다.
+  const detail = {
+    bidPbancNoOrd: "R26BK00000001-000", pbancSttsNm: "등록공고", bidPbancNm: "모의 구매공고",
+    pbancPstgDt: "202612181415", elgtEvlDataSbmsnTermDt: "20361017", elgtEvlDataSbmsnTermTime: "1800",
+    ngtnVldt: '일반 협상 &lt;font color="red"&gt;카탈로그 안내&lt;/font&gt;',
+    ntceMatr: '&lt;p id="masNtceMatr_rmcnAscnYnNO"&gt;일반 알림&lt;/p&gt;\n&lt;p id="masNtceMatr_end"&gt;해당 세부품명에 대하여 거래정지 및 차기계약배제 대상&lt;/p&gt;\n&lt;p id="masNtceMatr_end"&gt;후속 알림&lt;/p&gt;',
+    prcpAplyMthd: "&lt;p&gt;서류제출&lt;/p&gt;\n&lt;p&gt;수신인&lt;br/&gt;쇼핑몰지원센터&lt;/p&gt;",
+  };
+  // 두 탭의 원본 행 유무와 기본 선택을 모든 조합에서 확인한다.
+  for (const [mas, msc, selected] of [
+    [true, true, "MAS"], [true, false, "MAS"], [false, true, "MSC"], [false, false, undefined],
+  ]) {
+    // 차기 품목은 모든 경우에 포함해 현재 품목의 가용성과 독립적인지 검사한다.
+    const masItems = { dlPbancItemL: mas ? [{ dtlsPrnmNm: "MAS 품목" }] : [], dlMasItemNxtmL: [{}] };
+    const mscItems = { dlPbancItemL: msc ? [{ dtlsPrnmNm: "MSC 품목" }] : [], dlMasItemNxtmL: [{}] };
+    // 수집이나 저장소 접속 없이 상세 진입점에 저장본 형식의 자료를 제공한다.
+    const notice = {
+      ...key, title: detail.bidPbancNm, collectedAt: "2026-12-18T00:00:00Z",
+      documents: { mas: true },
+      payload: { dmItemMap: detail, masItems, mscItems, masRelated: {
+        dmParamMap: { relaPbancList: [{ bidPbancNo: key.number, bidPbancOrd: "001" }] },
+      } },
+    };
+    // 관련공고는 기존 공용 링크 렌더링을 사용한다.
+    const html = await renderMarkup(await NoticeDetail({ notice, links: { noticePath: () => "/related" } }));
+    // 공통 연관정보는 관련공고를 표시하고 다른 섹션 아래에 배치한다.
+    assert.doesNotMatch(html, /관련공고정보/);
+    assert.match(html, />연관정보<[\s\S]*href="\/related"/);
+    assert.ok(html.lastIndexOf(">연관정보<") > html.lastIndexOf(">신청안내<"));
+    // 구매공고 안에서 번호와 상태, 일반 마감일시를 표시하고 신청안내에는 접미사를 붙인다.
+    assert.match(html, />구매공고<[\s\S]*>공고번호<[\s\S]*>R26BK00000001-000<[\s\S]*>공고정보<[\s\S]*>등록공고</);
+    assert.match(html, />2026\/12\/18 14:15</);
+    assert.match(html, />2036\/10\/17 18:00<[\s\S]*>신청안내<[\s\S]*>2036\/10\/17 18:00 까지</);
+    // 원본 문단과 줄바꿈을 유지하고 협상성립 강조 문구 앞에 줄바꿈을 적용하며 지정된 일부 문구만 강조한다.
+    assert.match(html, /일반 협상<br\s*\/?><span style="color:red">카탈로그 안내<\/span>/);
+    assert.match(html, /<p>일반 알림<\/p>\s*<p style="color:blue">해당 세부품명[^<]+<\/p>\s*<p>후속 알림<\/p>/);
+    assert.match(html, /<p>서류제출<\/p>\s*<p>수신인<br\s*\/?>쇼핑몰지원센터<\/p>/);
+    // 두 배열이 모두 비었으면 차기 품목이 있어도 신청대상물품 전체를 숨긴다.
+    assert.equal(html.includes(">신청대상물품<"), Boolean(selected));
+    // 섹션이 표시될 때는 두 탭의 비활성화 여부와 기본 선택을 모두 확인한다.
+    if (selected) {
+      // 렌더링된 각 탭의 접근성 속성으로 초기 상태를 확인한다.
+      for (const [tab, enabled] of [["MAS", mas], ["MSC", msc]]) {
+        const tag = html.match(new RegExp(`<button\\b[^>]*role="tab"[^>]*>${tab}<\\/button>`))?.[0];
+        assert.ok(tag);
+        assert.equal(tag.includes('aria-selected="true"'), tab === selected);
+        assert.equal(/\sdisabled(?:=""|\s|>)/.test(tag), !enabled);
+      }
+      // 품목 영역이 나타나는 경우에도 연관정보는 그 아래에 배치한다.
+      assert.ok(html.lastIndexOf(">연관정보<") > html.lastIndexOf(">신청대상물품<"));
+    }
+  }
 });
