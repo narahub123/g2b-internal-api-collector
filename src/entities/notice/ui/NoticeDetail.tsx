@@ -40,7 +40,7 @@ import type { Notice } from "../model/types";
 import { etcNoticeDetail, getNoticeOriginalHref, getNoticeTitleHighlights, isMockNotice, noticeAttachmentGroup, noticeDetail, originalNoticeHref, originalPrivateRelatedNoticeHref, privateNoticeResult } from "../model/notice-detail";
 import type { NumberWithRevision } from "@/shared/lib/g2b/revision-route";
 import { renderNoticeHtml } from "../lib/notice-html";
-import { noticePostRows } from "../model/notice-posts";
+import { privateNoticePostRows, visibleNoticePostRows } from "../model/notice-posts";
 import type { InlineNoticeTable } from "../model/notice-inline-display";
 
 // 입찰진행정보 표 아래에 원본 순서대로 표시하는 공통 안내와 글자색이다.
@@ -276,7 +276,7 @@ export async function NoticeDetail({
     }));
   }
   const sections = privateResult ? [
-    ...getPrivateNoticeDisplay(privateResult, notice.privatePosts, notice.privateCodeNames),
+    ...getPrivateNoticeDisplay(privateResult, notice.privateCodeNames),
     { title: "파일첨부", columns: [], rows: [] },
     // 파일 유무와 관계없이 계약이나 민간 관련공고를 표시할 후보를 만든다.
     movedNoticeRelationSection(),
@@ -369,9 +369,14 @@ export async function NoticeDetail({
   const titleSuffix = titleHighlights.length ? titleHighlights.map((label) => (
     <span key={label} className="text-destructive"> {label}</span>
   )) : undefined;
-  const posts = isEtc ? undefined : notice.posts;
-  // 공지사항 컴포넌트와 같은 원본 목록으로 최상위 표시 여부를 결정한다.
-  const showPosts = posts && noticePostRows(posts.list).length > 0;
+  // 민간은 전용 저장 응답을 사용하고 기타공고는 기존처럼 공지 목록을 표시하지 않는다.
+  const posts = isEtc || privateResult ? undefined : notice.posts;
+  // 민간 공지는 공고차수와 관계없이 표시할 원본 행이 있는지 확인한다.
+  const privateRows = privateResult ? privateNoticePostRows(notice.privatePosts) : undefined;
+  // MAS 및 연계기관 화면에 저장된 일반 공지의 기존 표시 방식을 보존한다.
+  const preservePostDisplay = Boolean(notice.documents?.mas || notice.documents?.linkedInstitution);
+  // 공지 렌더러와 같은 목록으로 최상위 아코디언의 표시 및 기본 펼침 여부를 결정한다.
+  const showPosts = Boolean(privateRows?.length || (posts && visibleNoticePostRows(posts.list, preservePostDisplay).length));
   // 계약과 보충 관계가 함께 들어갈 섹션을 한 곳만 선택한다.
   const modeledRelationSection = sections.find(({ title }) => title === relatedNoticeSectionTitle);
   // 보충 링크만 표시하던 화면도 공통 배치가 적용되는 경우에는 본문 후보에 포함한다.
@@ -503,9 +508,13 @@ export async function NoticeDetail({
         defaultValue={openSections}
         className="min-w-0 border-t"
       >
+        {/* 저장된 일반 또는 민간 공지가 있을 때 같은 아코디언으로 표시한다. */}
         {showPosts && (
           <NoticePostsSection
             posts={posts}
+            privateRows={privateRows}
+            privateDetails={notice.privatePosts?.details}
+            preserveLegacyDisplay={preservePostDisplay}
             previewLookup={previewLookup}
             number={number}
             revision={revision}

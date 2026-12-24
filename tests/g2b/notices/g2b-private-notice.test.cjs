@@ -162,36 +162,67 @@ test('민간 첨부의 저장된 코드표가 없어도 누리장터 문서구�
   assert.equal(getPrivateNoticeAttachmentFiles(notice)[3].documentType, '기타문서');
 });
 
-test('민간 변경공고는 이전 차수의 공지 본문을 읽고 현재 차수로 표시한다', async (t) => {
+/**
+ * 변경공고 본문의 조회 차수와 화면 표시 차수를 검증한다.
+ * @param t 응답을 대체하고 복원하는 테스트 컨텍스트.
+ * @returns 저장된 공지를 렌더링하고 기존 최초 차수의 수집 조건을 확인하면 완료된다.
+ */
+test('민간 변경공고는 이전 차수의 공지 본문을 읽고 현재 차수로 표시한다', async function verifyPrivatePost(t) {
+  // 실제 수집 경로에서 저장 응답을 만들고 일반 공지와 같은 컴포넌트에서 표시한다.
+  const { cloneElement } = require('react');
   const { fetchPrivateNoticePosts } = require('../../../src/features/collect-g2b/api/private-notice');
-  const { getPrivateNoticeDisplay } = require('../../../src/entities/notice/model/private-notice-display');
+  const { privateNoticePostRows } = require('../../../src/entities/notice/model/notice-posts');
+  const { NoticePostsSection } = require('../../../src/entities/notice/ui/NoticePostsSection');
+  const { NoticeDetail } = require('../../../src/entities/notice/ui/NoticeDetail');
+  // 변경공고의 목록은 입력일시와 엔티티가 있는 제목을 가지고 있다.
   const key = { number: 'R26BK01827103', revision: '001' };
   const row = { bbsNo: 'R23AB00000108', pstNo: '123', odn3ColCn: 'A', inptDt: '2026/11/13', pstNm: '변경&#40;사유&#41;' };
+  /**
+   * 목록 조회와 상세 조회에 대응하는 응답을 제공한다.
+   * @param path 수집 요청 경로.
+   * @param options POST 요청에 전달한 조회 조건.
+   * @returns 요청별 모의 나라장터 성공 응답.
+   */
   mockFetch(t, (path, options) => {
+    // 목록은 변경공고 사유로 조회되고 상세는 이전 차수로 조회된다.
     if (path.endsWith('/selectBidNoceDetl.do')) {
       assert.equal(JSON.parse(options.body).dlSrchCndtM.odn3ColCn, 'A');
       return success({ result: { noceList: [row] } });
     }
+    // 이전 차수의 응답에는 HTML 본문과 민간 공지 유형이 저장된다.
     assert.ok(path.endsWith('/selectBidNoceBulkPstCn.do'));
     assert.equal(JSON.parse(options.body).dlPstM.bidPbancOrd, '000');
     return success({ result: { noceMap: { odn3ColCn: 'A', bulkPstCn: '<b>변경 &amp; 내용</b>' } } });
   });
+  // 수집된 응답의 목록 및 상세를 새 공지 영역에 전달한다.
   const posts = await fetchPrivateNoticePosts(key, '공400002', fetch);
   const detail = { bidPbancNo: key.number, bidPbancOrd: key.revision };
-  const [section] = getPrivateNoticeDisplay({ bidPbancMap: detail }, posts);
-  assert.equal(section.title, '공지사항(변경,취소공고사유 등)');
-  assert.equal(section.fields[0].details.find(({ label }) => label === '입찰공고차수').value, '001');
-  assert.equal(section.fields[0].details.find(({ label }) => label === '내용').value, '<b>변경 &amp; 내용</b>');
-  // 같은 데이터의 펼침 제목은 일반 텍스트로 해석하고, 상세 내용은 기존 HTML 서식을 보존한다.
-  const { NoticeDetail } = require('../../../src/entities/notice/ui/NoticeDetail');
   const markup = await renderMarkup(await NoticeDetail({
     notice: { ...key, title: '변경 공고', payload: { result: { bidPbancMap: detail } }, privatePosts: posts },
     links: {},
   }));
-  assert.match(markup, /<button(?=[^>]*aria-expanded="false")(?=[^>]*data-slot="accordion-trigger")[^>]*>\(2026\/11\/13\) 변경\(사유\)<svg/);
-  assert.doesNotMatch(markup, /<details\b/);
-  assert.match(markup, /<b>변경 &amp; 내용<\/b>/);
+  // 개별 공지는 접혀 있고 디코딩된 전체 제목이 툴팁에 표시된다.
+  assert.match(markup, /<button(?=[^>]*aria-expanded="false")(?=[^>]*title="변경\(사유\)")(?=[^>]*data-slot="accordion-trigger")[^>]*>\(2026\/11\/13\) 변경\(사유\)<svg/);
+  assert.doesNotMatch(markup, /공지사항\(변경,취소공고사유 등\)|<details/);
+
+  // 사용자가 항목을 펼친 상태로 렌더링해 상세의 기본 펼침과 실제로 표시되는 값을 확인한다.
+  const section = NoticePostsSection({ ...key, privateRows: privateNoticePostRows(posts), privateDetails: posts.details });
+  const list = section.props.children;
+  const opened = await renderMarkup(cloneElement(list, { defaultValue: [list.props.children[0].props.value] }));
+  assert.match(opened, /<button(?=[^>]*aria-expanded="true")[^>]*>공지사항 상세<svg/);
+  assert.match(opened, /입찰공고차수<\/dt><dd[^>]*>001<\/dd>/);
+  assert.match(opened, /공지유형<\/dt><dd[^>]*>변경공고사유<\/dd>/);
+  assert.match(opened, /<b>변경 &amp; 내용<\/b>/);
+  assert.doesNotMatch(opened, /게시물분류|최종수정일시|공지사항 첨부파일/);
+
+  // 최초 차수의 수집 조건을 유지하면서 이미 저장된 공지는 상세 화면에 노출한다.
   assert.equal(await fetchPrivateNoticePosts({ ...key, revision: '000' }, '공400002', fetch), undefined);
+  const initialNotice = { ...key, revision: '000', title: '최초 공고',
+    payload: { result: { bidPbancMap: { ...detail, bidPbancOrd: '000' } } }, privatePosts: posts };
+  assert.match(await renderMarkup(await NoticeDetail({ notice: initialNotice, links: {} })), /변경\(사유\)/);
+  assert.doesNotMatch(await renderMarkup(await NoticeDetail({
+    notice: { ...initialNotice, privatePosts: undefined }, links: {},
+  })), />공지사항<svg/);
 });
 
 test('민간공고 기준금액은 개찰 상태 전까지 비공개 값을 숨긴다', async () => {
@@ -204,4 +235,61 @@ test('민간공고 기준금액은 개찰 상태 전까지 비공개 값을 숨�
   assert.equal(field('기준금액', '기준금액'), '');
   detail.bidPbancPgstCd = '입160004';
   assert.equal(field('기준금액', '기준금액'), '123,456 원');
+});
+
+/**
+ * 민간 공지의 필터링 이후에도 공개 첨부의 원본 인덱스와 추출 키가 유지되는지 확인한다.
+ * @returns 공지를 펼친 마크업과 첨부 추출 조회 인수 검증을 마치면 완료된다.
+ */
+test('민간 공지 첨부는 목록 원본 인덱스와 기존 추출 키를 사용한다', async function verifyPrivatePostAttachments() {
+  // 서버 렌더링으로 열린 공지의 파일 표 및 다운로드 링크를 점검한다.
+  const { cloneElement } = require('react');
+  const { privateNoticePostRows } = require('../../../src/entities/notice/model/notice-posts');
+  const { NoticePostsSection } = require('../../../src/entities/notice/ui/NoticePostsSection');
+  // 목록 앞에 공지 키가 없는 행을 두어 필터 후 인덱스가 바뀔 수 있는 경우를 재현한다.
+  const group = 'c243cfde-1727-4b82-9a08-ec2f45c19b3e';
+  const row = { bbsNo: 'R23AB00000108', pstNo: 123, pstNm: '첨부 안내' };
+  const file = { untyAtchFileNo: group, scrnIndtYn: 'Y', fileSz: 1024 };
+  const posts = {
+    list: { result: { noceList: [{}, row] } },
+    details: [undefined, {
+      raw: { result: { noceMap: { untyAtchFileNo: group, bulkPstCn: '<p>&nbsp;<br></p>' } } },
+      attachments: { dlUntyAtchFileL: [
+        { ...file, atchFileSqno: 1, orgnlAtchFileNm: '공개 &amp; 파일.pdf', dwnldPrmsYn: 'Y' },
+        { ...file, atchFileSqno: 2, orgnlAtchFileNm: '다운로드 제한.pdf', dwnldPrmsYn: 'N' },
+        { ...file, atchFileSqno: 3, orgnlAtchFileNm: '숨김.pdf', scrnIndtYn: 'N' },
+      ] },
+    }],
+  };
+  // 첨부 표가 호출한 조회 키와 순번을 수집한다.
+  const previewCalls = [];
+  const section = NoticePostsSection({
+    number: 'R26BK01827103', revision: '001',
+    privateRows: privateNoticePostRows(posts), privateDetails: posts.details,
+    /**
+     * 기존 추출 결과의 조회 인수를 기록하고 미리보기 메타데이터를 제공한다.
+     * @param source 첨부 카탈로그의 게시글 출처 키.
+     * @param fileGroup 통합첨부파일번호.
+     * @param seq 첨부 순번.
+     * @returns 사용 가능한 추출 결과의 미리보기 메타데이터.
+     */
+    previewLookup(source, fileGroup, seq) {
+      // 공개 다운로드가 허용된 파일만 조회하는지 확인할 수 있도록 호출을 기록한다.
+      previewCalls.push([source, fileGroup, seq]);
+      return { resultId: 1, signature: 'test-signature', unitCount: 1, format: 'pdf' };
+    },
+  });
+  // 표시할 공지 하나를 펼치면 첨부 표가 기본 펼침 상태로 표시된다.
+  const list = section.props.children;
+  assert.equal(list.props.children.length, 1);
+  const opened = await renderMarkup(cloneElement(list, { defaultValue: [list.props.children[0].props.value] }));
+  // 공개 파일에는 기존 저장 인덱스가 붙은 주소가 있고 다운로드 제한 파일에는 링크가 없다.
+  assert.match(opened, /<button(?=[^>]*aria-expanded="true")[^>]*>공지사항 첨부파일<svg/);
+  assert.match(opened, /\/api\/notices\/R26BK01827103\/001\/attachments\/1\?post=1/);
+  assert.match(opened, /공개 &amp; 파일\.pdf/);
+  assert.match(opened, /다운로드 제한\.pdf/);
+  assert.doesNotMatch(opened, /attachments\/2\?|숨김\.pdf|>공지유형<|>내용<\/dt>/);
+  // 추출 버튼에는 카탈로그에 저장된 키와 파일 순번이 사용된다.
+  assert.match(opened, /추출 내용 보기/);
+  assert.deepEqual(previewCalls, [[JSON.stringify(['private-post', row.bbsNo, row.pstNo]), group, '1']]);
 });

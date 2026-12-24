@@ -105,54 +105,6 @@ function amount(input: unknown, unit = "") {
   return raw ? formatG2bDisplayNumber(raw, 0) + unit : "";
 }
 
-/** 나라장터 원본 상세 화면으로 이동할 링크를 구성한다. */
-function originalHref(menu: string, params: Record<string, string>) {
-  return (
-    "https://www.g2b.go.kr/link/" +
-    menu +
-    "/single/?" +
-    new URLSearchParams(params)
-  );
-}
-
-/** 변경·취소 공지의 상세 응답과 공개 첨부를 화면에 표시할 필드로 변환한다. */
-function postDetails(
-  entry: NonNullable<Notice["privatePosts"]>["details"][number],
-  number: string,
-  revision: string,
-  index: number,
-) {
-  const row = record(record(entry?.raw.result).noceMap);
-  if (!Object.keys(row).length) return undefined;
-  const categories: Record<string, string> = {
-    A: "변경공고사유",
-    B: "취소공고사유",
-    C: "지명경쟁조회",
-    D: "입찰서작성전안내",
-    E: "개찰결과조회",
-  };
-  return [
-    { label: "입찰공고번호", value: value(row.odn1ColCn) || number },
-    { label: "입찰공고차수", value: revision },
-    {
-      label: "공지유형",
-      value: categories[value(row.odn3ColCn)] ?? value(row.odn3ColCnNm),
-    },
-    { label: "내용", value: value(row.bulkPstCn) },
-    ...publicAttachmentFiles(
-      attachmentGroup(row.untyAtchFileNo),
-      entry?.attachments,
-      "notice-post",
-    ).map((file) => ({
-      label: "공지사항 첨부파일",
-      value: file.filename,
-      href: file.downloadable
-        ? attachmentHref(number, revision, file.seq) + "?post=" + index
-        : undefined,
-    })),
-  ];
-}
-
 /** 공고번호·차수·첨부 순번으로 프로젝트의 첨부 다운로드 경로를 구성한다. */
 function attachmentHref(number: string, revision: string, seq: string) {
   return (
@@ -191,13 +143,11 @@ const itemColumns: Record<string, Column[]> = {
  * 저장된 민간공고 원본 응답에서 나라장터 상세 화면에 대응하는 표시 섹션과 표를 구성한다.
  * 수집·저장된 원본을 수정하지 않고 화면에 필요한 값과 표시 조건만 변환한다.
  * @param raw 저장된 상세 응답의 result 객체.
- * @param postResponse 변경·취소 공고 전용 공지 목록 응답.
  * @param codeNames 나라장터 화면의 공통코드 조회에서 확보한 그룹별 이름.
  * @returns 원본 화면의 항목 순서와 조건에 따라 구성한 표시 섹션 목록.
  */
 export function getPrivateNoticeDisplay(
   raw: Row,
-  postResponse?: Notice["privatePosts"],
   codeNames?: Record<string, Record<string, string>>,
 ): Section[] {
   // 원본 응답의 기관·제한·공고 정보를 읽어 표시 모델을 구성한다.
@@ -207,41 +157,9 @@ export function getPrivateNoticeDisplay(
   const code = (group: string, input: unknown, fallback?: unknown) =>
     codeNames?.[group]?.[value(input)] ?? (value(fallback) || value(input));
   const sections: Section[] = [];
+  // 조합된 공고번호가 없는 저장 응답에서는 원본 번호와 차수를 이어 표시한다.
   const number = value(detail.bidPbancNo);
   const revision = value(detail.bidPbancOrd);
-  const posts = rows(record(postResponse?.list.result).noceList);
-  // 최초 차수가 아니고 공지 번호가 있는 경우에만 변경·취소 공지 영역을 표시한다.
-  if (revision !== "000" && value(posts[0]?.pstNo)) {
-    sections.push({
-      title: "공지사항(변경,취소공고사유 등)",
-      fields: posts.map((post, index) => {
-        const bbsNo = value(post.bbsNo);
-        const pstNo = value(post.pstNo);
-        const previousRevision =
-          bbsNo === "R23AB00000108" &&
-          ["A", "B"].includes(value(post.odn3ColCn)) &&
-          Number(revision) > 0;
-        return {
-          value: "(" + value(post.inptDt) + ") " + value(post.pstNm),
-          details: postDetails(
-            postResponse?.details[index],
-            number,
-            revision,
-            index,
-          ),
-          href: originalHref("NNBB027_01", {
-            bbsNo,
-            pstNo,
-            bidPbancNo: number,
-            bidPbancOrd: previousRevision
-              ? String(Number(revision) - 1).padStart(3, "0")
-              : revision,
-          }),
-        };
-      }),
-    });
-  }
-
   const general = group("공고일반", [
     ...(detail.impvBizYn === "Y"
       ? [
