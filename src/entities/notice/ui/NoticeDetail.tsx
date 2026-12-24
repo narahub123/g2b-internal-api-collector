@@ -395,8 +395,8 @@ export async function NoticeDetail({
   // 렌더링에 사용하는 항목과 같은 순서로 기본 펼침 대상을 지정한다.
   const openSections = [
     ...(showPosts ? ["공지사항"] : []),
-    ...(standaloneRelations ? [relatedNoticeSectionTitle] : []),
     ...visibleSections.map(({ title }) => title),
+    ...(standaloneRelations ? [relatedNoticeSectionTitle] : []),
   ];
   const methodCode =
     typeof detail?.scsbdMthdCd === "string" ? detail.scsbdMthdCd : "";
@@ -440,10 +440,6 @@ export async function NoticeDetail({
             number={number}
             revision={revision}
           />
-        )}
-        {/* 원본에 연관정보 영역이 없으면 제목과 함께 추가 관계를 표시한다. */}
-        {standaloneRelations && (
-          <DetailAccordionSection title={relatedNoticeSectionTitle}>{standaloneRelations}</DetailAccordionSection>
         )}
         {/* 표시가 확정된 섹션만 그리며 관련공고 주소는 기존 방식으로 조회한다. */}
         {visibleSections.map(async ({ section, title, supplemental, contracts, relatedNotices, fileKind, fileFailure, fields }) => {
@@ -684,6 +680,10 @@ export async function NoticeDetail({
             </DetailAccordionSection>
           );
         })}
+        {/* 원본에 연관정보 영역이 없으면 제목과 함께 추가 관계를 표시한다. */}
+        {standaloneRelations && (
+          <DetailAccordionSection title={relatedNoticeSectionTitle}>{standaloneRelations}</DetailAccordionSection>
+        )}
       </Accordion>
     </article>
   );
