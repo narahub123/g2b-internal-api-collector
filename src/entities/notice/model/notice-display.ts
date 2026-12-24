@@ -20,6 +20,7 @@ import { getNoticeAttachmentKindName } from "@/shared/model/g2b/attachment-kind-
 import { proposalKinds } from "@/shared/model/g2b/proposal-attachment-kinds";
 import { formatAttachmentFileSize } from "@/shared/model/g2b/attachment-file-size";
 import { g2bNumber } from "@/shared/model/g2b/g2b-number";
+import type { NumberWithRevision } from "@/shared/lib/g2b/revision-route";
 import {
   formatG2bDisplayText,
   type G2bDisplayFormat,
@@ -31,6 +32,91 @@ type Field = readonly [key: string, label?: string, visible?: boolean, accordion
 
 // 연관정보는 일반 필드 외에 관련공고와 계약 목록도 표시하므로 섹션 이름을 공유한다.
 export const relatedNoticeSectionTitle = "연관정보";
+
+/**
+ * 새 연관정보를 적용할 상세 원본을 판별한다.
+ * @param payload 전용 응답 또는 과거 일반 응답을 저장한 공고 원본.
+ * @param documents 수집 시 판별한 전용 상세 유형.
+ * @returns 공통 배치 대상 유형. 기존 상세 경로는 undefined.
+ */
+export function movedNoticeRelationType(payload: RecordValue, documents: Notice["documents"]) {
+  // 민간과 연계기관은 전용 응답 맵으로 상세 화면을 구성한다.
+  if (privateNoticeResult(payload)) return "private";
+  if (etcNoticeDetail(payload)) return documents?.linkedInstitution ? "linked" : undefined;
+  // 전용 원본이 없는 과거 공고와 MAS는 기존 상세 분기를 유지한다.
+  if (payload.dlBidPbancM === undefined || documents?.mas) return undefined;
+  // 상세 표시 모델과 같은 유형 우선순위를 사용한다.
+  if (documents?.foreignGoods) return "foreignGoods";
+  if (documents?.lease) return "lease";
+  if (documents?.reserve) return "reserve";
+  // 일반 및 검토 제외 유형은 기존 섹션에 표시한다.
+  return undefined;
+}
+
+/**
+ * 물품 외자 공고일반에서 옮기는 원본 업무 번호를 표시 필드로 변환한다.
+ * @param payload 외자 공고 맵을 포함한 원본.
+ * @returns 공고일반에서 사용하던 순서의 발주계획 및 사전규격 필드.
+ */
+export function getForeignGoodsRelationFields(payload: RecordValue) {
+  // 원래 화면에 값이 있는 필드만 연관정보에 넣는다.
+  return fields(record(payload.dlBidPbancM), [
+    ["oderPlanUntyNo", "발주계획번호"], ["bfSpecRegNo", "사전규격등록번호"],
+  ]);
+}
+
+/**
+ * 전용 상세의 연관정보 후보를 기존 필드 섹션 형태로 구성한다.
+ * @param relatedNotices 원본 상세에서 확인한 관련공고 키.
+ * @param relationFields 기존 위치에서 옮기는 업무 참조 필드.
+ * @returns 실제 표시 섹션을 기준으로 배치할 연관정보 후보.
+ */
+export function movedNoticeRelationSection(
+  relatedNotices: ReturnType<typeof getRelatedNoticeKeys> = [],
+  relationFields: ReturnType<typeof fields> = [],
+) {
+  // 계약이나 보충 링크만 있는 공고도 표시 여부를 공통 본문에서 판정한다.
+  return { title: relatedNoticeSectionTitle, fields: relationFields, relatedNotices, moveRelations: true };
+}
+
+/**
+ * 보충 목록에서 이미 공고 상세에 표시된 관계를 제외할 경로를 구성한다.
+ * @param notice 원본 공고와 계약 참조 목록.
+ * @param orderPlanNumber 현재 화면이 확인한 발주계획 상세 식별자.
+ * @param detailPath 관리자 또는 사용자 화면에서 사용하는 업무 상세 경로 생성기.
+ * @returns 관련공고, 계약 및 실제 기본 업무 필드와 중복되는 경로.
+ */
+export function getNoticeRelationExclusionPaths(
+  notice: Notice,
+  orderPlanNumber: string | undefined,
+  detailPath: (
+    section: "notices" | "contracts" | "contract-requests" | "prior-specs" | "order-plans",
+    key: NumberWithRevision,
+  ) => string,
+) {
+  // 관계 표시 위치를 바꾸는 전용 원본에서만 새 표시 정책을 적용한다.
+  const type = movedNoticeRelationType(notice.payload, notice.documents);
+  // 연계기관에서 원본 관련공고를 별도로 그리지 않으므로 저장된 링크를 보충 목록에 남긴다.
+  const notices = type === "linked" ? [] : getRelatedNoticeKeys(notice.payload);
+  // 외자에서만 기본 업무 번호를 직접 표시하며 나머지 전용 상세는 보충 목록에서 제공한다.
+  const foreignFields = type === "foreignGoods" ? getForeignGoodsRelationFields(notice.payload) : [];
+  // 기존 상세는 원래 경로 제외 방식으로 유지하고 새 상세는 표시 필드 기준으로 확인한다.
+  const priorSpec = type
+    ? g2bNumber(foreignFields.find(({ label }) => label === "사전규격등록번호")?.value)
+    : getNoticePriorSpecNumber(notice.payload);
+  // 발주계획 별칭이 있으면 원본 번호와 화면에서 이동하는 업무 번호를 모두 제외한다.
+  const foreignPlan = g2bNumber(foreignFields.find(({ label }) => label === "발주계획번호")?.value);
+  const shownOrderPlan = !type || foreignPlan ? orderPlanNumber : undefined;
+  // 개찰결과는 이 목록에서 제외하지 않아 입찰진행현황과 연관정보에 함께 표시할 수 있다.
+  return [
+    ...notices.map((key) => detailPath("notices", key)),
+    ...(notice.contracts ?? []).map((key) => detailPath("contracts", key)),
+    ...(notice.contractRequests ?? []).map((key) => detailPath("contract-requests", key)),
+    ...(priorSpec ? [detailPath("prior-specs", { number: priorSpec, revision: "" })] : []),
+    ...(foreignPlan ? [detailPath("order-plans", { number: foreignPlan, revision: "" })] : []),
+    ...(shownOrderPlan ? [detailPath("order-plans", { number: shownOrderPlan, revision: "" })] : []),
+  ];
+}
 
 // ItemBidAnncMngV 화면에서 필드와 표가 나오는 순서다.
 // 이 배열은 섹션의 최종 정렬 기준이며, 데이터가 없는 섹션을 강제로 표시하지는 않는다.
@@ -526,7 +612,35 @@ function etcNoticeSections(detail: RecordValue, relatedNotices: ReturnType<typeo
 }
 
 /**
+ * 민간 관련공고의 기존 공개 주소에 쓸 값과 내부 조회용 식별자를 원본 순서대로 읽는다.
+ * @param payload 공고 상세 응답과 민간 관련공고 배열을 포함하는 저장 원본.
+ * @returns 민간 관련공고 배열이 있으면 원본과 조회 키의 목록, 배열이 없으면 undefined.
+ */
+export function getPrivateRelatedNoticeReferences(payload: RecordValue) {
+  // 배열이 없는 응답은 기존 공통 추출기가 다른 원본 형식을 확인한다.
+  const list = privateNoticeResult(payload)?.bidInfoList;
+  if (!Array.isArray(list)) return undefined;
+  // 공개 링크에는 원본 표기와 차수를 보존하고 내부 이동에는 검증된 키를 사용한다.
+  return list.map((item) => {
+    // 민간 응답은 공고번호와 차수를 별도 필드로 전달한다.
+    const { bidPbancNo, bidPbancOrd } = record(item);
+    // 원래 공개 링크의 문자열 변환은 숫자와 문자열에만 적용한다.
+    const original = {
+      number: typeof bidPbancNo === "string" || typeof bidPbancNo === "number" ? String(bidPbancNo) : "",
+      revision: typeof bidPbancOrd === "string" || typeof bidPbancOrd === "number" ? String(bidPbancOrd) : "",
+    };
+    // 내부 조회에는 기존 공고번호 검증과 차수 정규화를 적용한다.
+    const number = g2bNumber(bidPbancNo);
+    const revision = displayValue(bidPbancOrd);
+    // 정상 식별자와 공개 주소용 값을 분리해 원본 주소로 전환할 수 있게 한다.
+    return { original, key: number && revision && /^\d{1,3}$/.test(revision)
+      ? { number, revision: revision.padStart(3, "0") } : undefined };
+  });
+}
+
+/**
  * 상세 응답에 포함된 관련공고 번호를 원본 순서대로 상세 조회 키로 변환한다.
+ * @param payload 관련공고의 번호와 차수를 확인할 상세 원본.
  * @returns 일반 공고의 유효한 번호와 차수 목록. 기타 공고의 관련공고 목록은 별도 형식을 사용한다.
  */
 export function getRelatedNoticeKeys(payload: RecordValue) {
@@ -540,15 +654,11 @@ export function getRelatedNoticeKeys(payload: RecordValue) {
         ? [{ number, revision: revision.padStart(3, "0") }] : [];
     }) : [];
   }
-  const privateList = privateNoticeResult(payload)?.bidInfoList;
-  if (Array.isArray(privateList)) {
-    return privateList.flatMap((item) => {
-      const { bidPbancNo, bidPbancOrd } = record(item);
-      const number = g2bNumber(bidPbancNo);
-      const revision = displayValue(bidPbancOrd);
-      return number && revision && /^\d{1,3}$/.test(revision)
-        ? [{ number, revision: revision.padStart(3, "0") }] : [];
-    });
+  // 민간 원본의 관련공고 목록은 공개 주소용 원본 값과 내부 조회 키를 함께 읽는다.
+  const privateList = getPrivateRelatedNoticeReferences(payload);
+  if (privateList) {
+    // 저장 관계에 사용하던 유효한 식별자만 기존 형태로 반환한다.
+    return privateList.flatMap(({ key }) => key ? [key] : []);
   }
   // 기술용역은 원본 화면에서 관련공고 데이터 목록을 순서대로 렌더링한다.
   // 외자 전용 상세는 관련공고 배열을 공고 맵 안에 제공한다.
@@ -729,7 +839,8 @@ export function getNoticeDisplay(
   const etc = etcNoticeDetail(payload);
   // 같은 응답 맵을 사용하는 기존 통합 자료와 전용 연계기관 화면을 수집 출처로 구분한다.
   if (etc) return documents?.linkedInstitution
-    ? getLinkedInstitutionNoticeSections(etc, displayValue) : etcNoticeSections(etc, getRelatedNoticeKeys(payload));
+    ? [...getLinkedInstitutionNoticeSections(etc, displayValue), movedNoticeRelationSection()]
+    : etcNoticeSections(etc, getRelatedNoticeKeys(payload));
   // 전용 원본이 저장된 MAS 공고는 일반 입찰 상세의 표시 조건을 적용하기 전에 처리한다.
   if (documents?.mas) {
     // 구매공고 본문 아래에 공통 연관정보를 배치하고 기존 추출 결과를 전달한다.
@@ -742,12 +853,8 @@ export function getNoticeDisplay(
   const detail = noticeDetail(payload);
   // 전용 원본을 보유한 카탈로그 공고에서 섹션 순서와 연관정보 위치를 적용한다.
   const catalog = documents?.catalog === true && payload.dlBidPbancM !== undefined;
-  // 예전 일반 상세 저장본은 계속 일반 화면을 사용하고 전용 원본 맵이 있는 저장본만 전환한다.
-  const foreignGoods = documents?.foreignGoods === true && payload.dlBidPbancM !== undefined;
-  // 전용 API로 수집한 리스 저장본은 전용 표시 모델을 사용한다.
-  const lease = documents?.lease === true && payload.dlBidPbancM !== undefined;
-  // 전용 수집이 표시된 비축 자료만 원본 비축 상세로 렌더링한다.
-  const reserve = documents?.reserve === true && payload.dlBidPbancM !== undefined;
+  // 연관정보와 보충 관계 제외 규칙이 같은 전용 저장 원본을 기준으로 동작하도록 한다.
+  const relationType = movedNoticeRelationType(payload, documents);
   const guide = record(payload.dmItemGuidMap);
   const evaluation = record(payload.dmEvlStepMap);
   // 전용 수집 여부를 확인해 과거에 저장된 공사의 일반 상세 표시를 보존한다.
@@ -1205,17 +1312,27 @@ export function getNoticeDisplay(
     return getCatalogNoticeSections(payload, { fields, table, record }, tables, relations);
   }
   // 외자 화면은 일반 섹션 정의 대신 검증한 전용 순서를 사용하고 첨부·제안요청 표를 재사용한다.
-  if (foreignGoods) {
-    return getForeignGoodsNoticeSections(payload, { fields, table, record }, relatedNotices, openingResultPath, tables);
+  if (relationType === "foreignGoods") {
+    // 외자 전용 본문 뒤에 관계 후보를 넘기고 실제 위치는 표시할 섹션을 기준으로 정한다.
+    return [
+      ...getForeignGoodsNoticeSections(payload, { fields, table, record }, openingResultPath, tables),
+      movedNoticeRelationSection(relatedNotices, getForeignGoodsRelationFields(payload)),
+    ];
   }
   // 리스의 장소·금리·품목과 진행현황을 원본 상세 순서로 표시한다.
-  if (lease) {
-    // 기존 첨부파일 표와 개찰결과 주소를 전달해 같은 상세 컴포넌트로 렌더링한다.
-    return getLeaseNoticeSections(payload, { fields, table, record }, relatedNotices, openingResultPath, tables);
+  if (relationType === "lease") {
+    // 기존 첨부와 개찰 결과를 유지하고 관련공고는 연관정보 후보에 전달한다.
+    return [
+      ...getLeaseNoticeSections(payload, { fields, table, record }, openingResultPath, tables),
+      movedNoticeRelationSection(relatedNotices),
+    ];
   }
-  // 비축 전용 섹션에는 공용 파일첨부와 관련공고 및 개찰결과 주소를 전달한다.
-  if (reserve) {
-    return getReserveNoticeSections(payload, { fields, table, record }, relatedNotices, openingResultPath, tables, documents.reserveAttachmentNotice);
+  // 비축 전용 본문과 별도로 관련공고를 연관정보 후보에 전달한다.
+  if (relationType === "reserve") {
+    return [
+      ...getReserveNoticeSections(payload, { fields, table, record }, openingResultPath, tables, documents?.reserveAttachmentNotice),
+      movedNoticeRelationSection(relatedNotices),
+    ];
   }
 
   // 필드 섹션과 표 섹션을 제목으로 합쳐 최종 표시 순서를 적용한다.

@@ -1,13 +1,12 @@
 import { openingResultQuery } from "@/entities/opening-result/model/opening-result";
 import { formatG2bDisplayDate, formatG2bDisplayNumber } from "@/shared/lib/g2b/g2b-display-format";
 import { formatG2bPhone } from "@/shared/lib/g2b-phone";
-import type { fields, getRelatedNoticeKeys, record, table } from "./notice-display";
+import type { fields, record, table } from "./notice-display";
 
 /**
  * 리스 전용 원본을 공고일반부터 입찰진행현황까지 나라장터 순서대로 구성한다.
  * @param payload 상세 본문, 품목 및 진행현황을 포함한 원본 응답.
  * @param builders 공용 필드, 표 및 객체 변환 함수.
- * @param relatedNotices 원본 순서로 확인한 관련공고 목록.
  * @param openingResultPath 조회할 수 있는 개찰결과의 내부 주소를 찾는 함수.
  * @param documents 공용 첨부파일 표시 모델.
  * @returns 조달방식과 업무구분에 맞는 상세 섹션과 표.
@@ -15,7 +14,6 @@ import type { fields, getRelatedNoticeKeys, record, table } from "./notice-displ
 export function getLeaseNoticeSections(
   payload: Record<string, unknown>,
   builders: { fields: typeof fields; table: typeof table; record: typeof record },
-  relatedNotices: ReturnType<typeof getRelatedNoticeKeys>,
   openingResultPath: (key: { number: string; revision: string }) => string | undefined,
   documents: ReturnType<typeof table>[],
 ) {
@@ -78,7 +76,6 @@ export function getLeaseNoticeSections(
     },
     {
       title: "입찰집행 및 진행 정보",
-      relatedNotices,
       fields: fields(display, [
         ["contact", "공고담당자"], ["bidBlffNm", "집행관"],
         ["slprRcptBgngDt", "입찰개시일시"], ["slprRcptDdlnDt", "입찰마감일시"],

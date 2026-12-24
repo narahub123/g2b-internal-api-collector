@@ -123,8 +123,11 @@ test("비축 내자·외자를 전용 수집하고 물품·첨부·연관공고�
       // 전용 화면의 섹션 순서와 물품 행 및 원본에서 숨긴 필드를 확인한다.
       const sections = getNoticeDisplay(notice.payload, notice.documents, () => undefined);
       assert.deepEqual(sections.map(({ title }) => title), [
-        "공고일반", "입찰집행 및 진행 정보", "구매 대상물품", "파일첨부 관련 안내사항", "파일첨부", "입찰진행정보", "입찰진행현황",
+        "공고일반", "입찰집행 및 진행 정보", "구매 대상물품", "파일첨부 관련 안내사항", "파일첨부", "입찰진행정보", "입찰진행현황", "연관정보",
       ]);
+      // 관련공고를 집행 정보에서 제거하고 연관정보 후보에 원본 차수로 전달한다.
+      assert.equal(sections[1].relatedNotices, undefined);
+      assert.deepEqual(sections.at(-1).relatedNotices, [relatedKey]);
       assert.equal(sections[2].rows.length, pages);
       assert.ok(sections[2].rows[0].some(({ value }) => value === "미정"));
       assert.ok(sections[2].rows[0].some(({ value }) => value === "TON"));

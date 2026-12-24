@@ -276,15 +276,6 @@ export function getPrivateNoticeDisplay(
     ["공고기관", detail.grpNm],
     ["공고명", detail.bidPbancNm],
   ]);
-  for (const [index, related] of rows(raw.bidInfoList).entries()) {
-    const bidPbancNo = value(related.bidPbancNo);
-    const bidPbancOrd = value(related.bidPbancOrd);
-    general.fields.push({
-      label: index === 0 ? "관련공고" : undefined,
-      value: bidPbancNo + "-" + bidPbancOrd,
-      href: originalHref("NNBB002_01", { bidPbancNo, bidPbancOrd }),
-    });
-  }
   sections.push(
     general,
     group("입찰 및 계약방법", [

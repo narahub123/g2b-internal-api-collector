@@ -82,13 +82,25 @@ for (const [number, method, label, field, criteria] of [
     const sections = getNoticeDisplay(notice.payload, notice.documents, () => undefined);
     const { NoticeDetail } = require('../../../src/entities/notice/ui/NoticeDetail');
     // 공통 상세를 렌더링하고 최상위 아코디언 제목만 원본 순서로 추출한다.
-    const markup = await renderMarkup(await NoticeDetail({ notice, links: {} }));
+    // 화면 표시 회귀 검증에만 업무 번호를 추가해 수집 요청의 검증 조건을 보존한다.
+    const displayNotice = {
+      ...notice,
+      payload: { ...notice.payload, dlBidPbancM: { ...detail, oderPlanUntyNo: 'PLAN-TEST', bfSpecRegNo: 'SPEC-TEST' } },
+    };
+    const markup = await renderMarkup(await NoticeDetail({ notice: displayNotice, links: {
+      /** @returns 연결된 사전규격이 없음을 뜻하는 undefined. */
+      priorSpecPath: () => undefined,
+    } }));
     const headings = [...markup.matchAll(/<h2\b[^>]*><button\b[^>]*>([^<]+)</g)].map(([, title]) => title);
     // 빈 후보를 제외한 화면 순서와 유형별 안내 노출 조건을 검증한다.
     assert.deepEqual(headings, [
       '공고일반', ...(method === '조020001' ? ['입찰부속서류 제출'] : []),
-      '구매 대상물품', '규격가격동시/2단계경쟁', '입찰진행정보',
+      '연관정보', '구매 대상물품', '규격가격동시/2단계경쟁', '입찰진행정보',
     ]);
+    // 외자 업무 번호는 공고일반에서 제거하고 구매대상물품 앞 영역에 모은다.
+    const [general, relations] = markup.split('>연관정보<');
+    assert.doesNotMatch(general, /PLAN-TEST|SPEC-TEST/);
+    assert.match(relations, /PLAN-TEST[\s\S]*SPEC-TEST/);
     assert.deepEqual(sections[0].fields.find((item) => item.label === label), { label, value: detail[field] });
     // 모델은 원본 데이터 열을 구성하고 렌더러만 No 열과 순번을 출력한다.
     assert.deepEqual(sections.find(({ title }) => title === '구매 대상물품').columns, ['분류', 'HSK번호', '세부품명']);
