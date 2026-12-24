@@ -1,5 +1,8 @@
 import { decodeHTMLStrict } from "entities";
 
+// 민간 상세와 개찰 수집이 같은 네 가지 업무 코드를 사용한다.
+export const privateNoticeBusinessCodes: ReadonlySet<unknown> = new Set(["21", "22", "23", "24"]);
+
 /**
  * 업무 코드가 같은 전용 상세와 개찰 경로를 사용하는 리스 업무인지 판별한다.
  * @param code 나라장터의 원본 조달업무구분 코드.

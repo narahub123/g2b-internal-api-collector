@@ -4,6 +4,7 @@ import {
   groupOpeningResultQueries,
   openingResultQueries,
   resolveOpeningResultEndpoint,
+  type LinkedOpeningIdentity,
   type OpeningResultEntry,
   type OpeningResultNotice,
   type OpeningResultKey,
@@ -12,6 +13,7 @@ import {
 import {
   openingResultDetail,
   openingResultRequest,
+  privateOpeningEndpoint,
   openingResultNoticeRequests,
   openingResultNoticeFromResponse,
   openingResultPriceRequest,
@@ -157,23 +159,43 @@ export async function collectOpeningResult(
       if (!missing.length && !savedReviewTargets.length && !needsNotice && !needsPrice) return;
       return trackCollectionAttempt({ section: "opening-results", ...key, queries }, async (recordFailure, recordSave) => {
         const request = await createG2bSession();
-        const resultPromise = Promise.allSettled(
-          missing.map(async (query) => {
+        // 모든 대상 분류의 조회 결과를 모아 기존 부분 저장 정책에 전달한다.
+        const resultPromise = Promise.allSettled(missing.map(
+          /**
+           * 분류 하나의 실제 경로를 요청하고 검증된 결과에 저장 조건을 붙인다.
+           * @param query 조회 및 재수집에 보존할 분류 조건.
+           * @returns 응답 검증이 끝난 개찰 분류와 기존 적격심사 자료.
+           * @throws 요청이나 응답 검증에 실패할 때.
+           */
+          async function collectDetail(query) {
+            // 현재 작업의 저장 키를 확인한 뒤 실제 조회 유형에 맞는 요청을 구성한다.
             const config = openingResultRequest(key, query);
+            // 민간 상세는 HAR와 같은 상세 기본 메뉴를 사용하고 공통 개찰은 기존 메뉴를 전달한다.
             const payload = await postG2b(
               config.path,
               config.submission,
               config.input,
               request,
-              openingResultMenu,
+              config.endpoint === privateOpeningEndpoint ? undefined : openingResultMenu,
             );
+            // 외부 조회에 사용한 조건을 보존하고 검증에 성공한 원본을 분류에 넣는다.
             const entry: OpeningResultEntry = {
               query,
-              detail: await collectionStep("개찰결과 응답 검증", () =>
-                openingResultDetail(config.endpoint, payload, key, query)),
+              detail: await collectionStep("개찰결과 응답 검증",
+                /**
+                 * 요청에 사용한 식별자로 개찰 응답을 검증한다.
+                 * @returns 저장할 개찰 상세 자료.
+                 * @throws 응답 구조나 공고 식별자가 올바르지 않을 때.
+                 */
+                function validateDetail() {
+                  // 식별자 또는 필수 응답이 다른 자료가 저장되지 않도록 검증한다.
+                  return openingResultDetail(config.endpoint, payload, key, query);
+                }),
             };
+            // 동일 분류의 이미 확보한 적격심사 자료는 새 결과에도 유지한다.
             const previousReview = matchingPrevious(query)?.qualificationReview;
             if (previousReview !== undefined) entry.qualificationReview = previousReview;
+            // 차수별 후속 심사 및 저장 단계에 결과를 전달한다.
             return entry;
           }),
         );
@@ -188,20 +210,40 @@ export async function collectOpeningResult(
             ...outcomes.flatMap((outcome) => outcome.status === "fulfilled" && needsReview(outcome.value)
               ? [outcome.value] : []),
           ];
-          const settled = await Promise.allSettled(targets.map(({ query }) => fetchQualificationReview(query, request)));
+          // 심사 대상의 조회 키를 적용하고 기존 방식대로 각 요청의 성공·실패를 수집한다.
+          const settled = await Promise.allSettled(targets.map(
+            /**
+             * 검증된 심사 대상의 원본 공고번호로 적격심사를 조회한다.
+             * @param entry 적격심사 조회가 필요한 저장 분류.
+             * @returns 적격심사 조회의 완료 또는 실패를 전달하는 작업.
+             */
+            function collectReview({ query }) {
+              // 연계기관은 상세와 같은 자체번호로 조회한다.
+              return fetchQualificationReview({ ...query, ...query.linkedSource }, request);
+            }));
           return { targets, settled };
         });
+        // 공지·가격·심사와 상세 결과의 성공과 실패를 저장 전에 모두 확인한다.
         const [resultOutcome, noticeOutcome, priceOutcome, reviewOutcome] = await Promise.all([
           resultPromise,
           needsNotice
-            ? collectOpeningNotice(key, queries, request).then(
+            // 연계기관 공지사항도 상세와 같은 자체번호와 차수로 찾는다.
+            ? collectOpeningNotice({ ...key, ...queries[0]?.linkedSource }, queries, request).then(
                 (value) => ({ status: "fulfilled" as const, value }),
                 (reason: unknown) => ({ status: "rejected" as const, reason }),
               )
             : Promise.resolve({ status: "skipped" as const }),
           needsPrice && priceQuery
-            ? (async () => {
+            ? (
+              /**
+               * 개찰완료 분류의 가격을 조회한 뒤 응답을 검증한다.
+               * @returns 수집 및 검증이 끝난 예정가격.
+               * @throws 예정가격 요청 또는 검증에 실패할 때.
+               */
+              async function collectPrice() {
+                // 기존 요청 형식과 상세의 실제 조회 키로 예정가격을 요청한다.
                 const config = openingResultPriceRequest(key, priceQuery);
+                // 예정가격 전용 메뉴로 조회하고 정상 응답을 기다린다.
                 const payload = await postG2b(
                   config.path,
                   config.submission,
@@ -209,8 +251,17 @@ export async function collectOpeningResult(
                   request,
                   openingResultPriceMenu,
                 );
-                return collectionStep("예정가격 응답 검증", () =>
-                  openingResultPriceFromResponse(payload, key, priceQuery));
+                // 검증된 가격만 기존 차수별 저장 흐름으로 전달한다.
+                return collectionStep("예정가격 응답 검증",
+                  /**
+                   * 실제 조회 키로 예정가격 응답을 검증한다.
+                   * @returns 기존 저장 흐름에 전달할 예정가격 자료.
+                   * @throws 응답의 필수 필드나 공고 식별자가 일치하지 않을 때.
+                   */
+                  function validatePrice() {
+                    // 상세와 같은 공고 차수·분류의 가격만 저장에 사용한다.
+                    return openingResultPriceFromResponse(payload, key, priceQuery);
+                  });
               })().then(
                 (value) => ({ status: "fulfilled" as const, value }),
                 (reason: unknown) => ({ status: "rejected" as const, reason }),
@@ -341,10 +392,15 @@ export async function collectOpeningGroups(
 /**
  * 공고 원본에서 개찰 조회 조건을 생성하고 아직 필요한 결과를 수집한다.
  * @param payload 공고 식별과 기본 진행현황을 읽을 상세 응답.
- * @param catalogProgress 기존 업무진행 요청으로 확보한 카탈로그 행. 해당 유형에서 조회 실패 시 빈 배열을 전달한다.
+ * @param workProgress 기존 업무진행 요청으로 확보한 행. 재사용 유형에서 조회 실패 시 빈 배열을 전달한다.
+ * @param linkedIdentity 연계기관의 검증된 조회 키와 저장 키.
  * @returns 개찰차수별 결과. 공고 저장 여부는 호출자가 결정한다.
  */
-export function collectNoticeOpeningResults(payload: Record<string, unknown>, catalogProgress?: readonly unknown[]) {
+export function collectNoticeOpeningResults(
+  payload: Record<string, unknown>,
+  workProgress?: readonly unknown[],
+  linkedIdentity?: LinkedOpeningIdentity,
+) {
   // 기존 조회 조건과 차수별 중복 방지 흐름에 상세 또는 업무진행 행을 넘긴다.
-  return collectOpeningGroups(groupOpeningResultQueries(openingResultQueries(payload, catalogProgress)));
+  return collectOpeningGroups(groupOpeningResultQueries(openingResultQueries(payload, workProgress, linkedIdentity)));
 }

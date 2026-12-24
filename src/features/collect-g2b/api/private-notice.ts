@@ -8,7 +8,7 @@ import { postG2b, type G2bRequest } from "./request";
 import type { NoticeAttachmentProgress } from "./notice-attachment-progress";
 
 // 통합검색의 BidPbancP 화면에서 민간공고를 여는 분기와 동일한 코드다.
-export const privateNoticeBusinessCodes: ReadonlySet<unknown> = new Set(["21", "22", "23", "24"]);
+export { privateNoticeBusinessCodes } from "@/shared/lib/g2b/g2b-business";
 
 const submissionPrefix = "FIUA027_01_wframe_popupCnts_bidPbancWfrm_";
 
