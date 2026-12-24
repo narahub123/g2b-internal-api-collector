@@ -108,18 +108,22 @@ export function getMasNoticeSections(
 }
 
 /**
- * 각 심사 구분의 품목 응답으로 별도의 표를 만든다.
- * @param payload 저장한 MAS·MSC 품목 원본을 포함하는 공고 데이터.
+ * 저장된 낙찰방법으로 첫 탭의 이름을 정하고, 심사 구분별 현재 품목 응답으로 표와 탭 가용성을 구성한다.
+ * @param payload 상세 본문과 MAS·MSC 품목 원본을 포함하는 공고 데이터.
  * @param helpers 원본 맵과 표에 사용하는 공통 변환 함수.
  * @returns 원본 탭 순서와 각 탭에서 표시할 품목 표.
  */
 export function getMasItemTables(payload: Record<string, unknown>, helpers: { record: typeof record; table: typeof table }) {
-  // 탭 가용성에는 현재 공고 품목 배열만 사용한다.
+  // 저장된 상세 본문에서 카탈로그계약 코드가 확인되면 첫 탭과 표 제목에 카탈로그를 사용한다.
+  const firstTab = helpers.record(payload.dmItemMap).scsbdMthdCd === "낙030031" ? "카탈로그" : "MAS";
+  // 첫 탭의 가용성에는 첫 심사 구분의 현재 품목 배열만 사용한다.
   const masItems = helpers.record(payload.masItems).dlPbancItemL;
+  // MSC 탭의 가용성에는 두 번째 심사 구분의 현재 품목 배열만 사용한다.
   const mscItems = helpers.record(payload.mscItems).dlPbancItemL;
   // 요청별 결과를 그대로 대응시키고 응답이 같아도 서로의 행에 영향을 주지 않는다.
   return [
-    { tab: "MAS", enabled: Array.isArray(masItems) && masItems.length > 0, data: helpers.table("MAS 신청대상물품",
+    // 첫 표에는 낙찰방법에 맞는 이름과 해당 심사 구분에서 받은 행을 표시한다.
+    { tab: firstTab, enabled: Array.isArray(masItems) && masItems.length > 0, data: helpers.table(`${firstTab} 신청대상물품`,
       masItems, [...itemColumns, ["ctrtNo", "계약번호"]]) },
     { tab: "MSC", enabled: Array.isArray(mscItems) && mscItems.length > 0, data: helpers.table("MSC 신청대상물품",
       mscItems, [...itemColumns, ["mscEtpsRegDmndPgstNm", "업체등록요청상태"], ["ctrtNo", "계약번호"]]) },

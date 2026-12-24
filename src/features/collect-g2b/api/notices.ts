@@ -374,8 +374,8 @@ export async function collectNotice(
   // 동일 공고의 업무진행 낙찰방법을 우선하고 목록·수동 입력으로 전달된 값은 보완용으로 사용한다.
   const routingMethod = (typeof matchingProgress?.scsbdMthdCd === "string" && matchingProgress.scsbdMthdCd.trim()) ||
     metadata?.methodCode || methodCode.trim();
-  // 원본 통합검색은 민간과 기타 다음에 MAS를 선택하고 나머지만 일반 상세로 넘긴다.
-  const mas = !isPrivate && !isEtc && routingMethod === "낙030004";
+  // 연계기관·민간·기타를 먼저 판별한 뒤 다수공급자계약과 카탈로그계약을 MAS 상세로 보낸다.
+  const mas = !isPrivate && !isEtc && (routingMethod === "낙030004" || routingMethod === "낙030031");
   // 민간 공고는 전용 응답과 후속 게시글·첨부에서 사용할 세션을 함께 확보한다.
   const privateSource = isPrivate
     ? await fetchPrivateNotice({ ...key, revision: metadata?.rawRevision ?? key.revision })
