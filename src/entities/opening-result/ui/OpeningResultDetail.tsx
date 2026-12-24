@@ -16,7 +16,7 @@ import {
 } from "../model/opening-result-display";
 
 import { ResultTable, display } from "./ResultTable";
-import { PrivateOpeningResultTable } from "./PrivateOpeningResultTable";
+import { PaginatedOpeningResultTable } from "./PaginatedOpeningResultTable";
 import { QualificationReviewDetail } from "./QualificationReviewDetail";
 import { OpeningResultFieldSection } from "./OpeningResultFieldSection";
 import {
@@ -268,8 +268,8 @@ export function OpeningResultDetail({
                     qualificationReview={qualificationReview}
                   />
                 ) : section.totalCount !== undefined ? (
-                  // 민간 개찰결과목록만 브라우저에 있는 전체 행을 나눠 표시한다.
-                  <PrivateOpeningResultTable table={section.table} totalCount={section.totalCount} />
+                  // 번호형 개찰결과 목록은 브라우저에 있는 전체 행을 나눠 표시한다.
+                  <PaginatedOpeningResultTable table={section.table} totalCount={section.totalCount} />
                 ) : (
                   <ResultTable table={section.table} />
                 )}

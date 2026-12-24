@@ -9,12 +9,12 @@ import { ResultTable } from "./ResultTable";
 const pageSize = 10;
 
 /**
- * 최초 상세에서 받은 민간 개찰결과를 화면 상태로만 페이지 이동한다.
+ * 최초 상세에서 받은 개찰결과를 화면 상태로만 페이지 이동한다.
  * @param props.table 공개 표시값으로만 구성한 전체 행과 열.
  * @param props.totalCount 개찰결과 전체 건수.
  * @returns 전체 건수와 현재 페이지의 행을 표시하는 공통 목록.
  */
-export function PrivateOpeningResultTable({ table, totalCount }: {
+export function PaginatedOpeningResultTable({ table, totalCount }: {
   // 현재 분류에서 이미 조회한 결과다.
   table: DisplayTable;
   // 원본이 보고한 전체 개찰결과 건수다.

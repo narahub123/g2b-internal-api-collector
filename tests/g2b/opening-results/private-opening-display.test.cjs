@@ -4,8 +4,10 @@ const { createElement } = require("react");
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { key, success } = require("../../helpers/g2b-test-fixtures.cjs");
-const { collectPrivateOpeningPages, privateOpeningHasMore } =
-  require("../../../src/features/collect-g2b/api/private-opening-pages");
+const { collectOpeningPages, openingResultHasMore } =
+  require("../../../src/features/collect-g2b/api/opening-result-pages");
+const { privateOpeningEndpoint } =
+  require("../../../src/entities/opening-result/model/opening-result-api");
 const { getOpeningResultDisplay } =
   require("../../../src/entities/opening-result/model/opening-result-display");
 const { OpeningResultDetail } =
@@ -62,16 +64,16 @@ test("민간 목록은 종료가 확인될 때까지 순서대로 수집한다",
   // 빈 배열과 완결된 1페이지는 기존 상세 목록을 그대로 쓴다.
   for (const oobsRsltList of [[], pageRows(1, 2, 2, "N")]) {
     const complete = { ...detail, oobsRsltList };
-    assert.equal(await collectPrivateOpeningPages(complete, query, request), complete);
+    assert.equal(await collectOpeningPages(complete, query, query, privateOpeningEndpoint, request), complete);
   }
   // 세 페이지가 병합되며 초기 목록을 중복하여 넣지 않는다.
-  assert.equal(privateOpeningHasMore(detail), true);
-  const merged = await collectPrivateOpeningPages(detail, query, request);
+  assert.equal(openingResultHasMore(detail.oobsRsltList), true);
+  const merged = await collectOpeningPages(detail, query, query, privateOpeningEndpoint, request);
   assert.deepEqual(requested, [1, 2, 3]);
   assert.equal(merged.oobsRsltList.length, 21);
   assert.equal(merged.oobsRsltList[20].rowNum, 21);
   assert.equal(merged.pbancMap, detail.pbancMap);
-  assert.equal(privateOpeningHasMore(merged), false);
+  assert.equal(openingResultHasMore(merged.oobsRsltList), false);
 });
 
 /** 같은 목록 반복과 종료 전 누락을 분류 실패로 전달한다. */
@@ -91,7 +93,7 @@ test("민간 목록은 누락·중복·충돌 페이지를 저장 결과로 반�
       return success({ result: { oobsRsltList: currentPage === 1 ? first : next } });
     }
     // 오류가 나도 호출자가 가진 이전 상세 배열의 내용은 유지된다.
-    await assert.rejects(collectPrivateOpeningPages(detail, query, request), /민간 개찰결과/);
+    await assert.rejects(collectOpeningPages(detail, query, query, privateOpeningEndpoint, request), /민간 개찰결과/);
     assert.equal(detail.oobsRsltList.length, 10);
   }
 });

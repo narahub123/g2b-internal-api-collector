@@ -103,6 +103,39 @@ function displayTableRows(
 }
 
 /**
+ * 기존 표시 조건의 열만 선택해 클라이언트 목록에 전달할 행을 만든다.
+ * @param rows 서버에서 판별한 결과 행.
+ * @param columns 업무별 조건을 적용한 공개 열.
+ * @returns 화면에 보이는 필드만 포함하는 포맷된 행.
+ */
+function paginatedDisplayRows(rows: Data[], columns: DisplayTable["columns"]): Data[] {
+  // 숨겨진 열의 금액이나 내부 값은 브라우저에 보내지 않는다.
+  return rows.map(
+    /**
+     * 업체 한 행을 허용된 열과 기존 포맷으로 변환한다.
+     * @param row 저장 원본의 업체별 결과.
+     * @returns 공개 열만 담아 페이지 표에 전달할 행.
+     */
+    function projectVisibleColumns(row) {
+      // 원본을 변경하지 않고 표시용 값만 별도 객체에 넣는다.
+      const visible: Data = {};
+      for (const { key } of columns) visible[key] = displayFieldValue(key, row[key]);
+      return visible;
+    });
+}
+
+/**
+ * 저장된 개찰결과의 전체 건수 한 개를 결정한다.
+ * @param rows 표시할 개찰결과 원본 배열.
+ * @returns 유효한 원본 총 건수 또는 배열의 행 수.
+ */
+function openingTotalCount(rows: Data[]) {
+  // 이전 첫 페이지만 저장된 자료는 원본이 제공한 전체 건수를 표시한다.
+  const total = Number(rows[0]?.totCnt);
+  return Number.isSafeInteger(total) && total >= rows.length ? total : rows.length;
+}
+
+/**
  * OnbsRsltAllUsrV-2.js 각 sBid*Box의 공고정보 행 정의.
  * 빈 값의 일반 필드는 표시하지 않되, 정의 자체는 절대 삭제하지 않는다.
  * 조회/선택/안내 행은 값 필드와 구별하여 원본 요소 ID를 보존한다.
@@ -693,8 +726,7 @@ function privateOpeningDisplay(
       return visible;
     });
   // 일부 저장본을 읽어도 원본이 제공한 전체 건수 하나만 표시한다.
-  const total = Number(originals[0]?.totCnt);
-  const totalCount = Number.isSafeInteger(total) && total >= rows.length ? total : rows.length;
+  const totalCount = openingTotalCount(originals);
   sections.push({ kind: "table", title: "개찰결과목록", table: { columns, rows }, totalCount });
   return { status: completed ? "개찰완료" : status, sections };
 }
@@ -768,6 +800,7 @@ export function getOpeningResultDisplay(
     }
   }
 
+  // 기존 재입찰과 개찰완료의 결과 배열·열 구성·섹션 제목을 유지한다.
   const rawRows =
     endpoint === "selectOnbsRsltRbid"
       ? detail.reBidInfo
@@ -777,7 +810,9 @@ export function getOpeningResultDisplay(
   sections.push({
     kind: "table",
     title: endpoint === "selectOnbsRsltRbid" ? "개찰결과" : "목록",
-    table: { rows: displayTableRows(rows, columns), columns },
+    // 공개 열만 넘기고 전체 건수를 지정해 공통 페이지 이동을 적용한다.
+    table: { rows: paginatedDisplayRows(rows, columns), columns },
+    totalCount: openingTotalCount(rows),
   });
   return { status, sections };
 }

@@ -12,6 +12,7 @@ import {
 } from "@/entities/opening-result/model/opening-result";
 import {
   openingResultDetail,
+  openingResultListField,
   openingResultRequest,
   privateOpeningEndpoint,
   openingResultNoticeRequests,
@@ -23,7 +24,7 @@ import {
 import { createG2bSession } from "@/shared/api/g2b/g2b-session";
 import { findMaintenance, throwIfMaintenance } from "@/shared/api/g2b/g2b-maintenance";
 import { postG2b, type G2bRequest } from "./request";
-import { collectPrivateOpeningPages, privateOpeningHasMore } from "./private-opening-pages";
+import { collectOpeningPages, openingResultHasMore } from "./opening-result-pages";
 import { privateNoticeBusinessCodes } from "@/shared/lib/g2b/g2b-business";
 import { collectOnce } from "./collect-once";
 import { trackCollectionAttempt, trackCollectionLookup } from "./collection-attempt";
@@ -149,15 +150,16 @@ export async function collectOpeningResult(
       // 분류와 API 유형이 모두 같은 저장 결과만 수집 완료로 간주한다.
       const missing = queries.filter(
         /**
-         * 미수집 분류와 최근 일부 목록만 저장된 민간 분류를 확인한다.
+         * 미수집 분류와 일부 목록만 저장된 분류를 확인한다.
          * @param query 현재 작업의 분류 조회 조건.
          * @returns 개찰 상세 조회가 필요하면 참.
          */
         function needsDetail(query) {
-          // 기존 분류가 없거나 강제 요청이면 조회하고 민간은 목록 완결도도 확인한다.
+          // 기존 분류가 없거나 강제 요청이면 조회하며, 번호형 API는 목록 완결도도 확인한다.
           const entry = matchingPrevious(query);
-          return force || !entry ||
-            (privateNoticeBusinessCodes.has(query.businessCode) && privateOpeningHasMore(entry.detail));
+          const field = openingResultListField(privateNoticeBusinessCodes.has(query.businessCode)
+            ? privateOpeningEndpoint : resolveOpeningResultEndpoint(query));
+          return force || !entry || Boolean(field && openingResultHasMore(entry.detail[field]));
         });
       const savedReviewTargets = force ? [] : queries.flatMap((query) => {
         const entry = matchingPrevious(query);
@@ -202,11 +204,10 @@ export async function collectOpeningResult(
                   // 식별자 또는 필수 응답이 다른 자료가 저장되지 않도록 검증한다.
                   return openingResultDetail(config.endpoint, payload, key, query);
                 });
-            // 민간 분류는 전 페이지가 완료된 뒤에만 기존 저장 단계에 전달한다.
+            // 번호형 API는 전 페이지가 완료된 뒤에만 기존 분류별 저장 단계에 전달한다.
             const entry: OpeningResultEntry = {
               query,
-              detail: config.endpoint === privateOpeningEndpoint
-                ? await collectPrivateOpeningPages(detail, query, request) : detail,
+              detail: await collectOpeningPages(detail, key, query, config.endpoint, request, openingResultMenu),
             };
             // 동일 분류의 이미 확보한 적격심사 자료는 새 결과에도 유지한다.
             const previousReview = matchingPrevious(query)?.qualificationReview;

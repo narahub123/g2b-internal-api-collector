@@ -15,6 +15,24 @@ export const privateOpeningEndpoint = "selectOobsRsltDetl";
 // 민간 개찰 API의 기본 페이지 크기를 모든 목록 제출에서 고정한다.
 export const privateOpeningPageSize = 10;
 
+// 공통 상세의 원본 기본 목록 크기다.
+export const commonOpeningPageSize = 10;
+
+/**
+ * 상세 API가 페이지별로 반환하는 결과 배열을 찾는다.
+ * @param endpoint 실제 개찰 상세를 조회하는 API.
+ * @returns 목록 필드 이름 또는 페이지 조회가 없는 API의 경우 undefined.
+ */
+export function openingResultListField(endpoint: OpeningResultEndpoint | typeof privateOpeningEndpoint | undefined) {
+  // 유찰·입찰취소와 미지원 유형에는 목록 요청을 추가하지 않는다.
+  if (!endpoint || endpoint === "selectOnbsRsltFbid") return undefined;
+  // 민간과 재입찰은 각각 전용 응답 배열을 사용한다.
+  if (endpoint === privateOpeningEndpoint) return "oobsRsltList";
+  if (endpoint === "selectOnbsRsltRbid") return "reBidInfo";
+  // 나머지 개찰완료 API는 같은 결과 배열 이름을 사용한다.
+  return "successBidInfo";
+}
+
 /**
  * 민간 개찰의 최초 상세 또는 번호가 있는 목록 제출을 구성한다.
  * @param query 공고·공고차수·개찰차수와 분류가 일치하는 조회 조건.
@@ -67,12 +85,14 @@ function sameRevision(value: unknown, expected: string) {
  * 지원하지 않는 유형이나 식별자 불일치는 다른 공고의 데이터가 연결되지 않도록 오류로 처리한다.
  * @param key 조회 대상 공고·공고차수·개찰차수 식별자.
  * @param query 화면에서 선택한 개찰결과 조회 조건.
+ * @param page 번호형 공통 API의 요청 페이지. 최초 조회는 1이다.
  * @returns API 경로, 제출 식별자 및 요청 입력 데이터.
  * @throws 조회 조건 불일치 또는 미지원 API 유형.
  */
 export function openingResultRequest(
   key: OpeningResultKey,
   query: OpeningResultQuery,
+  page = 1,
 ) {
   // 현재 저장 작업이 맡은 공고와 조회 조건이 다르면 외부 요청을 중단한다.
   if (
@@ -92,7 +112,7 @@ export function openingResultRequest(
   const endpoint = resolveOpeningResultEndpoint(query);
   if (!endpoint) throw new Error("지원하지 않는 개찰결과 API 유형입니다.");
   const status = query.status ?? "유찰"; // 기존 저장 자료는 유찰만 존재한다.
-  // 유찰·입찰취소 조회만 페이지 입력 없이 호출하며 나머지 유형은 첫 페이지를 요청한다.
+  // 유찰·입찰취소는 페이지 입력 없이 호출하며 번호형 API는 지정된 페이지를 요청한다.
   const paged = endpoint !== "selectOnbsRsltFbid";
   return {
     endpoint,
@@ -108,7 +128,7 @@ export function openingResultRequest(
         bidPgstCd: status,
         bzmnRegNo: "",
         reOpenPbancYN: "",
-        ...(paged ? { currentPage: 1, recordCountPerPage: "10" } : {}),
+        ...(paged ? { currentPage: page, recordCountPerPage: String(commonOpeningPageSize) } : {}),
       },
     },
   };
