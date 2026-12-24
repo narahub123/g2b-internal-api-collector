@@ -36,15 +36,25 @@ test("MAS 상세는 업무구분 01을 요구하지 않고 두 심사 구분의 
       else process.env.DATABASE_URL = previousUrl;
     });
   }
-  // 동일 품목과 빈 MSC를 각각 수집해 두 화면 상태를 검증한다.
-  for (const emptyMsc of [false, true]) {
+  // 기존 MAS의 동일 품목과 빈 MSC에 더해 카탈로그계약의 전용 표시를 검증한다.
+  for (const [label, emptyMsc, method, tabName] of [
+    ["같은 품목", false, "낙030004", "MAS"],
+    ["빈 MSC", true, "낙030004", "MAS"],
+    ["카탈로그계약", false, "낙030031", "카탈로그"],
+  ]) {
     /**
      * 구형 차수의 요청 흐름과 탭별 응답 보존을 확인한다.
      * @param scenario HTTP 요청 대체를 사례별로 복구하는 컨텍스트.
      */
-    await t.test(emptyMsc ? "빈 MSC" : "같은 품목", async function verifyTabs(scenario) {
-      // 앞자리 0을 유지해야 하는 구형 차수와 상세가 다른 공고번호를 준비한다.
-      const requested = { number: "20160729000", revision: "010" };
+    await t.test(label, async function verifyTabs(scenario) {
+      // 카탈로그계약은 확인된 공고번호와 차수를 사용하고 기존 MAS는 원래 픽스처를 사용한다.
+      const catalog = method === "낙030031";
+      // 현재 차수의 앞자리 0을 요청과 응답에 유지한다.
+      const requested = catalog ? { number: "20210642419", revision: "003" } : { number: "20160729000", revision: "010" };
+      // 다른 차수의 업무진행을 무시하고 관련공고에서는 그 차수를 표시하는지 확인한다.
+      const relatedRevision = catalog ? "002" : "009";
+      // 기존 사례는 공사 업무진행보다 MAS가 우선하는 조건을 유지한다.
+      const progressBusinessCode = catalog ? "03" : "07";
       // 두 탭에서 실제 값이 같아도 독립적으로 표시할 모의 품목이다.
       const item = { dtlsPrnmNm: "모의 세부품명" };
       // 본문·품목 요청 순서와 첨부 두 그룹을 기록한다.
@@ -58,11 +68,11 @@ test("MAS 상세는 업무구분 01을 요구하지 않고 두 심사 구분의 
       mockFetch(scenario, function respond(path, options) {
         // 공통 익명 세션 준비를 처리한다.
         if (path === "/") return session();
-        // 첫 사례는 동일 차수의 MAS 코드를 쓰고, 두 번째는 다른 차수를 제외해 목록 코드로 보완한다.
+        // 동일 차수의 낙찰방법을 우선하고, 빈 MSC 사례는 목록 코드로 보완한다.
         if (path.endsWith("/srchWorkPrgs.do")) return success({
           dlWorkPrgsL: [
-            { bidPbancNo: requested.number, bidPbancOrd: "009", prcmBsneSeCd: "07", scsbdMthdCd: "낙030001" },
-            ...(emptyMsc ? [] : [{ bidPbancNo: requested.number, bidPbancOrd: "010", prcmBsneSeCd: "07", scsbdMthdCd: "낙030004" }]),
+            { bidPbancNo: requested.number, bidPbancOrd: relatedRevision, prcmBsneSeCd: progressBusinessCode, scsbdMthdCd: "낙030001" },
+            ...(emptyMsc ? [] : [{ bidPbancNo: requested.number, bidPbancOrd: requested.revision, prcmBsneSeCd: progressBusinessCode, scsbdMthdCd: method }]),
           ],
         });
         // 각 API가 쓰는 원본 요청 데이터 맵을 검사한다.
@@ -71,10 +81,12 @@ test("MAS 상세는 업무구분 01을 요구하지 않고 두 심사 구분의 
         if (path.endsWith("/selectMasPbancInfoList.do")) {
           // 먼저 조회한 본문과 정규화하지 않은 차수를 기록한다.
           calls.push("본문");
-          assert.equal(input.dlParamM.bidPbancOrd, "010");
+          assert.equal(input.dlParamM.bidPbancOrd, requested.revision);
+          // 상세의 낙찰방법을 저장하고 목록의 보완 값과 독립적으로 표시하는지 확인한다.
           return success({ result1: {
-            bidPbancNo: requested.number, bidPbancOrd: "010", bidPbancNm: "모의 MAS 공고",
-            pbancPstgDt: "2026/12/18 14:15", prcmBsneSeCd: "03", scsbdMthdCd: "낙030004",
+            bidPbancNo: requested.number, bidPbancOrd: requested.revision, bidPbancNm: catalog ? "사무용기기임대서비스" : "모의 MAS 공고",
+            pbancPstgDt: "2026/12/18 14:15", prcmBsneSeCd: "03", scsbdMthdCd: method,
+            ...(catalog ? { scsbdMthdDtlsCrtrNo: "00043" } : {}),
             itemPbancUntyAtchFileNo: group, pbancSpecUntyAtchFileNo: "00000000-0000-0000-0000-000000000002",
           } });
         }
@@ -83,7 +95,7 @@ test("MAS 상세는 업무구분 01을 요구하지 않고 두 심사 구분의 
           // 각 탭의 심사 구분을 기록하고 해당되는 목록을 반환한다.
           const { masSrngPrcsSeCd, ...identity } = input.dlParamM;
           calls.push(masSrngPrcsSeCd);
-          assert.deepEqual(identity, { bidPbancNo: requested.number, bidPbancOrd: "010",
+          assert.deepEqual(identity, { bidPbancNo: requested.number, bidPbancOrd: requested.revision,
             pbancPstgYn: "Y", prcmBsneSeCd: "03", pbancPstgDt: "2026/12/18 14:15" });
           return success({
             dlPbancItemL: emptyMsc && masSrngPrcsSeCd === "마170002" ? [] : [item],
@@ -92,7 +104,7 @@ test("MAS 상세는 업무구분 01을 요구하지 않고 두 심사 구분의 
         }
         // 관련공고 차수를 원본 순서에 맞게 제공한다.
         if (path.endsWith("/selectRelaPbancList.do")) return success({
-          dmParamMap: { relaPbancList: [{ bidPbancNo: requested.number, bidPbancOrd: "009" }] },
+          dmParamMap: { relaPbancList: [{ bidPbancNo: requested.number, bidPbancOrd: relatedRevision }] },
         });
         // 첨부는 같은 테이블에서 서로 다른 원본 컬럼으로 요청한다.
         assert.equal(path, "/fs/fsc/fscb/UntyAtchFile/selectUntyAtchFileList.do");
@@ -105,11 +117,12 @@ test("MAS 상세는 업무구분 01을 요구하지 않고 두 심사 구분의 
           orgnlAtchFileNm: `${input.dlUntyAtchFileM.colNm}.pdf`, scrnIndtYn: "Y", dwnldPrmsYn: "Y",
         }] });
       });
-      // 실제 수집 진입점을 호출한다. 조회 메타데이터에 업무구분을 제공하지 않는다.
+      // 실제 수집 진입점에서 목록의 보완 코드보다 일치하는 업무진행 코드를 우선하는지 확인한다.
       const { notice } = await collectNotice(requested, "낙030001", undefined, {
-        registrationType: "통050002", businessCode: "07", rawRevision: "010",
-        // 공사 업무구분보다 먼저 MAS를 선택하며 두 사례에서 서로 다른 판정값 출처를 검증한다.
-        methodCode: emptyMsc ? "낙030004" : "낙030001",
+        registrationType: "통050002", businessCode: progressBusinessCode, rawRevision: requested.revision,
+        ...(catalog ? { scsbdMthdDtlsCrtrNo: "00043" } : {}),
+        // 빈 MSC 사례만 목록에서 MAS 코드를 공급한다.
+        methodCode: emptyMsc ? method : "낙030001",
       });
       // 본문 검증이 선행되고 두 품목과 두 첨부 출처를 모두 확인한다.
       assert.deepEqual(calls, ["본문", "마170001", "마170002", "ITEM_PBANC_UNTY_ATCH_FILE_NO", "PBANC_SPEC_UNTY_ATCH_FILE_NO"]);
@@ -119,7 +132,7 @@ test("MAS 상세는 업무구분 01을 요구하지 않고 두 심사 구분의 
       assert.deepEqual(notice.payload.result1, notice.payload.dmItemMap);
       assert.deepEqual(notice.payload.masItems.dlMasItemNxtmL, []);
       assert.deepEqual(notice.payload.mscItems.dlMasItemNxtmL, []);
-      assert.deepEqual(getRelatedNoticeKeys(notice.payload), [{ ...requested, revision: "009" }]);
+      assert.deepEqual(getRelatedNoticeKeys(notice.payload), [{ ...requested, revision: relatedRevision }]);
       // 같은 공고차수에 두 번 저장해 두 번째 응답으로 탭별 원본이 갱신되는지 확인한다.
       if (testUrl) {
         // 실제 목록 및 상세에서 쓰는 저장소로 새 응답을 저장한다.
@@ -132,14 +145,17 @@ test("MAS 상세는 업무구분 01을 요구하지 않고 두 심사 구분의 
         assert.deepEqual(saved.payload.masItems, notice.payload.masItems);
         assert.deepEqual(saved.payload.mscItems, notice.payload.mscItems);
       }
-      // 실제 화면 모델에도 응답별 행을 독립적으로 유지한다.
+      // 화면 모델의 두 탭이 각각의 제목과 행 수를 유지하는지 확인한다.
       const tabs = getMasItemTables(notice.payload, { record, table });
-      assert.deepEqual(tabs.map(({ tab, data }) => [tab, data.rows.length]), [["MAS", 1], ["MSC", emptyMsc ? 0 : 1]]);
+      assert.deepEqual(tabs.map(({ tab, data }) => [tab, data.title, data.rows.length]),
+        [[tabName, `${tabName} 신청대상물품`, 1], ["MSC", "MSC 신청대상물품", emptyMsc ? 0 : 1]]);
       assert.deepEqual(getNoticeDisplay(notice.payload, notice.documents, () => undefined).map(({ title }) => title),
         ["구매공고", "규격서", "공고서", "신청안내", "신청대상물품", "연관정보"]);
       // 실제 상세 렌더링에서 두 탭의 레이블과 그룹별 다운로드 경로를 확인한다.
       const html = await renderMarkup(await NoticeDetail({ notice, links: { noticePath: () => undefined } }));
-      assert.match(html, /role="tab"[^>]*>MAS</);
+      assert.match(html, new RegExp(`role="tab"[^>]*>${tabName}<`));
+      // 공용 표가 제목을 접근성 이름으로 전달하는지 확인한다.
+      assert.match(html, new RegExp(`<table\\b[^>]*aria-label="${tabName} 신청대상물품"`));
       assert.match(html, /role="tab"[^>]*>MSC</);
       assert.match(html, /\/attachments\/1\?source=mas-specification/);
       assert.match(html, /\/attachments\/1\?source=mas-notice/);
