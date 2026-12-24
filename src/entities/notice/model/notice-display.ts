@@ -76,7 +76,7 @@ export function movedNoticeRelationSection(
   relationFields: ReturnType<typeof fields> = [],
 ) {
   // 계약이나 보충 링크만 있는 공고도 표시 여부를 공통 본문에서 판정한다.
-  return { title: relatedNoticeSectionTitle, fields: relationFields, relatedNotices, moveRelations: true };
+  return { title: relatedNoticeSectionTitle, fields: relationFields, relatedNotices };
 }
 
 /**

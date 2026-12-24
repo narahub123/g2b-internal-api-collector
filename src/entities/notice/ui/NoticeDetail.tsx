@@ -32,7 +32,6 @@ import {
   getNoticeDisplay,
   getPrivateRelatedNoticeReferences,
   movedNoticeRelationSection,
-  movedNoticeRelationType,
   relatedNoticeSectionTitle,
 } from "../model/notice-display";
 import { getPrivateNoticeAttachmentFiles, getPrivateNoticeDisplay } from "../model/private-notice-display";
@@ -169,14 +168,17 @@ function uniqueRelationEntries<T extends NumberWithRevision>(entries: readonly T
 }
 
 /**
- * 새 연관정보를 화면에 표시되는 기준 섹션 앞에 삽입한다.
+ * 연관정보를 화면에 표시되는 기준 섹션 앞에 삽입한다.
  * @param sections 빈 섹션을 제외하고 실제로 표시할 상세 목록.
- * @returns 새 연관정보 위치만 조정한 표시 목록.
+ * @param applyPlacement 일반용역 외자를 제외한 공고의 공통 배치 적용 여부.
+ * @returns 연관정보 위치를 조정한 표시 목록 또는 기존 표시 목록.
  */
-function placeMovedRelations<T extends { title: string; section: object }>(sections: T[]) {
-  // 전용 후보가 없거나 내용이 없어 숨겨진 상세는 계산된 순서를 사용한다.
-  const relations = sections.find(({ section }) => "moveRelations" in section);
-  // 기존 상세와 빈 연관정보에서는 삽입할 영역이 없으므로 여기서 끝낸다.
+function placeNoticeRelations<T extends { title: string }>(sections: T[], applyPlacement: boolean) {
+  // 일반용역 외자의 기존 표시 순서를 유지한다.
+  if (!applyPlacement) return sections;
+  // 기존 상세와 전용 상세에서 실제로 표시하는 연관정보를 같은 제목으로 찾는다.
+  const relations = sections.find(({ title }) => title === relatedNoticeSectionTitle);
+  // 표시할 연관정보가 없으면 기존 순서로 반환한다.
   if (!relations) return sections;
   // 항목 자체를 분리한 뒤 다른 섹션의 순서를 보존한다.
   const body = sections.filter((section) => section !== relations);
@@ -225,8 +227,11 @@ export async function NoticeDetail({
   /** 조회 대상 공고의 현장설명일시 값 옆에 표시하는 참가조회 버튼이다. */
   briefingParticipationAction?: ReactNode;
 }) {
-  // 새 연관정보 대상에서 계약의 같은 업무 식별자는 상세 주소 조회 전에 한 번만 남긴다.
-  const movedRelations = movedNoticeRelationType(notice.payload, notice.documents);
+  // 원본의 업무구분을 우선 확인하고 누락되면 저장된 업무구분을 사용한다.
+  const detail = noticeDetail(notice.payload);
+  const businessCode = displayValue(detail.prcmBsneSeCd)?.trim() ?? notice.businessCode?.trim();
+  // 일반용역 외자(04)를 제외한 공고에 공통 배치와 내부 중복 제거를 적용한다.
+  const applyRelationPolicy = businessCode !== "04";
   // 계약요청은 연관정보에서 계약현황과 별도 업무로 표시한다.
   const contractRequests = notice.contractRequests ?? [];
   // 계약현황 원본도 수집 순서를 유지하며 저장된 목록이 없으면 빈 목록을 사용한다.
@@ -234,7 +239,7 @@ export async function NoticeDetail({
   const contractLinks = [
     {
       label: "계약요청",
-      links: await Promise.all((movedRelations ? uniqueRelationEntries(contractRequests) : contractRequests).map(async (key) => ({
+      links: await Promise.all((applyRelationPolicy ? uniqueRelationEntries(contractRequests) : contractRequests).map(async (key) => ({
         ...key,
         text: `${key.number} / ${key.revision}`,
         href: await links.contractRequestPath(key),
@@ -242,7 +247,7 @@ export async function NoticeDetail({
     },
     {
       label: "계약현황",
-      links: await Promise.all((movedRelations ? uniqueRelationEntries(contracts) : contracts).map(async (key) => ({
+      links: await Promise.all((applyRelationPolicy ? uniqueRelationEntries(contracts) : contracts).map(async (key) => ({
         ...key,
         text: `${key.number} / ${key.revision}`,
         href: await links.contractPath(key),
@@ -358,7 +363,6 @@ export async function NoticeDetail({
   const proposalPdfBySeq = new Map(proposalFiles.map((file) => [file.seq,
     file.attachmentSeq ? previewLookup?.("proposal", file.attachmentGroup, file.attachmentSeq) : undefined,
   ]));
-  const detail = noticeDetail(notice.payload);
   // 상단 제목과 공고일반이 상태 순서와 빨간색 표시를 함께 사용한다.
   const titleHighlights = getNoticeTitleHighlights(notice);
   // 상태가 없으면 제목에 보조 요소를 넣지 않고 공고명 본문만 표시한다.
@@ -369,8 +373,13 @@ export async function NoticeDetail({
   // 공지사항 컴포넌트와 같은 원본 목록으로 최상위 표시 여부를 결정한다.
   const showPosts = posts && noticePostRows(posts.list).length > 0;
   // 계약과 보충 관계가 함께 들어갈 섹션을 한 곳만 선택한다.
-  const supplementalTarget = sections.find(({ title }) => title === relatedNoticeSectionTitle);
-  // 병합할 대상이 없을 때만 기존 위치의 별도 연관정보 영역을 사용한다.
+  const modeledRelationSection = sections.find(({ title }) => title === relatedNoticeSectionTitle);
+  // 보충 링크만 표시하던 화면도 공통 배치가 적용되는 경우에는 본문 후보에 포함한다.
+  const supplementalSection = !modeledRelationSection && applyRelationPolicy && supplementalRelations
+    ? movedNoticeRelationSection() : undefined;
+  // 원본 연관정보 또는 보충 링크 전용 후보에 링크를 한 번만 넣는다.
+  const supplementalTarget = modeledRelationSection ?? supplementalSection;
+  // 공통 배치에서 제외된 화면의 보충 링크는 기존 위치에 둔다.
   const standaloneRelations = supplementalTarget ? undefined : supplementalRelations;
   // 수집 실패 문구는 파일이 남았는지와 관계없이 기존 상태 정보로 구성한다.
   const documentFailures = notice.documents?.unavailable?.map((kind) => ({
@@ -398,13 +407,15 @@ export async function NoticeDetail({
     ]),
   );
   // 유형별 표시 모델에 관계와 첨부의 실제 표시 상태를 더한 뒤 최상위 본문을 판정한다.
-  const visibleSections = placeMovedRelations(sections.map((section) => {
+  const sectionCandidates = supplementalSection ? [...sections, supplementalSection] : sections;
+  // 실제로 보이는 섹션만 남긴 뒤 연관정보의 기준 위치를 찾는다.
+  const visibleSections = placeNoticeRelations(sectionCandidates.map((section) => {
     // 제목은 원본 순서를 유지하면서 관계 및 문서 분기를 찾는 데 사용한다.
     const { title } = section;
     // 보충 링크를 병합한 결과를 판정과 렌더링에서 함께 사용한다.
     const supplemental = section === supplementalTarget ? supplementalRelations : undefined;
     // 계약 링크도 선택된 관계 섹션에 한 번만 표시한다.
-    const contracts = section === supplementalTarget ? contractLinks : [];
+    const contracts = section === modeledRelationSection ? contractLinks : [];
     // 관련공고가 실제 본문에 들어가는 경우에만 링크 키를 사용한다.
     const relatedNotices = "fields" in section && "relatedNotices" in section ? section.relatedNotices : undefined;
     // 민간 원본 링크는 전용 연관정보 섹션의 표시 근거로만 사용한다.
@@ -445,7 +456,7 @@ export async function NoticeDetail({
     return ("note" in section && typeof section.note === "string" && hasNoticeContent(section.note, true)) ||
       (fileKind ? Boolean(files.length || fileFailure || (fileKind === "proposal" && proposalEvaluationRows.length)) :
         hasNoticeTableContent(section));
-  }));
+  }), applyRelationPolicy);
   // 섹션에 표시하지 않는 실패만 아코디언 위에 남겨 같은 안내를 두 번 출력하지 않는다.
   const standaloneFailures = documentFailures.filter((failure) =>
     // MAS 품목공고 첨부 조회 실패는 원본 공고서 영역에 표시한다.
@@ -506,7 +517,8 @@ export async function NoticeDetail({
           const relatedLinks = [...contracts];
           // 같은 섹션에 표시할 원본 관련공고와 민간 원본의 공개 주소를 공통 링크 목록으로 구성한다.
           const references = privateNotices.length ? privateNotices :
-            ("moveRelations" in section ? uniqueRelationEntries(relatedNotices ?? []) : relatedNotices ?? [])
+            (applyRelationPolicy && title === relatedNoticeSectionTitle
+              ? uniqueRelationEntries(relatedNotices ?? []) : relatedNotices ?? [])
               .map((key) => ({ ...key, key, original: undefined }));
           // 화면별 상세 조회가 주소를 반환하지 못하면 유형에 맞는 공개 원본으로 연결한다.
           if (references.length) {

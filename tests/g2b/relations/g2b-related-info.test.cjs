@@ -56,6 +56,59 @@ test('일반 공고는 빈 후보를 숨기면서 연관정보 위치와 특수 
   }
 });
 
+/**
+ * 기존 일반 상세의 보충 전용 섹션과 기존 관련공고의 공통 정책 적용 여부를 검증한다.
+ * @returns 일반 공고와 일반용역 외자의 섹션 순서 및 관련공고 차수 검증을 마치면 완료된다.
+ */
+test('기존 공고에도 연관정보 공통 정책을 적용하고 일반용역 외자는 제외한다', async function verifySharedRelationPolicy() {
+  // 공통 상세에 원본 구매 품목과 보충 링크를 전달해 표시 위치를 확인한다.
+  const { NoticeDetail } = require('../../../src/entities/notice/ui/NoticeDetail');
+  const { createElement } = require('react');
+  // 같은 관련공고 차수는 중복으로, 다른 차수는 별개 대상으로 제공한다.
+  const relatedNumber = 'R26BK01815046';
+  // 원본 업무구분이 없을 때 저장된 업무구분으로 제외 유형을 판별하는 경우도 확인한다.
+  for (const [sourceCode, savedCode] of [['01', undefined], ['04', undefined], [undefined, '04']]) {
+    // 일반용역 외자는 종전의 표시 순서와 중복 표시를 기대한다.
+    const excluded = (sourceCode ?? savedCode) === '04';
+    // 보충 링크만 있는 경우와 기존 관련공고 섹션이 있는 경우를 같은 화면에서 비교한다.
+    for (const hasRelatedNotices of [false, true]) {
+      // 품목이 실제로 표시되도록 두 상세에 같은 값을 넣는다.
+      const notice = {
+        number: 'R26BK01815045', revision: '000', title: '공고', businessCode: savedCode,
+        payload: {
+          dmItemMap: {
+            bidPbancNm: '공고', prcmBsneSeCd: sourceCode,
+            relaPbancNo: hasRelatedNotices
+              ? `${relatedNumber}-001,${relatedNumber}-001,${relatedNumber}-002` : undefined,
+          },
+          dmItemItemList: [{ dtlsPrnmNm: '구매 품목' }],
+        },
+      };
+      // 관련공고 내부 링크를 사용할 수 있도록 차수별 주소를 전달한다.
+      const markup = await renderMarkup(await NoticeDetail({
+        notice,
+        supplementalRelations: createElement('a', { href: '/supplemental' }, '보충 링크'),
+        links: {
+          /**
+           * 같은 공고의 다른 차수를 검증할 주소를 구성한다.
+           * @param key 관련공고 번호와 차수.
+           * @returns 해당 차수의 상세 주소.
+           */
+          noticePath: ({ revision }) => `/notice/${revision}`,
+        },
+      }));
+      // 제외 대상의 보충 전용 영역은 기존처럼 구매 품목 뒤에 표시한다.
+      const headings = [...markup.matchAll(/<h2\b[^>]*><button\b[^>]*>([^<]+)/g)].map(([, title]) => title);
+      assert.deepEqual(headings.slice(-2), excluded && !hasRelatedNotices
+        ? ['구매대상물품', '연관정보'] : ['연관정보', '구매대상물품']);
+      // 보충 링크는 그대로 보존하고 적용 대상의 연관정보에서만 같은 차수를 제거한다.
+      assert.match(markup, /href="\/supplemental"/);
+      assert.equal([...markup.matchAll(/href="\/notice\/001"/g)].length, hasRelatedNotices ? (excluded ? 2 : 1) : 0);
+      assert.equal([...markup.matchAll(/href="\/notice\/002"/g)].length, hasRelatedNotices ? 1 : 0);
+    }
+  }
+});
+
 test('코드 99는 요청 번호와 일치하는 사전규격 상세만 저장한다', async (t) => {
   const number = 'TESTSPEC99';
   let detail = { bfSpecRegNo: number, bfSpecNm: '사전규격 테스트' };
