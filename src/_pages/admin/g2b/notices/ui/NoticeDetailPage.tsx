@@ -74,12 +74,11 @@ export async function NoticeDetailPage({ params }: { params: Promise<NoticeKey> 
     ...(notice.contractRequests ?? []).map(contractRequestPath),
     ...(orderPlanNumber ? [orderPlanPath(orderPlanNumber)] : []),
     ...(spec ? [priorSpecPath(spec)] : []),
-    // 카탈로그에는 입찰진행현황 링크가 없으므로 저장된 개찰결과는 연관정보에서 표시한다.
-    ...(!notice.documents?.catalog ? [openingResultPath(key)] : []),
   ];
   // 이미 묶음 조회한 관련 공고는 원본을 다시 읽지 않고 링크 여부를 정한다.
   const relatedNotices = new Map(relations.filter(({ section }) => section === "notices")
     .map((relation) => [noticePath({ number: relation.number, revision: relation.revision ?? "" }), relation.available]));
+  // 저장된 개찰결과는 입찰진행현황의 표시 여부와 관계없이 연관정보에 제공한다.
   // 추가 항목이 없으면 공고 상세에 새 관계 영역을 만들지 않는다.
   const supplementalRelations = WorkRelationLinks({ inline: true, relations, existingPaths });
   // 일반 사용자 상세와 같은 원본 조건을 충족할 때 기존 Dialog를 현장설명일시 옆에 연결한다.

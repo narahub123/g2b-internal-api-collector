@@ -49,7 +49,7 @@ test('일반 공고는 빈 후보를 숨기면서 연관정보 위치와 특수 
     }));
     // 병합 대상 유무에 따른 섹션 위치와 빈 후보, 실패 안내를 확인한다.
     const headings = [...markup.matchAll(/<h2\b[^>]*><button\b[^>]*>([^<]+)</g)].map(([, title]) => title);
-    assert.deepEqual(headings, related.bfSpecRegNo ? ['공고일반', '연관정보'] : ['연관정보', '공고일반']);
+    assert.deepEqual(headings, ["공고일반", "연관정보"]);
     assert.match(markup, /href="\/related"/);
     assert.match(markup, /파일첨부를 가져오지 못했습니다/);
     assert.doesNotMatch(markup, /공개시각|조회된 내역이 없습니다/);

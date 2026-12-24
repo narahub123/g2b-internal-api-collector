@@ -316,7 +316,7 @@ async function collectNoticeBaseAmount(
 
 /**
  * 통합검색 진입 유형을 먼저 선택하고 일반 상세에서 필요한 기준번호를 보완한 뒤 상세, 문서와 계약 연결을 수집한다.
- * 일반 공고는 공지사항, 발주계획, 사전규격과 개찰결과도 수집한다.
+ * 일반 공고의 부가 자료를 수집하고 카탈로그·민간·연계기관은 업무진행 응답에서 개찰 조회 대상을 찾는다.
  * 일반 부가 조회 오류는 허용하며, 점검을 확인하면 공고 행을 저장할 호출자에게 오류를 전달한다.
  * 사전규격 상세 조회 불가 응답은 공고의 표시 상태로 반환한다.
  * 독립적으로 완료된 관련 자료는 저장될 수 있다.
@@ -347,7 +347,7 @@ export async function collectNotice(
   const requestKey = unified ? {
     number: unified.linkedInstitutionSourceNumber || key.number, revision: unified.rawRevision,
   } : key;
-  // 개찰 조회를 건너뛰는 유형이 확정된 경우를 제외하고, 업무진행 HTTP 요청과 보조 연결 준비를 겹친다.
+  // 일반 상세 경로는 업무진행 HTTP 요청과 보조 연결 준비를 겹친다.
   if (!unified && metadata?.businessCode !== etcNoticeBusinessCode) prepareNoticeLookupConnection();
   const workProgress = await fetchWorkProgress(requestKey).catch((error) => {
     const maintenance = findMaintenance(error);
@@ -550,6 +550,11 @@ export async function collectNotice(
     }
     return row;
   }) : workProgress;
+  // 연계기관 전용 상세의 자체번호와 목록의 원본 차수를 조회 키로 사용하고 현재 공고의 저장 키를 보존한다.
+  const linkedOpeningIdentity = linkedInstitutionKey && typeof detail.bidPbancUntyNo === "string" &&
+    detail.bidPbancUntyNo.trim() &&
+    (!unified?.linkedInstitutionSourceNumber || unified.linkedInstitutionSourceNumber === detail.bidPbancUntyNo)
+    ? { source: { ...requestKey, number: detail.bidPbancUntyNo }, storage: key } : undefined;
   // 기존 큐 후보에 참여하는 출처만 기다리고 규격서 전용 다운로드와 개찰·계약 조회는 별도로 진행한다.
   const baseAmountApplies = !isEtc && !privateSource && noticeBaseAmountRows(payload).length > 0;
   const parts: NoticeAttachmentPart[] = ["body", "proposal", "posts", "private-posts"];
@@ -595,9 +600,13 @@ export async function collectNotice(
         })
       : progress ? progress.observe("proposal", undefined) : proposalRequest,
     linkedRows ? collectNoticeContractLinks(key, linkedRows, recordFailure) : undefined,
-    // 카탈로그는 상세에 입찰진행현황이 없으므로 최초 업무진행 조회를 재사용한다.
-    mas || isEtc ? { targetRevisions: [], succeededRevisions: [], failures: [] }
-      : collectNoticeOpeningResults(payload, catalog ? workProgress ?? [] : undefined),
+    // MAS와 일반 기타 공고는 기존 제외를 유지하고 카탈로그·민간·연계기관은 업무진행 결과를 재사용한다.
+    mas || (isEtc && !linkedOpeningIdentity) ? { targetRevisions: [], succeededRevisions: [], failures: [] }
+      : collectNoticeOpeningResults(
+        payload,
+        catalog || privateSource || linkedOpeningIdentity ? workProgress ?? [] : undefined,
+        linkedOpeningIdentity,
+      ),
     progress ? progress.observe("posts", postsRequest) : postsRequest,
     orderPlanLookupNumber ? collectOrderPlan(orderPlanLookupNumber, false, { fromNotice: true }) : undefined,
     priorSpecNumber ? collectPriorSpec(priorSpecNumber) : undefined,

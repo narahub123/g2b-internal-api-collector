@@ -6,7 +6,7 @@ import { Accordion } from "@/shared/ui/accordion";
 import { DetailAccordionSection } from "@/shared/ui/g2b/DetailAccordionSection";
 import { DetailTitle } from "@/shared/ui/g2b/DetailTitle";
 import { DetailInterest } from "@/features/g2b-interest/DetailInterest";
-import type { G2bBusiness } from "@/shared/lib/g2b/g2b-business";
+import { privateNoticeBusinessCodes, type G2bBusiness } from "@/shared/lib/g2b/g2b-business";
 import { type OpeningResult } from "../model/opening-result";
 import {
   getOpeningResultDisplay,
@@ -16,6 +16,7 @@ import {
 } from "../model/opening-result-display";
 
 import { ResultTable, display } from "./ResultTable";
+import { PaginatedOpeningResultTable } from "./PaginatedOpeningResultTable";
 import { QualificationReviewDetail } from "./QualificationReviewDetail";
 import { OpeningResultFieldSection } from "./OpeningResultFieldSection";
 import {
@@ -181,11 +182,31 @@ export function OpeningResultDetail({
     );
   });
 
+  // 민간 공지는 API가 실제 게시글 번호를 제공할 때만 본문 요약을 표시한다.
+  const privateNotices = new Map<string, string>();
+  for (const { results: entries } of results) {
+    for (const { query, detail } of entries) {
+      if (!privateNoticeBusinessCodes.has(query.businessCode)) continue;
+      const notice = detail.noceMap;
+      if (!notice || typeof notice !== "object" || !("pstNo" in notice)) continue;
+      const number = display(notice.pstNo).trim();
+      const summary = "bulkPstCn" in notice ? display(notice.bulkPstCn).trim() : "";
+      if (!number || !summary) continue;
+      // 문자 경계를 유지하며 원본 화면과 같은 UTF-8 100바이트까지 보여준다.
+      let excerpt = "";
+      for (const character of summary) {
+        if (Buffer.byteLength(excerpt + character, "utf8") > 100) break;
+        excerpt += character;
+      }
+      privateNotices.set(number, excerpt === summary ? excerpt : excerpt + "...");
+    }
+  }
   // 공지사항은 개찰결과 섹션보다 앞에 배치하며, 같은 게시글은 한 번만 표시한다.
   const notices = Array.from(
     new Map(
       results
         .flatMap((result) => (result.notice ? [result.notice] : []))
+        .filter((notice) => !privateNotices.has(notice.pstNo))
         .map((notice) => [`${notice.bbsNo}/${notice.pstNo}`, notice] as const),
     ).values(),
   );
@@ -206,10 +227,14 @@ export function OpeningResultDetail({
         actions={actions}
       />
       {/* 공지사항이 없는 경우에는 제목과 빈 영역도 생성하지 않는다. */}
-      {notices.length > 0 && (
+      {(notices.length > 0 || privateNotices.size > 0) && (
         <dl className="grid gap-2 border-t pt-4  pl-4 -mb-2 text-sm sm:grid-cols-[10rem_minmax(0,1fr)]">
           <dt className="font-medium">공지사항</dt>
           <dd className="grid min-w-0 gap-2">
+            {/* 민간 공지의 공개 요약은 게시글 번호로 중복을 제거해 표시한다. */}
+            {Array.from(privateNotices, ([number, summary]) => (
+              <p key={number} className="wrap-anywhere whitespace-pre-wrap">{summary}</p>
+            ))}
             {/* 중복을 제거한 공지사항의 등록 시각과 게시글 제목을 표시한다. */}
             {notices.map((notice) => (
               <p
@@ -242,6 +267,9 @@ export function OpeningResultDetail({
                     priceSections={priceSections}
                     qualificationReview={qualificationReview}
                   />
+                ) : section.totalCount !== undefined ? (
+                  // 번호형 개찰결과 목록은 브라우저에 있는 전체 행을 나눠 표시한다.
+                  <PaginatedOpeningResultTable table={section.table} totalCount={section.totalCount} />
                 ) : (
                   <ResultTable table={section.table} />
                 )}

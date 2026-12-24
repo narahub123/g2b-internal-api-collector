@@ -367,6 +367,203 @@ test("카탈로그 개찰 조건은 동일 공고의 유효한 업무진행 행�
 const catalogPostgresUrl = process.env.G2B_POSTGRES_TEST_URL;
 const { createPostgresTestDatabase } = require("../../helpers/postgres-test-database.cjs");
 
+/** 민간 전용 응답은 빈 배열을 허용하고 필수 배열 누락과 다른 공고 식별자를 거절한다. */
+test("민간 개찰결과의 필수 배열과 공고 식별자를 검증한다", function verifyPrivateOpeningResponse() {
+  // 요청한 공고와 분류에 속하는 빈 응답을 준비한다.
+  const { openingResultDetail } = require("../../../src/entities/opening-result/model/opening-result-api");
+  const target = { ...key, openingRevision: "001" };
+  const query = { ...target, classification: "1", businessCode: "22" };
+  const pbancMap = { bidPbancNo: key.number, bidPbancOrd: 0, bidPrgrsOrd: 1, bidClsfNo: 1 };
+  const result = { pbancMap, noceMap: {}, grdLisList: [], oobsRsltList: [] };
+  // 응답 목록이 비어 있어도 결과를 보존한다.
+  const detail = openingResultDetail("selectOobsRsltDetl", { result }, target, query);
+  assert.deepEqual([detail.grdLisList, detail.oobsRsltList], [[], []]);
+  // 필수 배열 중 하나가 없거나 객체로 바뀌면 거절한다.
+  for (const field of ["grdLisList", "oobsRsltList"]) {
+    for (const value of [undefined, {}]) {
+      assert.throws(() => openingResultDetail("selectOobsRsltDetl", {
+        result: { ...result, [field]: value },
+      }, target, query), new RegExp(field));
+    }
+  }
+  // 공고·개찰차수 또는 분류가 다른 자료를 저장하지 않는다.
+  for (const identity of [{ bidPbancNo: "other" }, { bidPbancOrd: 9 }, { bidPrgrsOrd: 2 }, { bidClsfNo: 3 }]) {
+    assert.throws(() => openingResultDetail("selectOobsRsltDetl", {
+      result: { ...result, pbancMap: { ...pbancMap, ...identity } },
+    }, target, query), /요청한 민간 개찰결과가 아닙니다/);
+  }
+});
+
+/** 민간과 연계기관의 개찰 요청, 저장 및 관계 연결을 실제 PostgreSQL에서 확인한다. */
+test("민간과 연계기관은 최초 업무진행 응답으로만 개찰결과를 수집한다", { skip: !catalogPostgresUrl }, async function verifyOpeningCollection(t) {
+  // 이 테스트에만 마이그레이션이 적용된 독립 DB를 지정한다.
+  const localUrl = await createPostgresTestDatabase(t, catalogPostgresUrl);
+  const previousUrl = process.env.DATABASE_URL;
+  process.env.DATABASE_URL = localUrl;
+  const { closeG2bDatabase, getG2bDatabase, getG2bRepository } = require("../../../src/server/g2b/repository");
+  const { openWorkRelations } = require("../../../src/server/g2b/repository/work-relations");
+  const { executeNoticeJob } = require("../../../src/features/collect-g2b/api/collect-and-save-notice");
+  const { collectOpeningResult } = require("../../../src/features/collect-g2b/api/opening-results");
+  // 케이스마다 다른 저장 공고를 사용하며 연계기관에는 자체번호와 별도 통합번호를 제공한다.
+  const cases = ["21", "22", "23", "24", "01"].map((businessCode, index) => ({
+    businessCode, number: `R26B${businessCode === "01" ? "M" : "K"}0000001${index}`, revision: "000",
+  }));
+  // 각 케이스의 요청 횟수와 식별자를 외부 응답 대체 함수에서 검사한다.
+  let scenario;
+  let progressCalls = 0;
+  let openingCalls = 0;
+  // 민간 목록 제출은 상세 요청과 별도로 세고 후속 응답 실패를 재현한다.
+  let listPages = [];
+  let failOpeningPage = false;
+  /**
+   * 수집에 필요한 나라장터 응답을 외부 연결 없이 제공한다.
+   * @param path 요청 경로.
+   * @param options 요청 본문 및 헤더.
+   * @returns 요청 유형에 맞는 모의 HTTP 응답.
+   */
+  mockFetch(t, function respond(path, options) {
+    // 상세에 진행행이 있는 경우에도 업무진행의 유효한 행만 요청에 사용해야 한다.
+    const { detail, progress, source, rawRevision, linked } = scenario;
+    if (path === "/") return session();
+    if (path.endsWith("/srchWorkPrgs.do")) {
+      // 업무진행은 현재 공고 수집에서 한 번만 조회한다.
+      progressCalls++;
+      const { workBizNo, workBizOrd } = JSON.parse(options.body).dlWorkParamM;
+      assert.deepEqual([workBizNo, workBizOrd], [source, rawRevision]);
+      return success({ dlWorkPrgsL: [
+        progress, progress,
+        { ...progress, bidPrgrsOrd: 2, bidPgst: "입160003" },
+        { ...progress, bidPrgrsOrd: 3, bidClsfNo: "" },
+        { ...progress, bidPrgrsOrd: 4, bidPbancNo: "다른 공고" },
+        { ...progress, bidPrgrsOrd: 5, bidClsfYn: "Y" },
+        { ...progress, bidPrgrsOrd: 6, prcmBsneSeCd: "09" },
+      ] });
+    }
+    // 공고 상세 및 부가 공지 조회는 기존의 성공 응답 구조를 유지한다.
+    if (path.endsWith("/selectBidPbancDetl.do")) return success({
+      result: { bidPbancMap: detail },
+      dlBidBasePgstL: [{ ...progress, bidPrgrsOrd: 7, bidPgstCd: "입160005" }],
+    });
+    if (path.endsWith("/selectLinkInstBidPbancDtl.do")) return success({ dlUntyBidPbancM: detail });
+    if (path.endsWith("/selectBidNoceDetl.do")) return success({ result: { noceList: [] } });
+    if (path.endsWith("/selectCommCdList.do")) return success({ dlCommCdL: [] });
+    if (path.endsWith("/selectNtcPstList.do")) return success({ dlPstL: [] });
+    if (path.endsWith("/selectRsvePrceInfo.do")) {
+      // 개찰완료의 기존 예정가격 조회도 정상 완료하도록 공고 식별자를 되돌려준다.
+      return success({ pbancInfo: JSON.parse(options.body).dlSrchPbancInfoInM, rsvePrceList: [] });
+    }
+    // 연계기관은 기존 공통 API, 민간은 전용 API를 사용해야 한다.
+    openingCalls++;
+    const input = JSON.parse(options.body);
+    if (linked) {
+      assert.match(path, /selectOnbsRsltFbid\.do$/);
+      assert.deepEqual([input.dlSrchOnbsRsltBidInM.bidPbancNo, input.dlSrchOnbsRsltBidInM.bidPbancOrd], [source, rawRevision]);
+      return success({ result: { bidPrgrs: input.dlSrchOnbsRsltBidInM } });
+    }
+    // 민간의 HTTP 계약과 빈 배열 저장을 함께 검증한다.
+    assert.equal(path, "/nn/nnb/nnbd/selectOobsRsltDetl.do");
+    assert.equal(new Headers(options.headers).get("Menu-Info"),
+      '{"menuNo":"15620","menuCangVal":"FIUA027_01","bsneClsfCd":"%EC%97%85130020","scrnNo":"08542"}');
+    const listPage = input.dlSrchCndtM.currentPage;
+    // 일반용역만 여러 페이지를 사용하여 기존 저장본 보존까지 확인한다.
+    const multipage = progress.prcmBsneSeCd === "22";
+    if (multipage && typeof listPage === "number") {
+      // 첫 상세가 아닌 목록 요청은 별도 제출 식별자로 전송한다.
+      openingCalls--;
+      listPages.push(listPage);
+      assert.match(new Headers(options.headers).get("submissionid"), /selectOobsRsltDetlLst$/);
+      if (failOpeningPage && listPage === 2) return success({ result: { oobsRsltList: [] } });
+      const rows = [];
+      for (let index = 0; index < (listPage === 1 ? 10 : 1); index++) {
+        const rowNum = (listPage - 1) * 10 + index + 1;
+        rows.push({ rowNum, totCnt: 11, nextRowYn: listPage === 1 ? "Y" : "N", currentPage: listPage });
+      }
+      return success({ result: { oobsRsltList: rows } });
+    }
+    assert.equal(new Headers(options.headers).get("submissionid"), "FIUA027_01_wframe_popupCnts_onbsRsltWfrm_selectOobsRsltDetl");
+    assert.deepEqual(input.dlSrchCndtM, {
+      bidPbancNo: source, bidPbancOrd: rawRevision, bidClsfNo: "1", bidPrgrsOrd: "001",
+      bidPbancPgstCd: "", kbrdrId: "", etpsUntyGrpNo: "", prcrId: "", prcsRsn: "",
+      cvlnOrbySeCd: "", cvlnEtpsSrngPgstCd: "", myBdonLisMovYn: "", currentPage: "", recordCountPerPage: "10",
+    });
+    return success({ result: { pbancMap: input.dlSrchCndtM, noceMap: {}, grdLisList: [],
+      oobsRsltList: multipage ? [{ rowNum: 1, totCnt: 11, nextRowYn: "Y" }] : [] } });
+  });
+  try {
+    // 실제 작업과 관계 저장소를 통해 각 유형의 수집 결과를 확인한다.
+    const repository = getG2bRepository();
+    const graph = openWorkRelations(getG2bDatabase());
+    for (const { businessCode, ...storage } of cases) {
+      // 연계기관 자체번호는 일반 공고번호 형식과 다르며 원본 차수 표기를 유지한다.
+      const linked = businessCode === "01";
+      const source = linked ? "연계-2026/개찰" : storage.number;
+      const rawRevision = linked ? "00" : storage.revision;
+      const title = "개찰 수집 확인 공고";
+      const detail = linked ? {
+        untyBidPbancNo: storage.number, untyBidPbancOrd: storage.revision,
+        bidPbancUntyNo: source, bidPbancUntyOrd: rawRevision, bidPbancNm: title, prcmBsneSeCd: businessCode,
+      } : { bidPbancNo: source, bidPbancOrd: rawRevision, bidPbancNm: title };
+      const progress = {
+        bidPbancNo: source, bidPbancOrd: rawRevision, prcmBsneSeCd: businessCode,
+        bidPrgrsOrd: 1, bidClsfNo: 1, bidPgst: linked ? "입160005" : "입160010",
+      };
+      scenario = { linked, source, rawRevision, detail, progress };
+      const input = { ...storage, title, methodCode: "", lookup: {
+        rawRevision, businessCode, registrationType: linked ? "통050001" : "통050002",
+        ...(linked ? { linkedInstitutionKey: storage, linkedInstitutionSourceNumber: source } : {}),
+      } };
+      // 업무진행 1회와 개찰 상세 1회로 유효한 분류만 저장한다.
+      progressCalls = 0;
+      openingCalls = 0;
+      listPages = [];
+      const [id] = await repository.noticeQueue.enqueue([input], true);
+      // 오류가 있으면 시나리오와 작업 결과를 함께 표시한다.
+      const outcome = await executeNoticeJob({ id, input, force: true, executions: 1 });
+      assert.equal(outcome.kind, "success", `${businessCode}: ${outcome.error ?? ""}`);
+      assert.deepEqual([progressCalls, openingCalls], [1, 1]);
+      // 관계는 외부 조회 번호가 달라도 수집 공고의 저장 키에서 사용할 수 있다.
+      const relations = await graph.list({ ...storage, section: "notices" });
+      assert.deepEqual(relations.filter(({ section }) => section === "opening-results")
+        .map(({ number, revision, openingRevision, available }) => [number, revision, openingRevision, available]),
+      [[storage.number, storage.revision, "001", true]]);
+      // 저장 조건을 이용한 강제 재수집은 업무진행을 추가로 호출하지 않는다.
+      const resultKey = { ...storage, openingRevision: "001" };
+      const saved = await repository.findOpeningResult(resultKey);
+      assert.equal(saved.results.length, 1);
+      assert.equal(saved.results[0].query.number, storage.number);
+      if (!linked && businessCode !== "22") assert.deepEqual(saved.results[0].detail.oobsRsltList, []);
+      if (businessCode === "22") {
+        // 전체 행이 저장된 뒤 후속 페이지가 실패하면 현재 결과를 부분 목록으로 덮어쓰지 않는다.
+        assert.deepEqual(listPages, [1, 2]);
+        assert.equal(saved.results[0].detail.oobsRsltList.length, 11);
+        failOpeningPage = true;
+        await assert.rejects(collectOpeningResult(resultKey, [saved.results[0].query], true));
+        const afterFailure = await repository.findOpeningResult(resultKey);
+        assert.deepEqual(afterFailure.results, saved.results);
+        failOpeningPage = false;
+        // 최근 일부 목록을 저장한 상태에서는 강제 옵션 없이 전체를 다시 수집한다.
+        const entry = saved.results[0];
+        await repository.saveOpeningResult({
+          ...saved, collectedAt: new Date().toISOString(),
+          results: [{ ...entry, detail: { ...entry.detail, oobsRsltList: entry.detail.oobsRsltList.slice(0, 1) } }],
+        });
+        await collectOpeningResult(resultKey, [entry.query]);
+        assert.equal((await repository.findOpeningResult(resultKey)).results[0].detail.oobsRsltList.length, 11);
+        assert.deepEqual(listPages, [1, 2, 1, 2, 1, 2]);
+        assert.deepEqual([progressCalls, openingCalls], [1, 3]);
+        continue;
+      }
+      await collectOpeningResult(resultKey, [saved.results[0].query], true);
+      assert.deepEqual([progressCalls, openingCalls], [1, 2]);
+    }
+  } finally {
+    // 격리 DB의 연결을 닫고 기존 환경을 복구한다.
+    await closeG2bDatabase();
+    if (previousUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = previousUrl;
+  }
+});
+
 /** 모의 나라장터 응답으로 수집, 관계 저장, 관리자 상세 표시까지 실제 PostgreSQL 경로를 확인한다. */
 test("카탈로그 개찰결과를 저장하고 관리자 연관정보에 한 번 표시한다", { skip: !catalogPostgresUrl }, async function verifySavedCatalogOpening(t) {
   // 프로젝트 저장소가 이 테스트의 격리 DB에 연결되도록 설정한다.

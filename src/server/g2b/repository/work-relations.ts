@@ -19,7 +19,13 @@ export type WorkKey = {
   openingRevision?: string;
 };
 
-// 관리자 상세에서 사용할 관계의 업무 키와 링크 가능 여부를 전달한다.
+/** 연관 업무를 어느 상세 화면에서 열 수 있는지 판단하는 조회 조건이다. */
+export type WorkRelationListOptions = {
+  // 사용자 상세에서 모의공고로 이동하는 링크를 제공하지 않는다.
+  excludeMockNotices?: boolean;
+};
+
+// 관리자와 사용자 상세에서 사용할 관계의 업무 키와 링크 가능 여부를 전달한다.
 export type WorkRelation = WorkKey & {
   // 원본에서 확인한 직접 관계와 허용된 경로에서 계산한 간접 관계를 구분한다.
   kind: "direct" | "indirect";
@@ -206,7 +212,9 @@ export function openWorkRelations(db: G2bDatabase) {
         WHEN 'order-plans' THEN EXISTS (SELECT 1 FROM order_plans WHERE number = w.number)
         WHEN 'prior-specs' THEN EXISTS (SELECT 1 FROM prior_specs WHERE number = w.number)
         WHEN 'notices' THEN EXISTS (SELECT 1 FROM notices WHERE number = w.number AND revision = w.revision
-          AND public.g2b_search_json(query_data)->>'usable' IN ('1', 'true'))
+          AND public.g2b_search_json(query_data)->>'usable' IN ('1', 'true')
+          -- 사용자 상세에서 열 수 없는 모의공고는 같은 대상 행에서 판별한다.
+          AND (NOT ?::boolean OR NOT COALESCE((public.g2b_search_json(query_data)->>'mock') IN ('1', 'true'), false)))
         WHEN 'contract-requests' THEN EXISTS (SELECT 1 FROM contract_requests WHERE number = w.number AND revision = w.revision)
         WHEN 'contracts' THEN EXISTS (SELECT 1 FROM contracts WHERE number = w.number AND revision = w.revision)
         WHEN 'opening-results' THEN EXISTS (SELECT 1 FROM opening_results WHERE number = w.number AND revision = w.revision
@@ -288,12 +296,19 @@ export function openWorkRelations(db: G2bDatabase) {
     /**
      * 업무의 직접 관계와 허용된 간접 경로를 일괄 조회한다.
      * @param key 조회 기준 업무의 기존 키. 개찰차수가 없으면 상세 페이지에 표시하는 모든 개찰차수를 조회한다.
+     * @param options 대상 공고의 사용자 상세 표시 조건. 생략하면 관리자 기준으로 확인한다.
      * @returns 관계 키, 경유 공고와 링크 가능 여부.
      * @throws PostgreSQL 관계 조회에 실패한 경우.
      */
-    async list(key: WorkKey) {
+    async list(key: WorkKey, options?: WorkRelationListOptions) {
       // 집계된 관계 결과만 반환해 상세 원본 전송을 피한다.
-      return await select.all(key.section, key.number, key.revision ?? "", key.openingRevision ?? (key.section === "opening-results" ? null : "")) as unknown as WorkRelation[];
+      return await select.all(
+        key.section,
+        key.number,
+        key.revision ?? "",
+        key.openingRevision ?? (key.section === "opening-results" ? null : ""),
+        options?.excludeMockNotices ?? false,
+      ) as unknown as WorkRelation[];
     },
   };
 }

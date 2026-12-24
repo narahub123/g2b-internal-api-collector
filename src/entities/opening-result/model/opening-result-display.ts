@@ -8,6 +8,7 @@ import {
   type OpeningResultQuery,
   type OpeningResultPrice,
 } from "./opening-result";
+import { privateNoticeBusinessCodes } from "@/shared/lib/g2b/g2b-business";
 
 type Data = Record<string, unknown>;
 export type DisplayField = {
@@ -29,7 +30,7 @@ export type OpeningResultDisplay = {
   status: string;
   sections: (
     | { kind: "fields"; title: string; fields: DisplayField[] }
-    | { kind: "table"; title: string; table: DisplayTable }
+    | { kind: "table"; title: string; table: DisplayTable; totalCount?: number }
   )[];
 };
 
@@ -42,6 +43,10 @@ const field = (key: string, label: string) => ({ key, label });
 // 상태별 개찰 API와 예비가격 API에서 실제로 노출하는 수치·일시만 변환한다.
 // 외자·비축 가격과 수수료율은 응답이 제공한 소수부를 보존한다.
 const fieldFormats: Readonly<Record<string, G2bDisplayFormat>> = {
+  ibxOnbsDt: "dateTime",
+  ibxOnbsPrnmntDt: "dateTime",
+  ibxSlprRcptnDt: "dateTime",
+  ibxBdngAmt: "decimal",
   realOnbsDt: "dateTime",
   realOnbsPrnmntDt: "dateTime",
   slprRcptDdlnDt: "dateTime",
@@ -95,6 +100,39 @@ function displayTableRows(
         .map(({ key }) => [key, displayFieldValue(key, row[key])]),
     ),
   }));
+}
+
+/**
+ * 기존 표시 조건의 열만 선택해 클라이언트 목록에 전달할 행을 만든다.
+ * @param rows 서버에서 판별한 결과 행.
+ * @param columns 업무별 조건을 적용한 공개 열.
+ * @returns 화면에 보이는 필드만 포함하는 포맷된 행.
+ */
+function paginatedDisplayRows(rows: Data[], columns: DisplayTable["columns"]): Data[] {
+  // 숨겨진 열의 금액이나 내부 값은 브라우저에 보내지 않는다.
+  return rows.map(
+    /**
+     * 업체 한 행을 허용된 열과 기존 포맷으로 변환한다.
+     * @param row 저장 원본의 업체별 결과.
+     * @returns 공개 열만 담아 페이지 표에 전달할 행.
+     */
+    function projectVisibleColumns(row) {
+      // 원본을 변경하지 않고 표시용 값만 별도 객체에 넣는다.
+      const visible: Data = {};
+      for (const { key } of columns) visible[key] = displayFieldValue(key, row[key]);
+      return visible;
+    });
+}
+
+/**
+ * 저장된 개찰결과의 전체 건수 한 개를 결정한다.
+ * @param rows 표시할 개찰결과 원본 배열.
+ * @returns 유효한 원본 총 건수 또는 배열의 행 수.
+ */
+function openingTotalCount(rows: Data[]) {
+  // 이전 첫 페이지만 저장된 자료는 원본이 제공한 전체 건수를 표시한다.
+  const total = Number(rows[0]?.totCnt);
+  return Number.isSafeInteger(total) && total >= rows.length ? total : rows.length;
 }
 
 /**
@@ -563,6 +601,10 @@ function selectedFields(
 
 /** 개찰 원본에 연결된 공고의 번호와 차수를 구한다. 원본에 값이 없으면 조회 식별자를 사용한다. */
 export function openingResultNoticeKey(query: OpeningResultQuery, detail: Data) {
+  // 민간 공개 개찰 본문은 검증된 저장 공고 키를 연결에 사용한다.
+  if (privateNoticeBusinessCodes.has(query.businessCode) && isData(detail.pbancMap)) {
+    return { number: query.number, revision: query.revision };
+  }
   const bidInfo = isData(detail.bidInfo) ? detail.bidInfo : undefined;
   if (!bidInfo) return undefined;
   const number = typeof bidInfo.bidPbancNo === "string" && bidInfo.bidPbancNo
@@ -570,6 +612,123 @@ export function openingResultNoticeKey(query: OpeningResultQuery, detail: Data) 
     : query.number;
   const revision = String(bidInfo.bidPbancOrd ?? query.revision);
   return number && revision ? { number, revision: revision.padStart(3, "0") } : undefined;
+}
+
+// 공개 화면에서 개찰완료 이후 투찰금액을 표시할 수 있는 사전판정 코드다.
+const publicPrivateBidAmounts = new Set([
+  "입200001", "입200009", "입200021", "입200024", "입200025", "입200026",
+  "입200027", "입200030", "입200033", "입200039", "입200040", "입200048",
+]);
+
+/**
+ * 민간 전용 응답을 공개 개찰 상세의 필드와 표로 구성한다.
+ * @param query 저장 공고와 분류 및 입찰진행상태.
+ * @param detail 공고 맵과 목록을 보존한 민간 상세.
+ * @param notice 공고일반과 공개 조건을 읽을 원본 공고 맵.
+ * @param noticePath 기존 화면의 공고 상세 링크 생성 함수.
+ * @returns 현재 개찰차수와 공개 조건에 맞는 섹션.
+ */
+function privateOpeningDisplay(
+  query: OpeningResultQuery,
+  detail: Data,
+  notice: Data,
+  noticePath: (key: { number: string; revision: string }) => string | undefined,
+): OpeningResultDisplay {
+  // 응답 상태를 우선하고 응답 값이 빠지면 저장 시 확인한 상태를 사용한다.
+  const code = notice.bidPbancPgstCd;
+  const status = query.status ?? "유찰";
+  const latest = notice.maxPrgrsYn === "Y";
+  const prior = notice.maxPrgrsYn === "N";
+  const hasCode = hasValue(code);
+  const retries = Array.isArray(detail.grdLisList) ? detail.grdLisList.filter(isData) : [];
+  const sections: OpeningResultDisplay["sections"] = [];
+  // 이전 차수와 재입찰 화면에는 사유와 원본 재입찰 현황을 먼저 표시한다.
+  if (prior || code === "입160006" || code === "입160002" || (!hasCode && status === "재입찰")) {
+    sections.push({ kind: "fields", title: "재입찰", fields: [
+      { ...field("bidPrgrsOrd", "재입찰차수"), value: query.openingRevision },
+      { ...field("prcsRsn", "재입찰사유"), value: latest ? "" : notice.prcsRsn },
+    ] });
+    const columns = [
+      field("bidPbancNo", "입찰공고번호"), field("bidPbancOrd", "공고차수"),
+      field("bidPrgrsOrd", "재입찰차수"), field("usrDocNoVal", "문서번호"),
+      field("bidPbancNm", "공고명"), field("stdCtrtMthdCdNm", "계약방법"),
+      field("slprRcptDdlnDt", "입찰서 마감일시"), field("onbsPrnmntDt", "개찰일시"),
+      field("pbancSttsNm", "재투찰"),
+    ];
+    sections.push({ kind: "table", title: "재입찰 현황", table: { columns, rows: displayTableRows(retries, columns) } });
+    return { status: "재입찰", sections };
+  }
+  // 유찰은 공고일반·업체 목록 없이 원본 사유만 표시한다.
+  if (code === "입160005" || (!hasCode && status === "유찰")) {
+    sections.push({ kind: "fields", title: "유찰", fields: [
+      { ...field("prcsRsn", "유찰사유"), value: notice.prcsRsn },
+    ] });
+    return { status: "유찰", sections };
+  }
+  // 개찰완료의 표시 조건은 입찰방법과 낙찰방법 원본 코드로 결정한다.
+  const auction = notice.bidMthdCd === "입180003";
+  const proposal = notice.scsbdMthdCd === "낙030028";
+  const completed = code === "입160004" || code === "입160010" || (!hasCode && status === "개찰완료");
+  const actualTime = hasValue(notice.ibxOnbsDt);
+  const fieldDefinitions = [
+    field("bidPbancNum", "입찰공고번호-차수"), field("usrDocNoVal", "문서번호"),
+    field("stdCtrtMthdCdNm", "계약방법"), field("bidPbancNm", "입찰공고명"),
+    field("scsbdMthdCdNm", "낙찰방법"), field("pbancInstUntyGrpNoNm", "민간수요자"),
+    actualTime ? field("ibxOnbsDt", "실제개찰일시") : field("ibxOnbsPrnmntDt", "개찰예정일시"),
+    field("bidBlffIdNm", "집행관"),
+    ...(proposal ? [field("bidPrplAlpt", "제안서평가배점"), field("bidPrceAlpt", "입찰가격배점")] : []),
+    ...(auction ? [field("minReduRt", "최소인하비율(%)"), field("etpsMaxBdngNotm", "투찰제한횟수"), field("atmtExtsTmmn", "자동연장시간")] : []),
+    ...(retries.length > 1 ? [field("bidPrgrsOrd", "재입찰차수"), ...(!latest ? [field("prcsRsn", "재입찰사유")] : [])] : []),
+  ];
+  // 공고번호 링크와 일시 변환은 기존 상세 규칙을 따른다.
+  const fields = fieldDefinitions.map(
+    /**
+     * 원본 필드 정의를 공통 개찰 필드의 표시값으로 변환한다.
+     * @param definition 원본 필드 이름과 표시 라벨.
+     * @returns 텍스트 또는 기존 공고 상세 링크가 포함된 필드.
+     */
+    function toField(definition) {
+      const key = definition.key;
+      return key === "bidPbancNum"
+        ? { ...definition, value: notice.bidPbancNum ?? `${query.number}-${query.revision}`,
+          href: noticePath({ number: query.number, revision: query.revision }) }
+        : { ...definition, value: displayFieldValue(key, notice[key]) };
+    });
+  sections.push({ kind: "fields", title: "공고일반", fields });
+  // 공개 그리드의 순서와 조건에 맞는 열만 브라우저에 전달한다.
+  const columns = [
+    field("ibxOnbsRnkg", "No"), field("ibxBzmnRegNo", "사업자등록번호"),
+    field("ibxGrpNm", "조달업체명"), field("ibxRprsvNm", "대표자명"),
+    ...(!auction ? [field("bidUfnsRsnNm", "사전판정")] : []),
+    ...(proposal ? [field("ibxEvlScrPrpl", "제안서 평가점수"), field("ibxEvlScrPrce", "입찰 가격점수"), field("ibxEvlScrOvrl", "총점")] : []),
+    field("ibxBdngAmt", "투찰금액(원)"), field("ibxSlprRcptnDt", "투찰일시"),
+    ...(auction ? [field("bdngCnt", "참여횟수")] : []), field("sfbrSlctnRsltCd", "낙찰여부"),
+  ];
+  // 원본은 보존하고 공개 마스킹을 거친 값만 화면의 행에 투영한다.
+  const originals = Array.isArray(detail.oobsRsltList) ? detail.oobsRsltList.filter(isData) : [];
+  const rows = originals.map(
+    /**
+     * 공개 조회 조건에 맞게 금액·순위를 숨기고 공개 열만 선택한다.
+     * @param row 저장된 업체별 결과.
+     * @returns 현재 화면에 표시할 값만 포함한 업체 행.
+     */
+    function toRow(row) {
+      const judgment = row.bidUfnsRsnCd;
+      const values = { ...row };
+      if (!auction && judgment !== "입200001") values.ibxOnbsRnkg = "-";
+      if (completed && !publicPrivateBidAmounts.has(String(judgment || "입200001"))) values.ibxBdngAmt = "";
+      if (proposal && judgment === "입200001" && (values.ibxEvlScrPrce === "" || Number(values.ibxEvlScrPrce) === 0)) {
+        values.ibxEvlScrPrce = 0;
+        values.ibxEvlScrOvrl = Number(values.ibxEvlScrPrpl) || 0;
+      }
+      const visible: Data = {};
+      for (const { key } of columns) visible[key] = displayFieldValue(key, values[key]);
+      return visible;
+    });
+  // 일부 저장본을 읽어도 원본이 제공한 전체 건수 하나만 표시한다.
+  const totalCount = openingTotalCount(originals);
+  sections.push({ kind: "table", title: "개찰결과목록", table: { columns, rows }, totalCount });
+  return { status: completed ? "개찰완료" : status, sections };
 }
 
 /**
@@ -581,6 +740,10 @@ export function getOpeningResultDisplay(
   detail: Data,
   noticePath: (key: { number: string; revision: string }) => string | undefined,
 ): OpeningResultDisplay {
+  // 입찰취소는 기존 표시를 유지하고 민간 전용 상세만 공개 표시 모델로 변환한다.
+  if (query.status !== "입찰취소" && privateNoticeBusinessCodes.has(query.businessCode) && isData(detail.pbancMap)) {
+    return privateOpeningDisplay(query, detail, detail.pbancMap, noticePath);
+  }
   const endpoint = resolveOpeningResultEndpoint(query);
   const status = query.status ?? "유찰"; // 구형 저장 JSON 호환
   const sections: OpeningResultDisplay["sections"] = [];
@@ -637,6 +800,7 @@ export function getOpeningResultDisplay(
     }
   }
 
+  // 기존 재입찰과 개찰완료의 결과 배열·열 구성·섹션 제목을 유지한다.
   const rawRows =
     endpoint === "selectOnbsRsltRbid"
       ? detail.reBidInfo
@@ -646,7 +810,9 @@ export function getOpeningResultDisplay(
   sections.push({
     kind: "table",
     title: endpoint === "selectOnbsRsltRbid" ? "개찰결과" : "목록",
-    table: { rows: displayTableRows(rows, columns), columns },
+    // 공개 열만 넘기고 전체 건수를 지정해 공통 페이지 이동을 적용한다.
+    table: { rows: paginatedDisplayRows(rows, columns), columns },
+    totalCount: openingTotalCount(rows),
   });
   return { status, sections };
 }
