@@ -109,7 +109,10 @@ test("리스 자체조달 상세와 부가 자료를 기존 수집 경로에서 
   assert.match(markup, /예가/);
   assert.match(markup, /4\.405%/);
   assert.match(markup, /2026\/11\/03/);
-  assert.match(markup, /R26BK00000001-001/);
+  // 관련공고는 집행 정보에서 이동하여 최종 연관정보 영역에만 표시한다.
+  const [body, relations] = markup.split(">연관정보<");
+  assert.doesNotMatch(body, /R26BK00000001-001/);
+  assert.match(relations, /R26BK00000001-001/);
   assert.doesNotMatch(markup, /입찰진행현황|외자리스정보|내자리스정보|달러금리/);
 });
 

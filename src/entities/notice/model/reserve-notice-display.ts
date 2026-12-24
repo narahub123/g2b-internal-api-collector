@@ -2,13 +2,12 @@ import { decodeHTMLStrict } from "entities";
 import { openingResultQuery } from "@/entities/opening-result/model/opening-result";
 import { formatG2bPhone } from "@/shared/lib/g2b-phone";
 import type { Notice } from "./types";
-import type { fields, getRelatedNoticeKeys, record, table } from "./notice-display";
+import type { fields, record, table } from "./notice-display";
 
 /**
  * 비축 공고의 원본 본문과 물품 페이지를 나라장터의 섹션 및 표 순서로 구성한다.
  * @param payload 상세, 후속 물품 페이지 및 입찰진행 정보를 가진 원본 데이터.
  * @param builders 기존 공고 상세의 필드, 표 및 객체 변환 함수.
- * @param relatedNotices 원본 순서대로 확인한 관련공고 목록.
  * @param openingResultPath 저장된 개찰결과를 조회하는 내부 주소를 찾는 함수.
  * @param documents 공통 첨부파일 표 후보.
  * @param attachmentNotice 적용일 이후 비축 공고에 표시할 파일첨부 안내 원본.
@@ -17,7 +16,6 @@ import type { fields, getRelatedNoticeKeys, record, table } from "./notice-displ
 export function getReserveNoticeSections(
   payload: Record<string, unknown>,
   builders: { fields: typeof fields; table: typeof table; record: typeof record },
-  relatedNotices: ReturnType<typeof getRelatedNoticeKeys>,
   openingResultPath: (key: { number: string; revision: string }) => string | undefined,
   documents: ReturnType<typeof table>[],
   attachmentNotice: NonNullable<Notice["documents"]>["reserveAttachmentNotice"],
@@ -78,7 +76,6 @@ export function getReserveNoticeSections(
     },
     {
       title: "입찰집행 및 진행 정보",
-      relatedNotices,
       fields: fields(display, [
         ["contact", "공고담당자"], ["slprRcptBgngDt", "입찰개시일시"],
         ["slprRcptDdlnDt", "입찰마감일시"], ["onbsPrnmntDt", "개찰(입찰)일시"],

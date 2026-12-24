@@ -17,6 +17,16 @@ export function originalNoticeHref({ number, revision }: NoticeKey, businessCode
 }
 
 /**
+ * 민간 관련공고를 내부에서 열 수 없을 때 원래 공개 메뉴로 연결한다.
+ * @param key 민간 응답에 들어 있는 원본 공고번호와 차수.
+ * @returns 원본 식별자를 쿼리에 전달하는 나라장터 상세 주소.
+ */
+export function originalPrivateRelatedNoticeHref(key: NoticeKey) {
+  // 민간 관련공고 원본 링크는 조달업무구분 없이 번호와 차수만 전달한다.
+  return buildOriginalNoticeHref("NNBB002_01", key);
+}
+
+/**
  * 공고 유형에 맞는 공개 메뉴에 공고번호와 차수, 확인된 업무구분을 전달한다.
  * @param menu 공개 입찰 상세 또는 민간 공고 상세 메뉴 식별자.
  * @param key 원본에서 조회할 공고번호와 차수.

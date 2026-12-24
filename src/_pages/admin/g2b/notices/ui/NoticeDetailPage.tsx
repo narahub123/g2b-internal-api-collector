@@ -1,7 +1,6 @@
 import { loadWorkRelations, WorkRelationLinks } from "@/_pages/admin/g2b/ui/WorkRelationLinks";
 import { canLookUpBriefingParticipation } from "@/entities/notice/model/briefing-participation";
-import { getRelatedNoticeKeys } from "@/entities/notice/model/notice-display";
-import { getNoticePriorSpecNumber } from "@/entities/prior-spec/model/prior-spec";
+import { getNoticeRelationExclusionPaths } from "@/entities/notice/model/notice-display";
 import { DetailNavigation } from "@/shared/ui/g2b/DetailNavigation";
 import { loadAttachmentPreviewLookup } from "@/_pages/admin/g2b/ui/attachment-preview-data";
 import { AttachmentJobsSection } from "@/_pages/admin/g2b/ui/AttachmentJobsSection";
@@ -10,6 +9,7 @@ import { notFound } from "next/navigation";
 import { getG2bRepository } from "@/server/g2b/repository";
 import { getNoticeOrderPlanNumber } from "@/entities/order-plan/model/order-plan";
 import {
+  collectionDetailPaths,
   contractPath,
   contractRequestPath,
   noticePath,
@@ -65,16 +65,17 @@ export async function NoticeDetailPage({ params }: { params: Promise<NoticeKey> 
   const number = notice.orderPlanNumber ?? getNoticeOrderPlanNumber(notice.payload);
   const orderPlanNumber =
     number && (await repository.findOrderPlan(number)) ? number : undefined;
-  // 공고 상세에 이미 표시하는 번호와 차수는 기존 필드와 링크 위치를 유지한다.
+  // 수집한 업무 관계와 기존 상세에서 제공하는 관계를 비교한다.
   const relations = await loadWorkRelations({ section: "notices", ...key });
-  const spec = getNoticePriorSpecNumber(notice.payload);
-  const existingPaths = [
-    ...getRelatedNoticeKeys(notice.payload).map(noticePath),
-    ...(notice.contracts ?? []).map(contractPath),
-    ...(notice.contractRequests ?? []).map(contractRequestPath),
-    ...(orderPlanNumber ? [orderPlanPath(orderPlanNumber)] : []),
-    ...(spec ? [priorSpecPath(spec)] : []),
-  ];
+  // 공통 표시 정책으로 결정한 제외 대상을 관리자 상세 주소로 변환한다.
+  const existingPaths = getNoticeRelationExclusionPaths(notice, orderPlanNumber,
+    /**
+     * 보충 관계 비교에 사용할 관리자 경로를 생성한다.
+     * @param section 공고에서 참조하는 업무 유형.
+     * @param reference 해당 업무의 번호와 차수.
+     * @returns 관리자 상세 경로.
+     */
+    (section, reference) => collectionDetailPaths[section](reference));
   // 이미 묶음 조회한 관련 공고는 원본을 다시 읽지 않고 링크 여부를 정한다.
   const relatedNotices = new Map(relations.filter(({ section }) => section === "notices")
     .map((relation) => [noticePath({ number: relation.number, revision: relation.revision ?? "" }), relation.available]));

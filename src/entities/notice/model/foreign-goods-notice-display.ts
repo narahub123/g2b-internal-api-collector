@@ -1,6 +1,6 @@
 import { openingResultQuery } from "@/entities/opening-result/model/opening-result";
 import { formatG2bPhone } from "@/shared/lib/g2b-phone";
-import type { fields, getRelatedNoticeKeys, record, table } from "./notice-display";
+import type { fields, record, table } from "./notice-display";
 
 // 전용 화면의 값은 응답을 변경하지 않고 표시 단계에서만 조합한다.
 type Source = Record<string, unknown>;
@@ -10,7 +10,6 @@ type Source = Record<string, unknown>;
  * 조달방식과 계약 조건을 먼저 판별하고 공고 정보, 구매 물품, 평가 및 진행 정보를 조합한다.
  * @param payload 물품 외자 전용 API 원본.
  * @param builders 공용 필드·표 구성 함수.
- * @param relatedNotices 공고일반 끝에 표시하는 관련공고 목록.
  * @param openingResultPath 개찰 결과 상세 주소를 조회하는 함수.
  * @param documents 이미 구성한 공개 첨부와 제안요청 표.
  * @returns 표시값이 있는 전용 상세 섹션.
@@ -18,7 +17,6 @@ type Source = Record<string, unknown>;
 export function getForeignGoodsNoticeSections(
   payload: Source,
   builders: { fields: typeof fields; table: typeof table; record: typeof record },
-  relatedNotices: ReturnType<typeof getRelatedNoticeKeys>,
   openingResultPath: (key: { number: string; revision: string }) => string | undefined,
   documents: ReturnType<typeof table>[],
 ) {
@@ -54,15 +52,15 @@ export function getForeignGoodsNoticeSections(
   // 섹션과 표 열의 순서는 MainFrcpBidAnncMngV의 한국어 화면을 따른다.
   const sections = [
     {
-      title: "공고일반", relatedNotices,
+      title: "공고일반",
       fields: [
         ...fields(display, [["kind", "공고종류"], ["pbancPstgDt", "게시일시"], ["bidPbancNoOrd", "입찰공고번호"]]),
         reference,
         ...fields(display, [
           ["bidPbancNm", "공고명"], ["pbancInstUntyGrpNm", "공고기관"], ["dmstUntyGrpNm", "수요기관"],
           ["stdCtrtMthdNm", "계약방법"], ["ctrtTyCdNm", "계약구분"],
-          ["oderPlanUntyNo", "발주계획번호"], ["bidMthdNm", "입찰방식"],
-          ["specRlsDt", "규격공개일자"], ["bfSpecRegNo", "사전규격등록번호"],
+          // 연관 업무 번호는 공통 연관정보에서 표시하고 규격공개일자는 공고일반에 남긴다.
+          ["bidMthdNm", "입찰방식"], ["specRlsDt", "규격공개일자"],
           ["scsbdMthdNm", "낙찰방법"], ["scsbdMthdDtlsNm", "낙찰방법세부기준", /^[RT]/.test(String(detail.bidPbancNo))],
           ["rbidPrmsYn", "재입찰여부"],
         ]),

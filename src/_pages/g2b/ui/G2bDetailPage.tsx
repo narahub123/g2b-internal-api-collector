@@ -12,8 +12,8 @@ import { openingResultHeader } from "@/entities/opening-result/model/opening-res
 import { OpeningResultDetail } from "@/entities/opening-result/ui/OpeningResultDetail";
 import { getNoticeOrderPlanNumber, orderPlanNoticeReferences, orderPlanPriorSpecNumbers } from "@/entities/order-plan/model/order-plan";
 import { OrderPlanDetail } from "@/entities/order-plan/ui/OrderPlanDetail";
-import { getRelatedNoticeKeys } from "@/entities/notice/model/notice-display";
-import { getNoticePriorSpecNumber, getPriorSpecOrderPlanNumber } from "@/entities/prior-spec/model/prior-spec";
+import { getNoticeRelationExclusionPaths } from "@/entities/notice/model/notice-display";
+import { getPriorSpecOrderPlanNumber } from "@/entities/prior-spec/model/prior-spec";
 import { PriorSpecDetail } from "@/entities/prior-spec/ui/PriorSpecDetail";
 import { getG2bRepository } from "@/server/g2b/repository";
 import { loadWorkRelations } from "@/server/g2b/repository/load-work-relations";
@@ -150,37 +150,8 @@ async function loadDetail(section: CollectionSection, { number, revision = "" }:
         : undefined;
       // 원본 필드와 중복을 확인할 발주계획 번호는 본문에 넘기는 값과 일치시킨다.
       const orderPlanNumber = notice.orderPlanNumber ?? getNoticeOrderPlanNumber(notice.payload);
-      // 원본 사전규격 필드에서 제공하는 번호를 중복 제외에 사용한다.
-      const priorSpecNumber = getNoticePriorSpecNumber(notice.payload);
-      // 개찰결과는 입찰진행현황에도 표시되는 경우 연관정보에 함께 제공한다.
-      const existingPaths = [
-        ...getRelatedNoticeKeys(notice.payload).map(
-          /**
-           * 원본 관련공고 번호와 차수의 사용자 상세 주소를 얻는다.
-           * @param reference 관련공고 식별자.
-           * @returns 추가 목록에서 제외할 공고 상세 주소.
-           */
-          (reference) => userDetailPath("notices", reference),
-        ),
-        ...(notice.contracts ?? []).map(
-          /**
-           * 원본 계약 참조의 사용자 상세 주소를 얻는다.
-           * @param reference 계약 식별자.
-           * @returns 추가 목록에서 제외할 계약 상세 주소.
-           */
-          (reference) => userDetailPath("contracts", reference),
-        ),
-        ...(notice.contractRequests ?? []).map(
-          /**
-           * 원본 계약요청 참조의 사용자 상세 주소를 얻는다.
-           * @param reference 계약요청 식별자.
-           * @returns 추가 목록에서 제외할 계약요청 상세 주소.
-           */
-          (reference) => userDetailPath("contract-requests", reference),
-        ),
-        ...(orderPlanNumber ? [userDetailPath("order-plans", { number: orderPlanNumber, revision: "" })] : []),
-        ...(priorSpecNumber ? [userDetailPath("prior-specs", { number: priorSpecNumber, revision: "" })] : []),
-      ];
+      // 공통 표시 정책으로 결정한 제외 대상을 사용자 상세 주소로 변환한다.
+      const existingPaths = getNoticeRelationExclusionPaths(notice, orderPlanNumber, userDetailPath);
       // 공용 공고 상세가 공고 유형에 맞는 위치에 원본 정보와 추가 목록을 표시한다.
       return <NoticeDetail
         notice={notice}

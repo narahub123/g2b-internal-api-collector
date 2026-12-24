@@ -104,7 +104,7 @@ test('공고 상세는 빈 본문을 숨기고 링크와 첨부 실패를 표시
     untyAtchFileNo: group, atchFileSqno: '1', orgnlAtchFileNm: '보존문서&#40;첨부&#41;.pdf', scrnIndtYn: 'Y',
   }] };
   for (const [unavailable, attachments] of [[[], undefined], [['attachments'], undefined], [['attachments'], files]]) {
-    // 연계기관 공고일반에 기존 링크와 보충 링크를 함께 렌더링한다.
+    // 연계기관 공고일반은 유지하고 보충 링크를 새 연관정보에 렌더링한다.
     const html = await renderMarkup(await NoticeDetail({
       notice: { ...notice, documents: { linkedInstitution: true, unavailable, attachments } },
       links: {},
@@ -125,17 +125,39 @@ test('공고 상세는 빈 본문을 숨기고 링크와 첨부 실패를 표시
     assert.match(announcementLink, /\brel="noopener noreferrer"/);
     assert.match(html, /섹션 &amp;lt; 표시 테스트/);
     assert.doesNotMatch(html, />수요기관</);
-    // 실제 금액과 보충 링크로 채워진 공고일반은 표시한다.
+    // 원래 관련금액을 보존하고 보충 링크는 새 영역에 표시한다.
     assert.match(html, />관련금액</);
     assert.match(html, />0 원</);
     assert.doesNotMatch(html, />추정가격</);
-    assert.match(html, />공고일반<[\s\S]*href="\/relation"/);
+    assert.match(html, />연관정보<[\s\S]*href="\/relation"/);
+    // 첨부가 보이는 경우에는 그 앞에, 없으면 상세 맨 마지막에 배치한다.
+    const headings = [...html.matchAll(/<h2\b[^>]*><button\b[^>]*>([^<]+)/g)].map(([, title]) => title);
+    assert.deepEqual(headings.slice(unavailable.length ? -2 : -1), unavailable.length ? ['연관정보', '첨부파일'] : ['연관정보']);
     // 실패한 첨부는 정상 빈 목록 문구 없이 실패를 알리고 보존 파일을 표시한다.
     assert.equal(html.includes('>첨부파일<'), unavailable.length > 0);
     assert.equal(html.includes('파일첨부를 가져오지 못했습니다.'), unavailable.length > 0);
     assert.equal(html.includes('보존문서(첨부).pdf'), Boolean(attachments));
     assert.ok(!html.includes('조회된 내역이 없습니다.'));
   }
+  // 보충 링크 없이 계약만 있는 경우에도 새 영역을 표시하고 식별자 중복을 제거한다.
+  const contract = { number: 'TEST-CONTRACT', revision: '000' };
+  const contractOnly = await renderMarkup(await NoticeDetail({
+    notice: { ...notice, documents: { linkedInstitution: true }, contracts: [contract, contract] },
+    links: {
+      /** @returns 이 테스트에서 계약현황을 식별할 상세 주소. */
+      contractPath: () => '/contract-only',
+    },
+  }));
+  // 계약현황은 맨 끝의 연관정보에서 한 번만 표시한다.
+  const [body, relations] = contractOnly.split('>연관정보<');
+  assert.doesNotMatch(body, /TEST-CONTRACT/);
+  assert.equal([...relations.matchAll(/href="\/contract-only"/g)].length, 1);
+  // 관계가 비어 있는 공고는 빈 연관정보 제목도 숨긴다.
+  const empty = await renderMarkup(await NoticeDetail({
+    notice: { ...notice, documents: { linkedInstitution: true } },
+    links: {},
+  }));
+  assert.doesNotMatch(empty, />연관정보</);
 });
 
 // 내자는 통합번호 진입을, 외자는 연계기관 번호와 원본 차수로 진입하는 경로를 확인한다.
@@ -184,7 +206,8 @@ for (const [unified, source, business, direct] of [
     assert.deepEqual((await repository.findUsableNotice(key))?.payload, notice.payload);
     // 화면의 섹션 순서와 업무구분에 따른 링크 및 공동수급 항목을 확인한다.
     const sections = getNoticeDisplay(notice.payload, notice.documents, () => undefined);
-    assert.deepEqual(sections.map(({ title }) => title), ['공고일반', '입찰진행', '관련금액', '첨부파일']);
+    // 표시 단계의 배치와 노출 판정에 사용할 연관정보 후보를 반환한다.
+    assert.deepEqual(sections.map(({ title }) => title), ['공고일반', '입찰진행', '관련금액', '첨부파일', '연관정보']);
     assert.equal(sections[0].fields.some(({ label }) => label === 'Bid Summary'), business === '02');
     assert.equal(sections[1].fields.some(({ label }) => label === '공동수급협정서 구성방식'), business === '01');
   });

@@ -6,6 +6,46 @@ const { collectNotice } = require('../../../src/features/collect-g2b/api/notices
 const { success, mockFetch } = require('../../helpers/g2b-test-fixtures.cjs');
 initializeRepository();
 
+/**
+ * 관리자와 사용자 상세 주소, 원본 링크 전환 및 공고 차수별 중복 제거를 확인한다.
+ * @returns 두 화면의 공통 상세 렌더링과 링크 검증을 마치면 완료된다.
+ */
+test('민간 관련공고는 연관정보에서 내부 또는 나라장터 원본으로 연결한다', async function verifyPrivateRelations() {
+  // 민간 상세에서 같은 차수를 다르게 표기하고 다른 차수는 별도로 제공한다.
+  const { NoticeDetail } = require('../../../src/entities/notice/ui/NoticeDetail');
+  const number = 'R26BK01827103';
+  const relatedNumber = 'R26BK01827104';
+  const result = {
+    bidPbancMap: { bidPbancNo: number, bidPbancOrd: '001', bidPbancNm: '민간 입찰' },
+    bidInfoList: [
+      { bidPbancNo: relatedNumber, bidPbancOrd: '1' },
+      { bidPbancNo: relatedNumber, bidPbancOrd: '001' },
+      { bidPbancNo: relatedNumber, bidPbancOrd: '2' },
+    ],
+  };
+  // 각 화면의 경로를 사용하고 다른 차수는 현재 화면에서 열 수 없는 경우로 설정한다.
+  for (const prefix of ['/admin/g2b/notices', '/g2b/notices']) {
+    const markup = await renderMarkup(await NoticeDetail({
+      notice: { number, title: '민간 입찰', revision: '001', payload: { result } },
+      links: {
+        /**
+         * 첫 차수만 화면에서 열 수 있는 상태를 재현한다.
+         * @param key 정규화한 공고번호와 차수.
+         * @returns 열 수 있는 공고의 상세 주소 또는 undefined.
+         */
+        noticePath: (key) => key.revision === '001' ? `${prefix}/${key.number}/${key.revision}` : undefined,
+      },
+    }));
+    // 민간 관련공고는 공고일반에서 빠지고 최종 섹션에만 남는다.
+    const [body, relations] = markup.split('>연관정보<');
+    assert.doesNotMatch(body, new RegExp(relatedNumber));
+    assert.ok(relations.includes(`href="${prefix}/${relatedNumber}/001"`));
+    // 접근할 수 없는 차수는 기존 민간 메뉴와 원본 쿼리 값을 그대로 사용한다.
+    assert.ok(relations.includes(`/link/NNBB002_01/single/?bidPbancNo=${relatedNumber}&amp;bidPbancOrd=2`));
+    assert.equal([...relations.matchAll(new RegExp(`>${relatedNumber}-`, 'g'))].length, 2);
+  }
+});
+
 test('민간공고 21~24는 원본 상세 API를 사용하고 응답을 보존한다', async (t) => {
   const key = { number: 'R26BK01827103', revision: '001' };
   // 연락처만 채운 담당 정보로 펼침 상세의 빈 하위 필드를 검증한다.
