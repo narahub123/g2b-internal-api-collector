@@ -23,6 +23,8 @@ import {
 import { createG2bSession } from "@/shared/api/g2b/g2b-session";
 import { findMaintenance, throwIfMaintenance } from "@/shared/api/g2b/g2b-maintenance";
 import { postG2b, type G2bRequest } from "./request";
+import { collectPrivateOpeningPages, privateOpeningHasMore } from "./private-opening-pages";
+import { privateNoticeBusinessCodes } from "@/shared/lib/g2b/g2b-business";
 import { collectOnce } from "./collect-once";
 import { trackCollectionAttempt, trackCollectionLookup } from "./collection-attempt";
 import { qualificationReviewVisible } from "@/entities/opening-result/model/opening-result-display";
@@ -145,7 +147,18 @@ export async function collectOpeningResult(
         (force || qualificationReview === undefined) &&
         qualificationReviewVisible(resolveOpeningResultEndpoint(query), detail);
       // 분류와 API 유형이 모두 같은 저장 결과만 수집 완료로 간주한다.
-      const missing = queries.filter((query) => force || !matchingPrevious(query));
+      const missing = queries.filter(
+        /**
+         * 미수집 분류와 최근 일부 목록만 저장된 민간 분류를 확인한다.
+         * @param query 현재 작업의 분류 조회 조건.
+         * @returns 개찰 상세 조회가 필요하면 참.
+         */
+        function needsDetail(query) {
+          // 기존 분류가 없거나 강제 요청이면 조회하고 민간은 목록 완결도도 확인한다.
+          const entry = matchingPrevious(query);
+          return force || !entry ||
+            (privateNoticeBusinessCodes.has(query.businessCode) && privateOpeningHasMore(entry.detail));
+        });
       const savedReviewTargets = force ? [] : queries.flatMap((query) => {
         const entry = matchingPrevious(query);
         return entry && needsReview(entry) ? [entry] : [];
@@ -179,9 +192,7 @@ export async function collectOpeningResult(
               config.endpoint === privateOpeningEndpoint ? undefined : openingResultMenu,
             );
             // 외부 조회에 사용한 조건을 보존하고 검증에 성공한 원본을 분류에 넣는다.
-            const entry: OpeningResultEntry = {
-              query,
-              detail: await collectionStep("개찰결과 응답 검증",
+            const detail = await collectionStep("개찰결과 응답 검증",
                 /**
                  * 요청에 사용한 식별자로 개찰 응답을 검증한다.
                  * @returns 저장할 개찰 상세 자료.
@@ -190,7 +201,12 @@ export async function collectOpeningResult(
                 function validateDetail() {
                   // 식별자 또는 필수 응답이 다른 자료가 저장되지 않도록 검증한다.
                   return openingResultDetail(config.endpoint, payload, key, query);
-                }),
+                });
+            // 민간 분류는 전 페이지가 완료된 뒤에만 기존 저장 단계에 전달한다.
+            const entry: OpeningResultEntry = {
+              query,
+              detail: config.endpoint === privateOpeningEndpoint
+                ? await collectPrivateOpeningPages(detail, query, request) : detail,
             };
             // 동일 분류의 이미 확보한 적격심사 자료는 새 결과에도 유지한다.
             const previousReview = matchingPrevious(query)?.qualificationReview;

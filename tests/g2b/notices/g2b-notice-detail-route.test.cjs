@@ -412,6 +412,9 @@ test("민간과 연계기관은 최초 업무진행 응답으로만 개찰결과
   let scenario;
   let progressCalls = 0;
   let openingCalls = 0;
+  // 민간 목록 제출은 상세 요청과 별도로 세고 후속 응답 실패를 재현한다.
+  let listPages = [];
+  let failOpeningPage = false;
   /**
    * 수집에 필요한 나라장터 응답을 외부 연결 없이 제공한다.
    * @param path 요청 경로.
@@ -461,13 +464,30 @@ test("민간과 연계기관은 최초 업무진행 응답으로만 개찰결과
     assert.equal(path, "/nn/nnb/nnbd/selectOobsRsltDetl.do");
     assert.equal(new Headers(options.headers).get("Menu-Info"),
       '{"menuNo":"15620","menuCangVal":"FIUA027_01","bsneClsfCd":"%EC%97%85130020","scrnNo":"08542"}');
+    const listPage = input.dlSrchCndtM.currentPage;
+    // 일반용역만 여러 페이지를 사용하여 기존 저장본 보존까지 확인한다.
+    const multipage = progress.prcmBsneSeCd === "22";
+    if (multipage && typeof listPage === "number") {
+      // 첫 상세가 아닌 목록 요청은 별도 제출 식별자로 전송한다.
+      openingCalls--;
+      listPages.push(listPage);
+      assert.match(new Headers(options.headers).get("submissionid"), /selectOobsRsltDetlLst$/);
+      if (failOpeningPage && listPage === 2) return success({ result: { oobsRsltList: [] } });
+      const rows = [];
+      for (let index = 0; index < (listPage === 1 ? 10 : 1); index++) {
+        const rowNum = (listPage - 1) * 10 + index + 1;
+        rows.push({ rowNum, totCnt: 11, nextRowYn: listPage === 1 ? "Y" : "N", currentPage: listPage });
+      }
+      return success({ result: { oobsRsltList: rows } });
+    }
     assert.equal(new Headers(options.headers).get("submissionid"), "FIUA027_01_wframe_popupCnts_onbsRsltWfrm_selectOobsRsltDetl");
     assert.deepEqual(input.dlSrchCndtM, {
       bidPbancNo: source, bidPbancOrd: rawRevision, bidClsfNo: "1", bidPrgrsOrd: "001",
       bidPbancPgstCd: "", kbrdrId: "", etpsUntyGrpNo: "", prcrId: "", prcsRsn: "",
       cvlnOrbySeCd: "", cvlnEtpsSrngPgstCd: "", myBdonLisMovYn: "", currentPage: "", recordCountPerPage: "10",
     });
-    return success({ result: { pbancMap: input.dlSrchCndtM, noceMap: {}, grdLisList: [], oobsRsltList: [] } });
+    return success({ result: { pbancMap: input.dlSrchCndtM, noceMap: {}, grdLisList: [],
+      oobsRsltList: multipage ? [{ rowNum: 1, totCnt: 11, nextRowYn: "Y" }] : [] } });
   });
   try {
     // 실제 작업과 관계 저장소를 통해 각 유형의 수집 결과를 확인한다.
@@ -495,6 +515,7 @@ test("민간과 연계기관은 최초 업무진행 응답으로만 개찰결과
       // 업무진행 1회와 개찰 상세 1회로 유효한 분류만 저장한다.
       progressCalls = 0;
       openingCalls = 0;
+      listPages = [];
       const [id] = await repository.noticeQueue.enqueue([input], true);
       // 오류가 있으면 시나리오와 작업 결과를 함께 표시한다.
       const outcome = await executeNoticeJob({ id, input, force: true, executions: 1 });
@@ -510,7 +531,28 @@ test("민간과 연계기관은 최초 업무진행 응답으로만 개찰결과
       const saved = await repository.findOpeningResult(resultKey);
       assert.equal(saved.results.length, 1);
       assert.equal(saved.results[0].query.number, storage.number);
-      if (!linked) assert.deepEqual(saved.results[0].detail.oobsRsltList, []);
+      if (!linked && businessCode !== "22") assert.deepEqual(saved.results[0].detail.oobsRsltList, []);
+      if (businessCode === "22") {
+        // 전체 행이 저장된 뒤 후속 페이지가 실패하면 현재 결과를 부분 목록으로 덮어쓰지 않는다.
+        assert.deepEqual(listPages, [1, 2]);
+        assert.equal(saved.results[0].detail.oobsRsltList.length, 11);
+        failOpeningPage = true;
+        await assert.rejects(collectOpeningResult(resultKey, [saved.results[0].query], true));
+        const afterFailure = await repository.findOpeningResult(resultKey);
+        assert.deepEqual(afterFailure.results, saved.results);
+        failOpeningPage = false;
+        // 최근 일부 목록을 저장한 상태에서는 강제 옵션 없이 전체를 다시 수집한다.
+        const entry = saved.results[0];
+        await repository.saveOpeningResult({
+          ...saved, collectedAt: new Date().toISOString(),
+          results: [{ ...entry, detail: { ...entry.detail, oobsRsltList: entry.detail.oobsRsltList.slice(0, 1) } }],
+        });
+        await collectOpeningResult(resultKey, [entry.query]);
+        assert.equal((await repository.findOpeningResult(resultKey)).results[0].detail.oobsRsltList.length, 11);
+        assert.deepEqual(listPages, [1, 2, 1, 2, 1, 2]);
+        assert.deepEqual([progressCalls, openingCalls], [1, 3]);
+        continue;
+      }
       await collectOpeningResult(resultKey, [saved.results[0].query], true);
       assert.deepEqual([progressCalls, openingCalls], [1, 2]);
     }

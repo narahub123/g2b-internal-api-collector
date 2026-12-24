@@ -12,6 +12,31 @@ import { privateNoticeBusinessCodes } from "@/shared/lib/g2b/g2b-business";
 // 민간 상세 제출과 응답 검증에 같은 전용 API 이름을 사용한다.
 export const privateOpeningEndpoint = "selectOobsRsltDetl";
 
+// 민간 개찰 API의 기본 페이지 크기를 모든 목록 제출에서 고정한다.
+export const privateOpeningPageSize = 10;
+
+/**
+ * 민간 개찰의 최초 상세 또는 번호가 있는 목록 제출을 구성한다.
+ * @param query 공고·공고차수·개찰차수와 분류가 일치하는 조회 조건.
+ * @param page 생략하면 최초 상세, 지정하면 1부터 시작하는 목록 페이지.
+ * @returns 같은 민간 경로와 제출 종류에 맞는 조회 본문.
+ */
+export function privateOpeningRequest(query: OpeningResultQuery, page?: number) {
+  // 번호를 지정한 경우에만 목록 전용 제출 식별자와 페이지를 전달한다.
+  return {
+    endpoint: privateOpeningEndpoint as typeof privateOpeningEndpoint,
+    path: "/nn/nnb/nnbd/selectOobsRsltDetl.do",
+    submission: `FIUA027_01_wframe_popupCnts_onbsRsltWfrm_selectOobsRsltDetl${page === undefined ? "" : "Lst"}`,
+    input: { dlSrchCndtM: {
+      bidPbancNo: query.number, bidPbancOrd: query.revision,
+      bidClsfNo: query.classification, bidPrgrsOrd: query.openingRevision,
+      bidPbancPgstCd: "", kbrdrId: "", etpsUntyGrpNo: "", prcrId: "", prcsRsn: "",
+      cvlnOrbySeCd: "", cvlnEtpsSrngPgstCd: "", myBdonLisMovYn: "",
+      currentPage: page ?? "", recordCountPerPage: String(privateOpeningPageSize),
+    } },
+  };
+}
+
 const prefix = "/pb/pbo/pboc/OnbsRslt/";
 const submissionPrefix =
   "FIUA027_01_wframe_popupCnts_bidPbancWfrm_mainWframe_onbsDtlInfo_wframe_popupCnts_";
@@ -62,29 +87,7 @@ export function openingResultRequest(
   // 민간은 기존 상태별 표시 구분과 관계없이 같은 상세 API로 요청한다.
   if (privateNoticeBusinessCodes.has(query.businessCode)) {
     // 원본 첫 상세 요청의 조회 조건을 그대로 전달한다.
-    return {
-      endpoint: privateOpeningEndpoint as typeof privateOpeningEndpoint,
-      path: "/nn/nnb/nnbd/selectOobsRsltDetl.do",
-      submission: "FIUA027_01_wframe_popupCnts_onbsRsltWfrm_selectOobsRsltDetl",
-      input: {
-        dlSrchCndtM: {
-          bidPbancNo: key.number,
-          bidPbancOrd: key.revision,
-          bidClsfNo: query.classification,
-          bidPrgrsOrd: key.openingRevision,
-          bidPbancPgstCd: "",
-          kbrdrId: "",
-          etpsUntyGrpNo: "",
-          prcrId: "",
-          prcsRsn: "",
-          cvlnOrbySeCd: "",
-          cvlnEtpsSrngPgstCd: "",
-          myBdonLisMovYn: "",
-          currentPage: "",
-          recordCountPerPage: "10",
-        },
-      },
-    };
+    return privateOpeningRequest(query);
   }
   const endpoint = resolveOpeningResultEndpoint(query);
   if (!endpoint) throw new Error("지원하지 않는 개찰결과 API 유형입니다.");
