@@ -173,7 +173,7 @@ export async function NoticeDetail({
     orderPlanPath: (number: string) => string | undefined | Promise<string | undefined>;
     priorSpecPath: (number: string) => string | undefined | Promise<string | undefined>;
   };
-  // 기존 공고 연관정보에서 제공하지 않은 관리자 관계 링크다.
+  // 관리자와 사용자 상세의 공고 연관정보에 추가하는 업무 링크다.
   supplementalRelations?: ReactNode;
   renderActions?: (input: { number: string; revision: string; methodCode: string }) => ReactNode;
   /** 조회 대상 공고의 현장설명일시 값 옆에 표시하는 참가조회 버튼이다. */
@@ -574,9 +574,11 @@ export async function NoticeDetail({
                       </dd>
                     </div>
                   ))}
+                {/* 기존 관계 필드 뒤에 중복 없는 추가 링크를 표시한다. */}
+                {supplemental && (
+                  <div className="min-w-0">{supplemental}</div>
+                )}
               </dl>
-              {/* 기존 관계 필드 뒤에 중복 없는 추가 링크를 표시한다. */}
-               {supplemental}
               {/* 빈 중첩 표는 별도 안내가 있을 때만 안내를 출력한다. */}
               {"nestedTable" in section && section.nestedTable && (section.nestedTable.rows.length > 0 ||
                 ("note" in section.nestedTable && typeof section.nestedTable.note === "string" &&
