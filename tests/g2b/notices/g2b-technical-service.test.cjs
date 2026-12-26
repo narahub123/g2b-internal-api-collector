@@ -11,7 +11,7 @@ initializeRepository();
  * @param t 외부 상세 및 부가 조회를 대체할 테스트 컨텍스트.
  */
 test('기술용역 상세는 전용 API와 담당자 배열을 사용한다', async (t) => {
-  // 통합검색 HAR의 공고 식별자와 기술용역 배열 구조를 재현한다.
+  // 기술용역 HAR의 공고 식별자와 기술용역 배열 구조를 재현한다.
   const key = { number: 'R26BK01864837', revision: '000' };
   // HAR에서 화면 검증에 필요한 공고명, 일정 순번, 가격과 배열 구조를 발췌한다.
   const payload = {
@@ -40,9 +40,13 @@ test('기술용역 상세는 전용 API와 담당자 배열을 사용한다', as
       payload.dmItemMap,
     ] });
     if (path.endsWith('/selectNtcPstList.do')) return success({ dlPstL: [] });
-    // 실제 통합검색 요청에서 확인한 전용 경로와 제출 ID를 검증한다.
+    // 입찰공고 HAR의 전용 경로, 헤더와 공고 식별자를 검증한다.
     assert.equal(path, '/pn/pnp/pnpe/TechBidPbac/selectTechAnncMngV.do');
-    assert.equal(options.headers.submissionid, 'FIUA027_01_wframe_popupCnts_bidPbancWfrm_mainWframe_selectTechAnncMngV');
+    const headers = new Headers(options.headers);
+    assert.equal(headers.get('submissionid'), 'mf_wfm_container_mainWframe_selectTechAnncMngV');
+    assert.equal(JSON.parse(headers.get('menu-info')).menuCangVal, 'PNPE027_01');
+    assert.equal(headers.get('usr-id'), null);
+    assert.equal(headers.get('cookie'), null);
     assert.equal(JSON.parse(options.body).dmItemMap.bidPbancOrd, '000');
     return success(payload);
   });
@@ -180,4 +184,54 @@ test('기술용역 지역제한 안내 문구는 공동수급 구성방식에 �
       assert.equal(payload.dmItemMap.rgnLmtGuidCn, scenario.guide);
     });
   }
+});
+
+/**
+ * 입찰공고 상세의 공개 여부가 평가결과 수집으로 연결되는지 검증한다.
+ * @param t 기술용역 상세와 평가 API를 대체할 테스트 컨텍스트.
+ */
+test('입찰공고 상세의 공개 여부로 설계공모 평가결과를 조회한다', async (t) => {
+  // 두 HAR가 공통으로 조회한 공고번호와 차수를 사용한다.
+  const key = { number: 'R26BK01724690', revision: '000' };
+  const identity = { bidPbancNo: key.number, bidPbancOrd: key.revision };
+  // 발급 쿠키에 번호를 붙여 후속 평가 요청에서 같은 세션을 사용하는지 확인한다.
+  let issued = 0;
+  let evaluationCookie;
+  let resultCalls = 0;
+  mockFetch(t, (path, options) => {
+    // 세션 발급 및 수집 보조 요청에 응답한다.
+    if (path === '/') return new Response('공개 조회', { headers: { 'Set-Cookie': `testSession=${++issued}; Path=/; Secure` } });
+    if (path.endsWith('/srchWorkPrgs.do')) return success({ dlWorkPrgsL: [] });
+    if (path.endsWith('/selectNtcPstList.do')) return success({ dlPstL: [] });
+    // 요청 화면에 따라 공개 여부 필드가 달라진 원본 응답을 재현한다.
+    const headers = new Headers(options.headers);
+    if (path.endsWith('/selectTechAnncMngV.do')) {
+      // 입찰공고 기본 상세에는 평가 조회용 세션 헤더를 전달하지 않는다.
+      assert.equal(headers.get('cookie'), null);
+      assert.equal(headers.get('usr-id'), null);
+      return success({
+        dmItemMap: { ...identity, bidPbancNm: '공개 설계공모', prcmBsneSeCd: '05', scsbdMthdCd: '낙030017',
+          ...(JSON.parse(headers.get('menu-info')).menuCangVal === 'PNPE027_01' ? { pssrpEvlRsltRlsYn: 'Y' } : {}) },
+        dmItemSubMap2: { evlSysUtztnYn1: 'Y' },
+      });
+    }
+    // 평가 등록 건수와 공개 결과 요청에만 익명 세션이 포함되어야 한다.
+    const cookie = headers.get('cookie');
+    assert.match(cookie ?? '', /^testSession=\d+$/);
+    assert.equal(headers.get('usr-id'), 'null');
+    // 병행 요청 중 먼저 도착한 평가 요청의 세션을 기록해 후속 요청과 비교한다.
+    evaluationCookie ??= cookie;
+    assert.equal(cookie, evaluationCookie);
+    if (path.endsWith('/selectEvstInfo.do')) return success({ result: [] });
+    assert.ok(path.endsWith('/selectDpcsEvlRsltPvLst.do'), path);
+    assert.equal(headers.get('submissionid'), 'mf_wfm_container_mainWframe_wframe4_DesignPbcsEvlRsltPV_wframe_popupCnts_selectDpcsEvlRsltPvLst');
+    resultCalls++;
+    return success({ dlSrchEvlRsltL: [{ etpsNm: '공개 업체' }] });
+  });
+  // 상세 수집 진입점에서 공개 플래그를 읽고 결과 원본을 저장 대상으로 넘긴다.
+  const { notice } = await collectNotice(key, '낙030017', assert.fail, {
+    registrationType: '', businessCode: '05', rawRevision: '000',
+  });
+  assert.equal(resultCalls, 1);
+  assert.equal(notice.documents.evaluation.result.dlSrchEvlRsltL[0].etpsNm, '공개 업체');
 });

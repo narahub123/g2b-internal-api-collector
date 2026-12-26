@@ -11,7 +11,7 @@ import { getNoticePriorSpecNumber } from "@/entities/prior-spec/model/prior-spec
 import { createG2bSession } from "@/shared/api/g2b/g2b-session";
 import { findMaintenance, throwIfMaintenance } from "@/shared/api/g2b/g2b-maintenance";
 import { attachmentGroup } from "@/shared/model/g2b/g2b-attachments";
-import { postG2b, G2bAccessDenied } from "./request";
+import { bidNoticeDetailMenu, bidNoticeDetailSubmissionPrefix, postG2b, G2bAccessDenied } from "./request";
 import { collectNoticeEvaluation } from "./notice-evaluation";
 import { collectNoticeGuidance } from "./notice-guidance";
 import { collectDocumentList, collectAttachments } from "./attachments";
@@ -464,11 +464,13 @@ export async function collectNotice(
         },
       },
     ) :
-    // 기술용역 상세 조회는 HAR에서 실제 값이 들어 있는 공고번호와 차수를 전달한다.
+    // 기술용역 기본 상세는 기본 요청 함수와 입찰공고 헤더로 설계공모 평가결과 공개 여부를 받는다.
     technicalService ? await postG2b(
       "/pn/pnp/pnpe/TechBidPbac/selectTechAnncMngV.do",
-      submissionPrefix + "selectTechAnncMngV",
+      bidNoticeDetailSubmissionPrefix + "selectTechAnncMngV",
       { dmItemMap: { bidPbancNo: key.number, bidPbancOrd: key.revision } },
+      undefined,
+      bidNoticeDetailMenu,
     ) : await postG2b(
     // 공사 외의 기본 상세와 전용 제출을 구현하기 전인 하위 유형은 품목 상세를 사용한다.
     construction ? "/pn/pnp/pnpe/facilBidPbac/selectFacilAnncMngV.do" :

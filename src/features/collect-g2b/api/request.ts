@@ -3,6 +3,11 @@ import { collectionError } from "@/shared/api/g2b/collection-diagnostic";
 
 const origin = "https://www.g2b.go.kr";
 
+// 입찰공고 상세와 그 안에서 호출하는 평가표 등록 건수의 원본 메뉴 정보다.
+export const bidNoticeDetailMenu = '{"menuNo":"01196","menuCangVal":"PNPE027_01","bsneClsfCd":"%EC%97%85130026","scrnNo":"06085"}';
+// 입찰공고 상세와 하위 프레임에서 사용하는 원본 제출 식별자 접두사다.
+export const bidNoticeDetailSubmissionPrefix = "mf_wfm_container_mainWframe_";
+
 // Menu-Info는 나라장터 내부 API에서 요청 화면을 구분한다.
 const detailMenu =
   '{"menuNo":"15620","menuCangVal":"FIUA027_01","bsneClsfCd":"%EC%97%85130020","scrnNo":"08542"}';

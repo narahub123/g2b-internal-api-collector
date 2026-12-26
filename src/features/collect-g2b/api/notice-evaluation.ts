@@ -4,10 +4,7 @@ import { noticePostRecord as record } from "@/entities/notice/model/notice-posts
 import { collectionValidationError } from "@/shared/api/g2b/collection-diagnostic";
 import { findMaintenance, throwIfMaintenance } from "@/shared/api/g2b/g2b-maintenance";
 import { createG2bSession } from "@/shared/api/g2b/g2b-session";
-import { postG2b } from "./request";
-
-// 기술용역 상세의 등록 건수 요청 메뉴다.
-const technicalMenu = '{"menuNo":"01196","menuCangVal":"PNPE027_01","bsneClsfCd":"%EC%97%85130026","scrnNo":"06085"}';
+import { bidNoticeDetailMenu, bidNoticeDetailSubmissionPrefix, postG2b } from "./request";
 // 공통 평가표 상세 조회 메뉴다.
 const sheetMenu = '{"menuNo":"13978","menuCangVal":"EEAZ001_01","bsneClsfCd":"%EC%97%85130033","scrnNo":"08243"}';
 // 설계공모 공개 평가결과 조회 메뉴다.
@@ -15,7 +12,7 @@ const resultMenu = '{"menuNo":"23683","menuCangVal":"EEPH027_01","bsneClsfCd":"%
 // 일반·외자 상세 요청의 화면 식별자 접두사다.
 const ordinaryFrame = "FIUA027_01_wframe_popupCnts_bidPbancWfrm_mainWframe_wframe1";
 // 설계공모 단계별 요청의 화면 식별자 접두사다.
-const technicalFrame = "mf_wfm_container_mainWframe_wframe";
+const technicalFrame = bidNoticeDetailSubmissionPrefix + "wframe";
 // 등록 건수 검증과 실패 이력에 사용할 요청 경로다.
 const countPath = "/pn/pnp/pnpe/commBidPbac/selectEvstInfo.do";
 // 평가유형별 상세 원본을 조회하는 경로다.
@@ -60,7 +57,7 @@ export async function collectNoticeEvaluation(
   const identity = { bidPbancNo: key.number, bidPbancOrd: key.revision };
   // 공개 평가결과 요청은 평가표 성공 여부와 독립적으로 한 번 실행한다.
   const publicResult = kind === "technical" && detail.pssrpEvlRsltRlsYn === "Y";
-  // 대상 공고당 익명 세션을 한 번 발급하고 단계별 건수, 상세, 공개 결과 요청에서 공유한다.
+  // 평가 조회 대상으로 확정된 공고만 세션을 한 번 발급해 모든 평가 요청에 공유한다.
   const session = createG2bSession();
 
   /**
@@ -110,7 +107,7 @@ export async function collectNoticeEvaluation(
         evlTyCd: "", evlSeCd: category, ...identity, rfpNo: "", rfpOrd: "", evlStepVal: step,
         lcrtTyCd: detail.lcrtTyCd ?? "", dmstUntyGrpNo: kind === "technical" ? detail.dmstUntyGrpNo ?? "" : "",
         ...(kind === "foreign" ? { evlMaagSeCd: "" } : {}),
-      } }, request, kind === "technical" ? technicalMenu : undefined);
+      } }, request, kind === "technical" ? bidNoticeDetailMenu : undefined);
       // 해당 단계의 원본 유형 배열을 검증한다.
       const counts = responseRows(response, "result").map(record);
       // 유형별 요청을 모두 마칠 때까지 대기해 부분 성공을 보존한다.
