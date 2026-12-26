@@ -6,6 +6,7 @@ import { orderPlanUnavailableMessage, orderPlanUnprocessableStatus } from "@/sha
 import { priorSpecUnavailableMessage, priorSpecUnavailableStatus } from "@/shared/config/g2b-prior-spec";
 import { Accordion } from "@/shared/ui/accordion";
 import { Button } from "@/shared/ui/button";
+import { evaluationContent, NoticeEvaluationFields } from "./NoticeEvaluationFields";
 import { InlineAccordion } from "@/shared/ui/inline-accordion";
 import { NoticePostsSection } from "./NoticePostsSection";
 import type { AttachmentPreviewLookup } from "@/shared/model/g2b/attachment-extraction";
@@ -412,7 +413,18 @@ export async function NoticeDetail({
     ]),
   );
   // 유형별 표시 모델에 관계와 첨부의 실제 표시 상태를 더한 뒤 최상위 본문을 판정한다.
-  const sectionCandidates = supplementalSection ? [...sections, supplementalSection] : sections;
+  // 현재 공고 차수에 저장된 평가 원본을 단계별 표시값으로 변환한다.
+  const noticeEvaluation = notice.documents?.evaluation;
+  // 일반·외자 평가표는 전용 섹션으로 배치하고 기술용역은 기존 단계에 귀속한다.
+  const technicalEvaluation = notice.documents?.technicalService === true;
+  // 표시할 평가표가 있는 경우에만 일반·외자 평가 섹션 후보를 만든다.
+  const ordinaryEvaluation = evaluationContent(!technicalEvaluation ? noticeEvaluation?.stages[0] : undefined, undefined);
+  // 전용 섹션은 원본 규격가격동시·2단계 경쟁 정보 다음에 삽입한다.
+  const sectionCandidates = [
+    ...sections.flatMap((section) => section.title === "규격가격동시/2단계경쟁" && ordinaryEvaluation.sheets.length
+      ? [section, { title: "평가표", fields: [] }] : [section]),
+    ...(supplementalSection ? [supplementalSection] : []),
+  ];
   // 실제로 보이는 섹션만 남긴 뒤 연관정보의 기준 위치를 찾는다.
   const visibleSections = placeNoticeRelations(sectionCandidates.map((section) => {
     // 제목은 원본 순서를 유지하면서 관계 및 문서 분기를 찾는 데 사용한다.
@@ -437,9 +449,17 @@ export async function NoticeDetail({
       : undefined;
     // 필드와 하위 항목을 한 번 거르고 섹션 판정과 렌더링에 모두 전달한다.
     const fields = "fields" in section ? section.fields.flatMap(visibleNoticeField) : [];
+    // 기술용역은 원본의 단계 제목에 맞춰 해당 단계의 자료만 연결한다.
+    const step = title === "설계공모" || title === "설계공모 1단계" ? "1" : title === "설계공모 2단계" ? "2" : undefined;
+    // 일반·외자 전용 섹션과 설계공모 하위 섹션의 표시 데이터를 계산한다.
+    const assessment = title === "평가표" ? ordinaryEvaluation
+      : technicalEvaluation && step ? evaluationContent(noticeEvaluation?.stages.find((stage) => stage.step === step), noticeEvaluation?.result)
+        : undefined;
+    // 기존 필드가 없어도 표시할 평가 자료가 있는 섹션은 유지한다.
+    const visibleAssessment = assessment && (assessment.sheets.length || assessment.results.length) ? assessment : undefined;
     // 최상위 렌더링에 필요한 정보와 표시할 필드를 함께 반환한다.
-    return { section, title, supplemental, contracts, relatedNotices, privateNotices, fileKind, fileFailure, files, fields };
-  }).filter(({ section, supplemental, contracts, relatedNotices, privateNotices, fileKind, fileFailure, files, fields }) => {
+    return { section, title, supplemental, contracts, relatedNotices, privateNotices, fileKind, fileFailure, files, fields, visibleAssessment };
+  }).filter(({ section, supplemental, contracts, relatedNotices, privateNotices, fileKind, fileFailure, files, fields, visibleAssessment }) => {
     // 한 탭이라도 원본 품목이 있으면 신청대상물품을 표시한다.
     if (masTables && section.title === "신청대상물품") return Boolean(defaultMasTab);
     // 첨부는 공개 파일 또는 조회 실패가 있을 때 표시한다.
@@ -452,7 +472,7 @@ export async function NoticeDetail({
       // 중첩 표의 제목은 제외하고 안내 문구나 셀이 있을 때 본문으로 간주한다.
       const nested = "nestedTable" in section ? section.nestedTable : undefined;
       // 기존 필드와 병합된 관계 및 중첩 표 중 표시할 내용이 있는지 반환한다.
-      return fields.length > 0 || Boolean(supplemental || contracts.length || relatedNotices?.length || privateNotices.length || (nested && (
+      return fields.length > 0 || Boolean(visibleAssessment || supplemental || contracts.length || relatedNotices?.length || privateNotices.length || (nested && (
         ("note" in nested && typeof nested.note === "string" && hasNoticeContent(nested.note, true)) ||
         hasNoticeTableContent(nested)
       )));
@@ -521,7 +541,7 @@ export async function NoticeDetail({
           />
         )}
         {/* 표시가 확정된 섹션만 그리며 관련공고 주소는 기존 방식으로 조회한다. */}
-        {visibleSections.map(async ({ section, title, supplemental, contracts, relatedNotices, privateNotices, fileKind, fileFailure, fields }) => {
+        {visibleSections.map(async ({ section, title, supplemental, contracts, relatedNotices, privateNotices, fileKind, fileFailure, fields, visibleAssessment }) => {
           // 관련공고를 앞에 배치할 수 있도록 계약 관계 목록을 복사한다.
           const relatedLinks = [...contracts];
           // 같은 섹션에 표시할 원본 관련공고와 민간 원본의 공개 주소를 공통 링크 목록으로 구성한다.
@@ -666,6 +686,13 @@ export async function NoticeDetail({
                 )}
               </dl>
               {/* 빈 중첩 표는 별도 안내가 있을 때만 안내를 출력한다. */}
+              {/* 기술용역은 단계 정보 바로 아래에 평가표 하위 제목을 추가한다. */}
+              {visibleAssessment && (
+                <div className="mt-4 grid gap-3">
+                  {technicalEvaluation && <h3 className="text-sm font-semibold">평가표</h3>}
+                  <NoticeEvaluationFields {...visibleAssessment} />
+                </div>
+              )}
               {"nestedTable" in section && section.nestedTable && (section.nestedTable.rows.length > 0 ||
                 ("note" in section.nestedTable && typeof section.nestedTable.note === "string" &&
                   hasNoticeContent(section.nestedTable.note, true))) && (
