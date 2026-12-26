@@ -11,7 +11,8 @@ import { getNoticePriorSpecNumber } from "@/entities/prior-spec/model/prior-spec
 import { createG2bSession } from "@/shared/api/g2b/g2b-session";
 import { findMaintenance, throwIfMaintenance } from "@/shared/api/g2b/g2b-maintenance";
 import { attachmentGroup } from "@/shared/model/g2b/g2b-attachments";
-import { postG2b, G2bAccessDenied } from "./request";
+import { bidNoticeDetailMenu, bidNoticeDetailSubmissionPrefix, postG2b, G2bAccessDenied } from "./request";
+import { collectNoticeEvaluation } from "./notice-evaluation";
 import { collectNoticeGuidance } from "./notice-guidance";
 import { collectDocumentList, collectAttachments } from "./attachments";
 import { fetchWorkProgress } from "./work-progress";
@@ -463,11 +464,13 @@ export async function collectNotice(
         },
       },
     ) :
-    // 기술용역 상세 조회는 HAR에서 실제 값이 들어 있는 공고번호와 차수를 전달한다.
+    // 기술용역 기본 상세는 기본 요청 함수와 입찰공고 헤더로 설계공모 평가결과 공개 여부를 받는다.
     technicalService ? await postG2b(
       "/pn/pnp/pnpe/TechBidPbac/selectTechAnncMngV.do",
-      submissionPrefix + "selectTechAnncMngV",
+      bidNoticeDetailSubmissionPrefix + "selectTechAnncMngV",
       { dmItemMap: { bidPbancNo: key.number, bidPbancOrd: key.revision } },
+      undefined,
+      bidNoticeDetailMenu,
     ) : await postG2b(
     // 공사 외의 기본 상세와 전용 제출을 구현하기 전인 하위 유형은 품목 상세를 사용한다.
     construction ? "/pn/pnp/pnpe/facilBidPbac/selectFacilAnncMngV.do" :
@@ -583,6 +586,17 @@ export async function collectNotice(
   const guidanceType = catalog || mas || isEtc || privateSource || linkedInstitutionKey ? undefined
     : construction ? "construction" : technicalService ? "technical" : foreignGoods ? "foreign"
     : detail.prcmBsneSeCd === "01" ? "goods" : undefined;
+  // 공사·별도 업무 상세를 제외하고 확인된 일반·외자·기술용역에만 평가 조회를 연결한다.
+  const evaluationKind = isEtc || privateSource || linkedInstitutionKey || mas ? undefined
+    : technicalService ? "technical" : foreignGoods || mainDetail === "foreign-service" ? "foreign"
+    : mainDetail === "domestic-goods" || mainDetail === "general-service" ||
+      (mainDetail === "item" && ["01", "03"].includes(detail.prcmBsneSeCd)) ? "general" : undefined;
+  // 단계별 원본 맵과 원본 공고차수를 전달하고 부가 조회 실패를 이력에 남긴다.
+  const evaluationRequest = evaluationKind ? collectNoticeEvaluation(
+    { number: key.number, revision: String(revision) }, evaluationKind, detail,
+    noticePostRecord(technicalService ? payload.dmItemSubMap2 : foreignGoods ? detail : payload.dmEvlStepMap),
+    recordFailure,
+  ) : undefined;
   // 일반 부가 조회 오류는 공고 저장을 허용하지만 점검이 있으면 공고 저장을 보류한다.
   const outcomes = await Promise.allSettled([
     progress ? progress.observe("body", attachmentRequest, (attachments) => ({ documents: { attachments } })) : attachmentRequest,
@@ -638,11 +652,13 @@ export async function collectNotice(
     reserveCode ? fetchReserveAttachmentNotice(key) : undefined,
     // MAS 규격 그룹이 있을 때만 공고규격 첨부 목록을 조회한다.
     masSpecificationGroup ? collectAttachments(masSpecificationGroup, "mas-specification") : undefined,
+    // 평가 API가 종료되기 전까지 전체 저장 시점을 기다린다.
+    evaluationRequest,
   ]);
   // 모든 분기가 종료되면 시작된 등록을 마쳐 실행권 밖에 쓰기를 남기지 않는다.
   await progress?.flush();
   // 부가 조회별 결과를 분리해 기존 저장 항목과 규격서 목록에 반영한다.
-  const [attachments, proposal, contractLinks, openingResults, posts, orderPlan, priorSpec, privatePosts, privateCodeNames, baseAmount, specifications, mainTradeRate, guidance, related, reserveAttachmentNotice, masSpecifications] = outcomes;
+  const [attachments, proposal, contractLinks, openingResults, posts, orderPlan, priorSpec, privatePosts, privateCodeNames, baseAmount, specifications, mainTradeRate, guidance, related, reserveAttachmentNotice, masSpecifications, evaluation] = outcomes;
   const collectedOrderPlan = orderPlan.status === "fulfilled" ? orderPlan.value : undefined;
   if (recordFailure) {
     if (collectedOrderPlan?.attachmentFailure) recordFailure(collectedOrderPlan.attachmentFailure.reason);
@@ -665,6 +681,8 @@ export async function collectNotice(
   }
   // 문서 조회 오류가 공고 상세와 다른 문서의 저장을 막지 않도록 실패 종류를 따로 기록한다.
   const documents: NonNullable<Notice["documents"]> = {
+    // 정상 조회와 일반 부분 실패를 구분한 평가 원본을 저장한다.
+    evaluation: evaluation.status === "fulfilled" ? evaluation.value : undefined,
     attachments:
       attachments.status === "fulfilled" ? attachments.value : undefined,
     proposal: proposal.status === "fulfilled" ? proposal.value?.proposal : undefined,

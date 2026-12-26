@@ -1,5 +1,6 @@
 import type { ContractRequestKey } from '@/entities/contract-request/model/contract-request';
 import type { ContractKey } from '@/entities/contract/model/contract';
+import type { NoticeEvaluation } from './notice-evaluation';
 import type { NoticeBaseAmount } from './base-amount';
 import type { NoticePosts } from './notice-posts';
 import type { NoticeGuidanceResult } from './conditional-guidance';
@@ -33,6 +34,8 @@ export type Notice = NoticeSummary & {
   contractRequests?: ContractRequestKey[];
   contracts?: ContractKey[];
   documents?: {
+    // 대상 단계의 평가표와 공개 평가결과를 담는 선택 원본이다.
+    evaluation?: NoticeEvaluation;
     // 기술용역 전용 상세 API에서 수집한 공고에만 저장하는 표시 출처다.
     technicalService?: true;
     // 물품 외자 전용 상세 API 응답으로 저장한 공고를 구분한다.

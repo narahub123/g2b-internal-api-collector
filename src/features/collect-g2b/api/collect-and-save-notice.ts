@@ -3,6 +3,7 @@ import { registerEarlyNoticeAttachments, selectAutomaticAttachmentCandidates,
   type AttachmentRegistrationCandidate } from "@/server/g2b/repository/attachment-auto-registration";
 import { readAttachmentExtractionSettings } from "@/server/g2b/repository/attachment-extraction-settings";
 import type { AttachmentExtractionSettingsValue } from "@/shared/model/g2b/attachment-extraction-settings";
+import { mergeNoticeEvaluation } from "@/entities/notice/model/notice-evaluation";
 import { mergeNoticeBaseAmount } from "@/entities/notice/model/base-amount";
 import { mergeNoticePosts, noticePostRecord } from "@/entities/notice/model/notice-posts";
 import { etcNoticeDetail, noticeAttachmentGroup, noticeDetail, privateNoticeResult } from "@/entities/notice/model/notice-detail";
@@ -48,11 +49,17 @@ function saveCollectedNotice(input: NoticeQueueInput, jobId: number, onPartialFa
     const missingBaseAmount = notice.baseAmount && (notice.baseAmount.unavailable?.length ||
       notice.baseAmount.posts?.entries.some((post) => !post.body ||
         (!post.attachments && attachmentGroup(noticePostRecord(post.detail?.dlPstM).untyAtchFileNo))));
-    if (assignmentFailed || documents?.masSpecificationFailed || documents?.unavailable?.length || missingPosts || missingBaseAmount || missingPrivatePosts || missingPrivateCodes ||
+    // 대상 단계에서 발생한 평가 조회 실패가 있을 때만 이전 평가 원본을 조회한다.
+    const evaluation = documents?.evaluation;
+    // 결과 또는 개별 유형 실패를 다른 부가 자료 복구와 같은 이전 원본 조회로 처리한다.
+    const evaluationFailed = evaluation?.resultFailed || evaluation?.stages.some(({ sheets }) => sheets.some(({ failed }) => failed));
+    if (assignmentFailed || evaluationFailed || documents?.masSpecificationFailed || documents?.unavailable?.length || missingPosts || missingBaseAmount || missingPrivatePosts || missingPrivateCodes ||
         notice.contractRequests === undefined || notice.contracts === undefined) {
       // 일시적인 문서 조회 실패 때문에 이전에 저장한 원본 목록을 잃지 않도록 한다.
       const previous = await collectionAsyncStep("저장소 이전 공고 조회", () =>
         repository.findUsableNotice(input));
+      // 현재 조회 및 공개 조건이 유지된 실패 항목만 동일 공고의 이전 평가 원본으로 보완한다.
+      if (evaluation && evaluationFailed) mergeNoticeEvaluation(evaluation, previous?.documents?.evaluation);
       if (documents) {
         // 배정요청만 실패하면 같은 제안요청 번호·차수의 이전 성공 배열을 새 원본에 병합한다.
         const savedProposal = previous?.documents?.proposal;
