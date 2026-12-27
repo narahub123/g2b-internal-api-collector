@@ -2,7 +2,7 @@ import { proposalEvaluationVisibility, proposalRfp, usesGeneralProposalDisplay }
 import { openingResultQuery } from "@/entities/opening-result/model/opening-result";
 import { noticeBaseAmountRows } from "./base-amount";
 import { getCatalogNoticeSections } from "./catalog-notice-display";
-import { agreementNoticeText, inlineRestrictionFields } from "./notice-inline-display";
+import { agreementNoticeText, getAllowedIndustriesGuidance, inlineRestrictionFields, licenseSharesGuidance } from "./notice-inline-display";
 import type { Notice } from "./types";
 import { constructionSectionOrder, getConstructionNoticeSections } from "./construction-notice-display";
 import { getTechnicalServiceSections, technicalServiceSectionOrder } from "./technical-service-notice-display";
@@ -698,17 +698,20 @@ export function getRelatedNoticeKeys(payload: RecordValue) {
  * @param rows 공고 상세 응답의 허용업종 목록.
  * @param licenseLimited 업종제한 적용 여부.
  * @param standard 표준공고서 적용 여부.
- * @returns 실제 허용업종 또는 조건에 따른 대체 행을 표시하는 표.
+ * @returns 실제 허용업종 또는 조건에 따른 대체 행과 안내 문구를 표시하는 표.
  */
 function getAllowedIndustriesTable(rows: unknown, licenseLimited: boolean, standard: boolean) {
   // 업종제한이 적용된 경우에만 실제 목록 또는 표준공고 여부에 따른 대체 행을 사용한다.
   const allowedIndustries = licenseLimited
     ? Array.isArray(rows) && rows.length ? rows : [{ lmtIntpNm: "-", bidPrmsIntpNm: standard ? "해당없음" : "공고서참조" }]
     : undefined;
-  return table("투찰가능한업종", allowedIndustries, [
-    ["lmtIntpNm", "투찰가능한업종"],
-    ["bidPrmsIntpNm", "허용업종"],
-  ]);
+  return {
+    ...table("투찰가능한업종", allowedIndustries, [
+      ["lmtIntpNm", "투찰가능한업종"],
+      ["bidPrmsIntpNm", "허용업종"],
+    ]),
+    guidanceLines: licenseLimited ? getAllowedIndustriesGuidance() : undefined,
+  };
 }
 
 /**
@@ -1047,7 +1050,10 @@ export function getNoticeDisplay(
         ["lcnsLmtYnNm", "업종제한"],
       ]),
       // 업종제한 안내와 허용업종 표, 업종별 지분율 표를 업종제한사항 위치에서 함께 펼친다.
-      ...inlineRestrictionFields("업종제한사항", licenseLimited ? displayValue(detail.intpLmtCn) ?? "" : "", [getAllowedIndustriesTable(payload.dmLcnsLmtPrmsIntpList, licenseLimited, detail.stdPbancDocAplcnYn === "Y"), licenseShares]),
+      ...inlineRestrictionFields("업종제한사항", licenseLimited ? displayValue(detail.intpLmtCn) ?? "" : "", [
+        getAllowedIndustriesTable(payload.dmLcnsLmtPrmsIntpList, licenseLimited, detail.stdPbancDocAplcnYn === "Y"),
+        { ...licenseShares, guidanceLines: licenseSharesGuidance },
+      ]),
       ...fields(detail, [
         ["bidPrcpLmtYnNm", "현장설명제한여부", showBriefing],
         ["itemClsfBdngLmtAtrbNm", "물품분류제한여부", !showBriefing],

@@ -183,3 +183,59 @@ test('빈 허용업종 목록은 업종제한과 표준공고 여부에 따라 �
     assert.doesNotMatch(unrestricted, /aria-label="투찰가능한업종"/);
   }
 });
+
+/** 일반공고와 경쟁적대화의 업종제한 안내 문구 및 색상과 표시 조건을 검증한다. */
+test('업종제한 안내는 공고 유형과 제한 조건에 따라 원문과 색상을 표시한다', async () => {
+  // 표시 모델과 독립적인 원문 기대값 및 색상을 준비한다.
+  const first = '[]안의 업종제한은 시스템상에 입력된 제한사항으로 공고서와 상이할 수도 있습니다. 입찰에 참여하시기 전에 ';
+  const second = '반드시 공고서를 숙지하여 정확한 제한 업종을 확인하시기 바랍니다.';
+  const allowed = '아래는 제한된 업종에 대해 투찰가능한 허용업종 상황을 보여줍니다. 확인하시기 바랍니다.';
+  const shares = '아래는 제한된 업종에 대한 업종별 지분율을 보여줍니다. 확인하시기 바랍니다.';
+  const blue = 'text-blue-600 dark:text-blue-400';
+
+  // 일반공고와 경쟁적대화의 실제 목록 및 대체 행에서 공통 안내를 확인한다.
+  for (const method of ['낙030005', '낙030008']) {
+    const detail = { prcmBsneSeCd: '01', scsbdMthdCd: method, lcnsLmtYn: 'Y', intpLmtCn: '업종제한 안내' };
+    const payload = {
+      dmItemMap: detail,
+      dmItemLmtList3: [{ lmtGupSqno: '1', bidLmtUntyNm: '지분율업종', prspRt: '100' }],
+    };
+
+    for (const rows of [[{ lmtIntpNm: '제한업종', bidPrmsIntpNm: '허용업종명' }], []]) {
+      const html = await renderNotice({ ...payload, dmLcnsLmtPrmsIntpList: rows });
+
+      // 공고서 숙지와 허용업종 안내는 모두 파란색으로 표 앞에 한 번씩 표시한다.
+      for (const text of [first, second, allowed]) {
+        const paragraph = `<span class="${blue}">${text}</span>`;
+        assert.equal(html.split(paragraph).length - 1, 1);
+        assert.ok(html.indexOf(paragraph) < html.indexOf('aria-label="투찰가능한업종"'));
+      }
+
+      // 지분율 안내는 일반공고에서만 지분율 표 앞에 표시한다.
+      const sharesParagraph = `<span class="${blue}">${shares}</span>`;
+      assert.equal(html.split(sharesParagraph).length - 1, Number(method !== '낙030008'));
+      if (method !== '낙030008') {
+        assert.ok(html.indexOf(sharesParagraph) < html.indexOf('aria-label="업종별 지분율"'));
+      }
+
+      // 근거법령 조회 기능이 구현되기 전에는 클릭 안내를 표시하지 않는다.
+      assert.doesNotMatch(html, /업종명을 클릭시 관련 근거법령을 조회하실수 있습니다/);
+    }
+
+    // 지분율 목록이 비어 있으면 지분율 안내와 표를 모두 표시하지 않는다.
+    const emptyShares = await renderNotice({ ...payload, dmItemLmtList3: [] });
+    assert.ok(emptyShares.includes(allowed));
+    assert.ok(!emptyShares.includes(shares));
+    assert.doesNotMatch(emptyShares, /aria-label="업종별 지분율"/);
+
+    // 업종제한이 적용되지 않으면 목록에 데이터가 있어도 고정 안내를 표시하지 않는다.
+    const unrestricted = await renderNotice({
+      ...payload,
+      dmItemMap: { ...detail, lcnsLmtYn: 'N' },
+      dmLcnsLmtPrmsIntpList: [{ lmtIntpNm: '제한업종', bidPrmsIntpNm: '허용업종명' }],
+    });
+    for (const text of [first, second, allowed, shares]) {
+      assert.ok(!unrestricted.includes(text));
+    }
+  }
+});

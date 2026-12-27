@@ -43,6 +43,7 @@ import type { NumberWithRevision } from "@/shared/lib/g2b/revision-route";
 import { renderNoticeHtml } from "../lib/notice-html";
 import { privateNoticePostRows, visibleNoticePostRows } from "../model/notice-posts";
 import type { InlineNoticeTable } from "../model/notice-inline-display";
+import { NoticeGuidance } from "./NoticeGuidance";
 
 // 입찰진행정보 표 아래에 원본 순서대로 표시하는 공통 안내와 글자색이다.
 const bidScheduleGuidance = [
@@ -606,6 +607,7 @@ export async function NoticeDetail({
                                 <div className="grid gap-2">
                                   {tableIndex === 0 && hasNoticeContent(value) && <NoticeValue value={value} />}
                                   {hasNoticeContent(table.note) && <NoticeValue value={table.note ?? ""} />}
+                                  {table.guidanceLines?.length ? <NoticeGuidance lines={table.guidanceLines} /> : null}
                                   <NoticeTable {...table} />
                                 </div>
                               </InlineAccordion>
