@@ -9,6 +9,23 @@ export const noticeEvaluationKinds = [
   ["평010009", "주안점평가"],
 ] as const;
 
+// 경쟁적대화 평가표는 정량과 정성 유형만 공개한다.
+export const competitiveEvaluationKinds = noticeEvaluationKinds.filter(([code]) => code === "평010001" || code === "평010002");
+
+/**
+ * 경쟁적대화 원본의 단계별 평가표 공개 조건을 수집과 상세에서 같은 방식으로 적용한다.
+ * @param step 확인할 평가단계.
+ * @param basic 기본제안서 평가 단계의 원본 맵.
+ * @param final 최종제안요청서 교부 원본 맵.
+ * @returns 해당 단계의 평가시스템이 사용 중이고 최종 단계는 교부일시도 확인되면 참.
+ */
+export function competitiveEvaluationEnabled(step: "1" | "2", basic: EvaluationRow, final: EvaluationRow) {
+  // 기본제안서의 평가표는 교부 여부와 독립적으로 공개한다.
+  if (step === "1") return basic.evlSysUtztnYn === "Y";
+  // 최종 평가표는 실제 교부와 해당 단계의 평가시스템 이용 조건을 모두 충족해야 한다.
+  return final.evlSysUtztnYn === "Y" && typeof final.rfpDtbnDt === "string" && Boolean(final.rfpDtbnDt.trim());
+}
+
 /** 공고에 저장하는 단계별 평가표와 공고 차수 단위 공개 평가결과다. */
 export type NoticeEvaluation = {
   // 낙찰방법 변경 후 이전 평가표가 섞이지 않도록 평가구분을 저장한다.

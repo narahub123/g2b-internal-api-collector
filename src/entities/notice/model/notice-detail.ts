@@ -183,3 +183,20 @@ export function noticeAttachmentGroup(payload: Record<string, unknown>) {
   return attachmentGroup(etcNoticeDetail(payload)?.untyAtchFileNo ??
     noticeDetail(payload).itemPbancUntyAtchFileNo);
 }
+
+/**
+ * 수집, 표시, 다운로드가 모두 현재 경쟁적대화 교부본의 첨부 그룹을 사용하도록 확인한다.
+ * @param payload 저장 또는 수집 중인 공고 상세 API 원본.
+ * @returns 교부일시와 유효한 파일 그룹이 있는 경쟁적대화 공고의 첨부 그룹.
+ */
+export function finalRfpAttachmentGroup(payload: Record<string, unknown>) {
+  // 일반 공고 및 다른 상세의 데이터는 교부 첨부로 취급하지 않는다.
+  if (noticeDetail(payload).scsbdMthdCd !== "낙030008" || etcNoticeDetail(payload) || privateNoticeResult(payload)) return undefined;
+  // 경쟁적대화 응답에서 현재 교부 차수의 원본 맵을 읽는다.
+  const issuance = payload.dmLastRfpDtbn;
+  // 미교부 또는 교부 정보가 없는 과거 저장본에는 첨부를 연결하지 않는다.
+  if (!issuance || typeof issuance !== "object" || !("rfpDtbnDt" in issuance) ||
+      typeof issuance.rfpDtbnDt !== "string" || !issuance.rfpDtbnDt.trim()) return undefined;
+  // 나라장터가 현재 교부본에 연결한 유효한 통합첨부번호만 사용한다.
+  return attachmentGroup("untyAtchFileNo" in issuance ? issuance.untyAtchFileNo : undefined);
+}

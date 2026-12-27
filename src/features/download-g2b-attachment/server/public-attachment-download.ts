@@ -24,15 +24,19 @@ export async function resolvePublicAttachmentDownload(
   group: string | undefined,
   attachments: Record<string, unknown> | undefined,
   seq: string,
-  scope: "order-plan" | "prior-spec" | "notice-post" | "private-notice" | "base-amount-adjustment" | "construction-specification" | "mas-notice" | "mas-specification",
+  scope: "order-plan" | "prior-spec" | "notice-post" | "private-notice" | "base-amount-adjustment" | "construction-specification" | "mas-notice" | "mas-specification" | "final-rfp",
   expectedPath?: string,
   signal?: AbortSignal,
   expectedKind?: string,
 ): Promise<URL | null> {
-  const savedFile = publicAttachmentFiles(group, attachments, scope).find(
+  // 먼저 저장본에서 현재 그룹과 순번이 일치하는 공개 파일을 찾는다.
+  const savedFiles = publicAttachmentFiles(group, attachments, scope);
+  const savedFile = savedFiles.find(
     (file) => file.seq === seq && file.downloadable,
   );
   if (!group || !savedFile) return null;
+  // 교부 요청은 같은 순번의 행이 여러 건이면 대상을 확정할 수 없다.
+  if (scope === "final-rfp" && savedFiles.filter((file) => file.seq === seq).length !== 1) return null;
   const source = attachmentSources[scope];
 
   // 화면용 첨부 목록에는 경로가 생략되어 다운로드에 필요한 메타데이터를 따로 조회한다.
@@ -76,6 +80,9 @@ export async function resolvePublicAttachmentDownload(
   if (
     file.scrnIndtYn === "N" ||
     file.dwnldPrmsYn === "N" ||
+    // 현재 교부 메타데이터에서도 원본이 사용하는 공개 값과 다운로드 허용 값을 확인한다.
+    (scope === "final-rfp" && ((file.scrnIndtYn !== "Y" && file.scrnIndtYn !== null) ||
+      (file.dwnldPrmsYn !== "Y" && file.dwnldPrmsYn !== null))) ||
     // 공사 규격서의 공개 메타데이터는 다운로드 허용 값을 비워 둘 수 있다.
     // 종류 일치와 공개 표시 Y는 필수이며 위에서 명시적인 다운로드 금지를 차단한다.
     (scope === "construction-specification" && (file.atchFileKndCd !== expectedKind || file.scrnIndtYn !== "Y")) ||

@@ -3,7 +3,7 @@ import { contractKeys } from "@/entities/contract/model/contract";
 import { baseAmountAdjustmentFile, noticeBaseAmountRows, type NoticeBaseAmount } from "@/entities/notice/model/base-amount";
 import { baseAmountMenu, baseAmountSubmissionPrefix, fetchBaseAmountDetail } from "./base-amount";
 import type { Notice, NoticeKey } from "@/entities/notice";
-import { etcNoticeBusinessCode, etcNoticeDetail, noticeAttachmentGroup } from "@/entities/notice/model/notice-detail";
+import { etcNoticeBusinessCode, etcNoticeDetail, finalRfpAttachmentGroup, noticeAttachmentGroup } from "@/entities/notice/model/notice-detail";
 import { fetchPrivateNotice, fetchPrivateNoticeCodeNames, fetchPrivateNoticePosts, privateNoticeBusinessCodes } from "./private-notice";
 import { noticePostRecord, noticePostRows, type NoticePost } from "@/entities/notice/model/notice-posts";
 import { getNoticeOrderPlanNumber } from "@/entities/order-plan/model/order-plan";
@@ -26,6 +26,7 @@ import { fetchMasNotice } from "./mas-notice";
 import { classifyMainNoticeDetail, fetchNoticeClassificationInfo } from "./notice-detail-route";
 import { fetchReserveAttachmentNotice, fetchReserveNotice } from "./reserve-notice";
 import { fetchCatalogNotice } from "./catalog-notice";
+import { fetchItemNoticePages } from "./item-notice-pages";
 import { assignmentResultKey, proposalEvaluationVisibility, proposalRfp } from "@/entities/notice/model/proposal-evaluation";
 import { collectionError, collectionValidationError } from "@/shared/api/g2b/collection-diagnostic";
 import { findNoticeLookup } from "./notice-period";
@@ -419,6 +420,9 @@ export async function collectNotice(
   const lease = mainDetail === "lease";
   // 비축 전용 제출과 후속 품목 요청에 원래 업무구분을 전달한다.
   const reserveCode = mainDetail === "reserve" && (knownCode === "12" || knownCode === "13") ? knownCode : undefined;
+  // 일반·경쟁적대화·우수제품이 사용하는 품목 상세에서만 구매대상물품 후속 페이지를 수집한다.
+  const pagedItems = mainDetail === "item" || mainDetail === "domestic-goods" || mainDetail === "general-service" ||
+    mainDetail === "competitive-dialogue" || mainDetail === "excellent-product";
   // 카탈로그·외자·리스·비축 응답에서 공통으로 사용하는 전용 상세 맵을 선택한다.
   const dedicatedDetail = catalog || foreignGoods || lease || Boolean(reserveCode);
   // 기준번호를 기록하기 전에 큐에 들어간 외자 공고만 같은 번호와 차수의 목록 행을 다시 확인한다.
@@ -471,7 +475,7 @@ export async function collectNotice(
       { dmItemMap: { bidPbancNo: key.number, bidPbancOrd: key.revision } },
       undefined,
       bidNoticeDetailMenu,
-    ) : await postG2b(
+    ) : pagedItems ? await fetchItemNoticePages(key, methodCode, submissionPrefix + "selectItemAnncMngV") : await postG2b(
     // 공사 외의 기본 상세와 전용 제출을 구현하기 전인 하위 유형은 품목 상세를 사용한다.
     construction ? "/pn/pnp/pnpe/facilBidPbac/selectFacilAnncMngV.do" :
       "/pn/pnp/pnpe/ItemBidPbac/selectItemAnncMngV.do",
@@ -578,6 +582,8 @@ export async function collectNotice(
       !catalog && !construction && !technicalService && !foreignGoods && !lease && !reserveCode && !linkedInstitutionKey,
       recordWarning)
     : undefined;
+  // 교부 첨부는 현재 교부일시와 유효한 그룹이 확인된 경쟁적대화 공고에서만 조회한다.
+  const finalRfpGroup = !mas && !catalog && !linkedInstitutionKey ? finalRfpAttachmentGroup(payload) : undefined;
   // 일반·민간 게시글은 각각 해당하는 공고 유형에서만 조회한다.
   const postsRequest = mas || isEtc || privateSource ? undefined : collectNoticePosts(key, recordFailure, false, progress);
   const privatePostsRequest = privateSource
@@ -586,9 +592,10 @@ export async function collectNotice(
   const guidanceType = catalog || mas || isEtc || privateSource || linkedInstitutionKey ? undefined
     : construction ? "construction" : technicalService ? "technical" : foreignGoods ? "foreign"
     : detail.prcmBsneSeCd === "01" ? "goods" : undefined;
-  // 공사·별도 업무 상세를 제외하고 확인된 일반·외자·기술용역에만 평가 조회를 연결한다.
+  // 공사·별도 업무 상세를 제외하고 일반·외자·기술용역·경쟁적대화 평가 조회를 연결한다.
   const evaluationKind = isEtc || privateSource || linkedInstitutionKey || mas ? undefined
     : technicalService ? "technical" : foreignGoods || mainDetail === "foreign-service" ? "foreign"
+    : pagedItems && detail.scsbdMthdCd === "낙030008" ? "competitive-dialogue"
     : mainDetail === "domestic-goods" || mainDetail === "general-service" ||
       (mainDetail === "item" && ["01", "03"].includes(detail.prcmBsneSeCd)) ? "general" : undefined;
   // 단계별 원본 맵과 원본 공고차수를 전달하고 부가 조회 실패를 이력에 남긴다.
@@ -596,6 +603,7 @@ export async function collectNotice(
     { number: key.number, revision: String(revision) }, evaluationKind, detail,
     noticePostRecord(technicalService ? payload.dmItemSubMap2 : foreignGoods ? detail : payload.dmEvlStepMap),
     recordFailure,
+    evaluationKind === "competitive-dialogue" ? noticePostRecord(payload.dmLastRfpDtbn) : undefined,
   ) : undefined;
   // 일반 부가 조회 오류는 공고 저장을 허용하지만 점검이 있으면 공고 저장을 보류한다.
   const outcomes = await Promise.allSettled([
@@ -654,11 +662,13 @@ export async function collectNotice(
     masSpecificationGroup ? collectAttachments(masSpecificationGroup, "mas-specification") : undefined,
     // 평가 API가 종료되기 전까지 전체 저장 시점을 기다린다.
     evaluationRequest,
+    // 본문 및 협상계약의 제안요청 목록과 별개로 현재 교부본의 첨부를 조회한다.
+    finalRfpGroup ? collectAttachments(finalRfpGroup, "final-rfp") : undefined,
   ]);
   // 모든 분기가 종료되면 시작된 등록을 마쳐 실행권 밖에 쓰기를 남기지 않는다.
   await progress?.flush();
   // 부가 조회별 결과를 분리해 기존 저장 항목과 규격서 목록에 반영한다.
-  const [attachments, proposal, contractLinks, openingResults, posts, orderPlan, priorSpec, privatePosts, privateCodeNames, baseAmount, specifications, mainTradeRate, guidance, related, reserveAttachmentNotice, masSpecifications, evaluation] = outcomes;
+  const [attachments, proposal, contractLinks, openingResults, posts, orderPlan, priorSpec, privatePosts, privateCodeNames, baseAmount, specifications, mainTradeRate, guidance, related, reserveAttachmentNotice, masSpecifications, evaluation, finalRfpAttachments] = outcomes;
   const collectedOrderPlan = orderPlan.status === "fulfilled" ? orderPlan.value : undefined;
   if (recordFailure) {
     if (collectedOrderPlan?.attachmentFailure) recordFailure(collectedOrderPlan.attachmentFailure.reason);
@@ -686,6 +696,8 @@ export async function collectNotice(
     attachments:
       attachments.status === "fulfilled" ? attachments.value : undefined,
     proposal: proposal.status === "fulfilled" ? proposal.value?.proposal : undefined,
+    // 정상 빈 목록도 실패와 구분할 수 있도록 성공 응답을 그대로 보관한다.
+    finalRfpAttachments: finalRfpAttachments.status === "fulfilled" ? finalRfpAttachments.value : undefined,
     unavailable: [],
     // 이전 일반 상세 자료와 전용 API 원본으로 수집한 기술용역 자료를 구별한다.
     technicalService: technicalService ? true : undefined,
@@ -718,6 +730,8 @@ export async function collectNotice(
   };
   // 규격서 조회 실패도 다른 문서 실패와 같이 본문과 별도로 기록한다.
   if (specifications.status === "rejected") documents.unavailable?.push("construction-specifications");
+  // 교부 목록 조회 실패 시 상세 화면과 재수집 단계에서 확인할 상태를 보관한다.
+  if (finalRfpAttachments.status === "rejected") documents.unavailable?.push("finalRfpAttachments");
   if (attachments.status === "rejected")
     documents.unavailable?.push("attachments");
   if (proposal.status === "rejected") {

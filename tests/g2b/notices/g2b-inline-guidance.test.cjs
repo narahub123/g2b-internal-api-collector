@@ -86,23 +86,29 @@ test('공고 안내는 기존 조건을 적용한 후 짧은 내용과 HTML을 �
   assert.deepEqual(inlineTitles(etc), ['입찰자격', '비고']);
 });
 
-/** 세 공고 유형의 공동수급 안내는 문구를 공유하고 조건은 각각 적용한다. */
+/** 네 공고 유형의 공동수급 안내는 문구를 공유하고 조건은 각각 적용한다. */
 test('공동수급 안내는 유형별 조건에 따라 같은 원문과 줄바꿈을 표시한다', async () => {
   // 표시 모델과 독립적인 원문 기대값으로 문구와 줄바꿈을 확인한다.
   const original = '※ 본 건은 나라장터에 등록하지 않은 면허로도 공동이행 방식의 협정이 가능하나, 해당 협정서에 대한 유효성 여부는 공고 담당자가 직접 판정하므로\n협정서 작성 시 협정 면허에 대해서 공고 담당자에게 반드시 확인하여 입찰에 불이익을 당하지 않도록 유의하시기 바랍니다.';
   const general = { prcmBsneSeCd: '03', prcmMthoSeCd: '조020002', agrtLcnsLmtExcpYn: 'Y' };
-  // 일반 공고의 세 조건을 하나씩 끄고 공사·기술용역에는 면허 예외 조건만 적용한다.
+  const competitive = { prcmBsneSeCd: '01', scsbdMthdCd: '낙030008', agrtLcnsLmtExcpYn: 'Y' };
+  // 일반·경쟁적대화·공사·기술용역의 유형별 면허 예외 안내 조건을 확인한다.
   for (const [detail, documents, visible] of [
     [general, undefined, true],
     [{ ...general, prcmBsneSeCd: '01' }, undefined, false],
     [{ ...general, prcmMthoSeCd: '조020001' }, undefined, false],
     [{ ...general, agrtLcnsLmtExcpYn: 'N' }, undefined, false],
+    [competitive, undefined, true],
+    [{ ...competitive, agrtLcnsLmtExcpYn: 'N' }, undefined, false],
+    [{ ...competitive, agrtLcnsLmtExcpYn: '' }, undefined, false],
+    [{ ...competitive, agrtLcnsLmtExcpYn: undefined }, undefined, false],
+    [{ ...competitive, agrtLcnsLmtExcpYn: 'X' }, undefined, true],
     [{ prcmBsneSeCd: '07', agrtLcnsLmtExcpYn: 'Y' }, { construction: {} }, true],
     [{ prcmBsneSeCd: '07', agrtLcnsLmtExcpYn: 'N' }, { construction: {} }, false],
     [{ prcmBsneSeCd: '05', agrtLcnsLmtExcpYn: 'Y' }, { technicalService: true }, true],
     [{ prcmBsneSeCd: '05', agrtLcnsLmtExcpYn: 'N' }, { technicalService: true }, false],
   ]) {
-    // 세 유형에서 화면 본문에 같은 원문이 정확히 한 번 표시되는지 확인한다.
+    // 네 유형에서 화면 본문에 같은 원문이 정확히 한 번 표시되는지 확인한다.
     const html = await renderNotice({ dmItemMap: detail }, documents);
     assert.equal(inlineTitles(html).includes('공동수급협정서 작성시유의사항'), visible);
     assert.equal(html.split(original).length - 1, Number(visible));
@@ -137,4 +143,103 @@ test('업종제한사항에 해당하는 표만 유형별로 묶고 대체 행�
   const empty = await renderNotice({ dmItemMap: { prcmBsneSeCd: '07' } }, { construction: {} });
   assert.deepEqual(inlineTitles(empty), []);
   assert.doesNotMatch(empty, /aria-label="(?:투찰가능한업종|시평액제한)"/);
+});
+
+/** 일반공고의 허용업종 표와 업종별 지분율 표의 배치 및 제한 조건을 검증한다. */
+test('일반공고의 업종제한사항에 허용업종 표와 지분율 표를 순서대로 표시한다', async () => {
+  // 업종제한이 적용되고 두 목록에 데이터가 있는 물품 내자 공고를 구성한다.
+  const detail = { prcmBsneSeCd: '01', lcnsLmtYn: 'Y', intpLmtCn: '업종제한 안내' };
+  const payload = {
+    dmItemMap: detail,
+    dmLcnsLmtPrmsIntpList: [{ lmtIntpNm: '제한업종', bidPrmsIntpNm: '허용업종명' }],
+    dmItemLmtList3: [{ lmtGupSqno: '1', bidLmtUntyNm: '지분율업종', prspRt: '100' }],
+  };
+  const html = await renderNotice(payload);
+  // 허용업종과 업종별 지분율은 각각의 아코디언으로 순서대로 표시된다.
+  assert.deepEqual(inlineTitles(html), ['투찰가능한업종', '업종별 지분율']);
+  assert.match(html, /업종제한 안내[\s\S]*aria-label="투찰가능한업종"[\s\S]*제한업종[\s\S]*허용업종명[\s\S]*aria-label="업종별 지분율"[\s\S]*지분율업종/);
+  assert.equal(html.split('aria-label="투찰가능한업종"').length - 1, 1);
+  // 업종제한을 적용하지 않으면 목록에 데이터가 있어도 두 표를 표시하지 않는다.
+  const unrestricted = await renderNotice({ ...payload, dmItemMap: { ...detail, lcnsLmtYn: 'N' } });
+  assert.doesNotMatch(unrestricted, /aria-label="(?:투찰가능한업종|업종별 지분율)"/);
+});
+
+/** 일반공고와 경쟁적대화의 빈 허용업종 목록에 표준공고 여부에 따른 대체 행을 표시하는지 검증한다. */
+test('빈 허용업종 목록은 업종제한과 표준공고 여부에 따라 대체 행을 표시한다', async () => {
+  // 일반공고와 경쟁적대화에 동일한 허용업종 대체 행 조건을 적용한다.
+  for (const method of ['낙030005', '낙030008']) {
+    const detail = { prcmBsneSeCd: '01', scsbdMthdCd: method, lcnsLmtYn: 'Y' };
+    // 빈 배열과 누락된 목록에서 표준공고 여부에 따른 대체 행을 검증한다.
+    for (const rows of [[], undefined]) {
+      for (const [standard, expected] of [['Y', '해당없음'], ['N', '공고서참조'], [undefined, '공고서참조']]) {
+        const html = await renderNotice({
+          dmItemMap: { ...detail, stdPbancDocAplcnYn: standard },
+          dmLcnsLmtPrmsIntpList: rows,
+        });
+        assert.ok(inlineTitles(html).includes('투찰가능한업종'));
+        assert.match(html, new RegExp(`aria-label="투찰가능한업종"[\\s\\S]*?>투찰가능한업종<[\\s\\S]*?>허용업종<[\\s\\S]*?>-<[\\s\\S]*?>${expected}<`));
+        assert.equal(html.split('aria-label="투찰가능한업종"').length - 1, 1);
+      }
+    }
+    // 업종제한이 적용되지 않으면 대체 행과 허용업종 표를 표시하지 않는다.
+    const unrestricted = await renderNotice({
+      dmItemMap: { ...detail, lcnsLmtYn: 'N', stdPbancDocAplcnYn: 'Y' },
+      dmLcnsLmtPrmsIntpList: [],
+    });
+    assert.doesNotMatch(unrestricted, /aria-label="투찰가능한업종"/);
+  }
+});
+
+/** 일반공고와 경쟁적대화의 업종제한 안내 문구 및 색상과 표시 조건을 검증한다. */
+test('업종제한 안내는 공고 유형과 제한 조건에 따라 원문과 색상을 표시한다', async () => {
+  // 표시 모델과 독립적인 원문 기대값 및 색상을 준비한다.
+  const law = "업종명을 클릭시 관련 근거법령을 조회하실수 있습니다.";
+  const first = '[]안의 업종제한은 시스템상에 입력된 제한사항으로 공고서와 상이할 수도 있습니다. 입찰에 참여하시기 전에 ';
+  const second = '반드시 공고서를 숙지하여 정확한 제한 업종을 확인하시기 바랍니다.';
+  const allowed = '아래는 제한된 업종에 대해 투찰가능한 허용업종 상황을 보여줍니다. 확인하시기 바랍니다.';
+  const shares = '아래는 제한된 업종에 대한 업종별 지분율을 보여줍니다. 확인하시기 바랍니다.';
+  const blue = 'text-blue-600 dark:text-blue-400';
+
+  // 일반공고와 경쟁적대화의 실제 목록 및 대체 행에서 공통 안내를 확인한다.
+  for (const method of ['낙030005', '낙030008']) {
+    const detail = { prcmBsneSeCd: '01', scsbdMthdCd: method, lcnsLmtYn: 'Y', intpLmtCn: '업종제한 안내' };
+    const payload = {
+      dmItemMap: detail,
+      dmItemLmtList3: [{ lmtGupSqno: '1', bidLmtUntyNm: '지분율업종', prspRt: '100' }],
+    };
+
+    for (const rows of [[{ lmtIntpNm: '제한업종', bidPrmsIntpNm: '허용업종명' }], []]) {
+      const html = await renderNotice({ ...payload, dmLcnsLmtPrmsIntpList: rows });
+
+      // 근거법령 조회, 공고서 숙지와 허용업종 안내는 모두 파란색으로 표 앞에 한 번씩 표시한다.
+      for (const text of [law, first, second, allowed]) {
+        const paragraph = `<span class="${blue}">${text}</span>`;
+        assert.equal(html.split(paragraph).length - 1, 1);
+        assert.ok(html.indexOf(paragraph) < html.indexOf('aria-label="투찰가능한업종"'));
+      }
+
+      // 지분율 안내는 일반공고에서만 지분율 표 앞에 표시한다.
+      const sharesParagraph = `<span class="${blue}">${shares}</span>`;
+      assert.equal(html.split(sharesParagraph).length - 1, Number(method !== '낙030008'));
+      if (method !== '낙030008') {
+        assert.ok(html.indexOf(sharesParagraph) < html.indexOf('aria-label="업종별 지분율"'));
+      }
+    }
+
+    // 지분율 목록이 비어 있으면 지분율 안내와 표를 모두 표시하지 않는다.
+    const emptyShares = await renderNotice({ ...payload, dmItemLmtList3: [] });
+    assert.ok(emptyShares.includes(allowed));
+    assert.ok(!emptyShares.includes(shares));
+    assert.doesNotMatch(emptyShares, /aria-label="업종별 지분율"/);
+
+    // 업종제한이 적용되지 않으면 목록에 데이터가 있어도 고정 안내를 표시하지 않는다.
+    const unrestricted = await renderNotice({
+      ...payload,
+      dmItemMap: { ...detail, lcnsLmtYn: 'N' },
+      dmLcnsLmtPrmsIntpList: [{ lmtIntpNm: '제한업종', bidPrmsIntpNm: '허용업종명' }],
+    });
+    for (const text of [law, first, second, allowed, shares]) {
+      assert.ok(!unrestricted.includes(text));
+    }
+  }
 });

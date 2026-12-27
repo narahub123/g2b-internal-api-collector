@@ -3,15 +3,15 @@ import { postG2b } from "@/features/collect-g2b/api/request";
 import { createG2bSession } from "@/shared/api/g2b/g2b-session";
 import { attachmentGroup, publicAttachmentFiles } from "@/shared/model/g2b/g2b-attachments";
 import { noticePostRecord } from "@/entities/notice/model/notice-posts";
-import { noticeAttachmentGroup, privateNoticeResult } from "@/entities/notice/model/notice-detail";
+import { finalRfpAttachmentGroup, noticeAttachmentGroup, privateNoticeResult } from "@/entities/notice/model/notice-detail";
 import { getG2bRepository } from "@/server/g2b/repository";
 import { maintenanceResponse } from "@/shared/api/g2b/g2b-maintenance";
 import { resolvePublicAttachmentDownload } from "./public-attachment-download";
 import { constructionSpecificationFiles } from "@/entities/notice/model/construction-specifications";
 
 /**
- * 저장된 민간공고 첨부 또는 공사 규격서의 공개 여부를 확인하고 나라장터 다운로드 주소로 이동한다.
- * @param request 첨부 출처와 기존 민간공고 미리보기 조건을 담은 요청.
+ * 저장된 공고의 첨부 출처별로 공개 여부를 확인하고 나라장터 다운로드 주소로 이동한다.
+ * @param request 첨부 출처와 교부 그룹 또는 기존 민간공고 미리보기 조건을 담은 요청.
  * @param context 공고번호, 차수와 첨부 순번을 포함하는 경로 정보.
  * @returns 공개 파일은 302, 순번 오류는 400, 파일 미확인은 404, 조회 실패는 502 또는 503.
  * @throws 공고 저장소 조회 실패는 라우트로 전달한다.
@@ -29,6 +29,19 @@ export async function downloadNoticeAttachment(
   try {
     // 공사 규격서는 기존 민간공고 첨부 요청과 출처를 구분한다.
     const query = new URL(request.url).searchParams;
+    // 교부 첨부는 현재 교부 차수에 속하는 파일만 기존 보호 다운로드로 연결한다.
+    if (query.get("source") === "final-rfp") {
+      // 예전 상세 화면에서 같은 순번의 다른 파일을 내려받는 일을 막기 위해 그룹도 비교한다.
+      const group = finalRfpAttachmentGroup(notice.payload);
+      if (!group || group !== query.get("group")) return new Response(null, { status: 404 });
+      // 저장된 목록과 현재 원본의 공개 메타데이터가 일치하는 파일만 다운로드 주소를 받는다.
+      const url = await resolvePublicAttachmentDownload(group, notice.documents?.finalRfpAttachments,
+        seq, "final-rfp", undefined, request.signal);
+      // 보호 링크에 검증한 파일의 목적지를 전달하고, 파일이 없으면 404로 응답한다.
+      return url
+        ? new Response(null, { status: 302, headers: { Location: url.href, "Cache-Control": "no-store" } })
+        : new Response(null, { status: 404 });
+    }
     if (query.get("source") === "construction-specification") {
       // 공사 자료에 저장된 순번이 유일하고 원본 팝업 전용 물량내역서가 아닌 경우만 조회한다.
       const matches = constructionSpecificationFiles(notice.payload, notice.documents).filter((file) => file.seq === seq);

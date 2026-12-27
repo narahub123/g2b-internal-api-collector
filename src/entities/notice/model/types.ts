@@ -72,7 +72,10 @@ export type Notice = NoticeSummary & {
     };
     attachments?: Record<string, unknown>;
     proposal?: Record<string, unknown>;
-    unavailable?: ('attachments' | 'proposal' | 'construction-specifications')[];
+    // 경쟁적대화 최종제안요청서 교부 첨부의 원본 목록 응답이다.
+    finalRfpAttachments?: Record<string, unknown>;
+    // 재수집에서 조회에 실패한 문서 종류를 저장한다.
+    unavailable?: ('attachments' | 'proposal' | 'construction-specifications' | 'finalRfpAttachments')[];
     proposalAccessDenied?: boolean;
   };
 };

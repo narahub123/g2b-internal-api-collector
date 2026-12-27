@@ -7,10 +7,12 @@ import { priorSpecUnavailableMessage, priorSpecUnavailableStatus } from "@/share
 import { Accordion } from "@/shared/ui/accordion";
 import { Button } from "@/shared/ui/button";
 import { evaluationContent, evaluationFields } from "./NoticeEvaluationFields";
+import { competitiveEvaluationEnabled } from "../model/notice-evaluation";
 import { InlineAccordion } from "@/shared/ui/inline-accordion";
 import { NoticePostsSection } from "./NoticePostsSection";
 import type { AttachmentPreviewLookup } from "@/shared/model/g2b/attachment-extraction";
 import { AttachmentTable } from "@/shared/ui/g2b/AttachmentTable";
+import { AttachmentLink } from "@/shared/ui/g2b/AttachmentLink";
 import { DetailAccordionSection } from "@/shared/ui/g2b/DetailAccordionSection";
 import { DetailTitle } from "@/shared/ui/g2b/DetailTitle";
 import { LinkedInstitutionBadge } from "./LinkedInstitutionBadge";
@@ -27,6 +29,7 @@ import { BaseAmountDisclosure, BaseAmountPanel } from "./BaseAmountDisclosure";
 import { BaseAmountDetail } from "./BaseAmountDetail";
 import {
   displayValue,
+  finalRfpAttachmentSectionTitle,
   record,
   getNoticeAttachmentFiles,
   getNoticeProposalFiles,
@@ -38,11 +41,12 @@ import {
 import { getPrivateNoticeAttachmentFiles, getPrivateNoticeDisplay } from "../model/private-notice-display";
 import { assignmentResultKey, proposalEvaluationVisibility, proposalRfp, usesGeneralProposalDisplay } from "../model/proposal-evaluation";
 import type { Notice } from "../model/types";
-import { etcNoticeDetail, getNoticeOriginalHref, getNoticeTitleHighlights, isMockNotice, noticeAttachmentGroup, noticeDetail, originalNoticeHref, originalPrivateRelatedNoticeHref, privateNoticeResult } from "../model/notice-detail";
+import { etcNoticeDetail, finalRfpAttachmentGroup, getNoticeOriginalHref, getNoticeTitleHighlights, isMockNotice, noticeAttachmentGroup, noticeDetail, originalNoticeHref, originalPrivateRelatedNoticeHref, privateNoticeResult } from "../model/notice-detail";
 import type { NumberWithRevision } from "@/shared/lib/g2b/revision-route";
 import { renderNoticeHtml } from "../lib/notice-html";
 import { privateNoticePostRows, visibleNoticePostRows } from "../model/notice-posts";
-import type { InlineNoticeTable } from "../model/notice-inline-display";
+import type { InlineNoticeTable, NoticeGuidanceLine } from "../model/notice-inline-display";
+import { NoticeGuidance } from "./NoticeGuidance";
 
 // 입찰진행정보 표 아래에 원본 순서대로 표시하는 공통 안내와 글자색이다.
 const bidScheduleGuidance = [
@@ -84,6 +88,10 @@ type NoticeDetailField = {
   value: string;
   /** 표시값 뒤에 빨간색으로 표시하는 안내 문구다. */
   guidance?: string;
+  /** 문단과 부분별 서식을 적용하는 안내 문구다. */
+  guidanceLines?: NoticeGuidanceLine[];
+  /** 최종제안요청서 교부 안내에서 입찰무효 자료 버튼을 함께 표시한다. */
+  bidInvalidityGuide?: boolean;
   /** 표시값에 연결할 주소다. */
   href?: string;
   /** 표시값의 주소를 새 탭으로 열어야 하는 필드에만 설정한다. */
@@ -114,8 +122,8 @@ type NoticeDetailField = {
 function visibleNoticeField(field: NoticeDetailField): NoticeDetailField[] {
   // 원본 표시 조건에 따라 숨기는 필드는 하위 내용이 있더라도 제외한다.
   if (field.visible === false) return [];
-  // 기존 데이터나 대체 행이 있는 제한 유형은 공통 안내가 비어 있어도 표시한다.
-  if (field.inlineTables?.length || field.content) return [field];
+  // 표, 안내 문구, 다운로드 버튼 또는 별도 본문이 있으면 단일 표시값이 비어 있어도 표시한다.
+  if (field.inlineTables?.length || field.guidanceLines?.length || field.bidInvalidityGuide || field.content) return [field];
   // 펼침 상세는 실제 요약이나 하위 항목 중 하나라도 표시할 수 있어야 한다.
   if (field.details) {
     // 빈 하위 항목은 라벨까지 함께 제거할 수 있도록 표시 배열에서 제외한다.
@@ -187,8 +195,8 @@ function placeNoticeRelations<T extends { title: string }>(sections: T[], applyP
   const body = sections.filter((section) => section !== relations);
   // 원본의 띄어쓰기와 관계없이 구매대상물품을 첨부파일보다 우선한다.
   const items = body.findIndex(({ title }) => title === "구매대상물품" || title === "구매 대상물품");
-  // 구매대상물품이 없을 때만 두 가지 첨부파일 섹션 이름을 확인한다.
-  const anchor = items >= 0 ? items : body.findIndex(({ title }) => title === "파일첨부" || title === "첨부파일");
+  // 구매대상물품이 없을 때만 첨부파일 섹션 이름을 확인한다.
+  const anchor = items >= 0 ? items : body.findIndex(({ title }) => title === "파일첨부" || title === "첨부파일" || title === "경쟁적대화-첨부파일");
   // 표시 중인 기준 섹션이 둘 다 없으면 본문의 맨 끝에 배치한다.
   body.splice(anchor < 0 ? body.length : anchor, 0, relations);
   // 아코디언 렌더링과 기본 펼침 상태에서 같은 순서를 사용한다.
@@ -390,12 +398,18 @@ export async function NoticeDetail({
   // 공통 배치에서 제외된 화면의 보충 링크는 기존 위치에 둔다.
   const standaloneRelations = supplementalTarget ? undefined : supplementalRelations;
   // 수집 실패 문구는 파일이 남았는지와 관계없이 기존 상태 정보로 구성한다.
-  const documentFailures = notice.documents?.unavailable?.map((kind) => ({
+  // 교부 첨부 오류는 교부내용 안에서 해당 목록과 함께 표시한다.
+  const documentFailures = notice.documents?.unavailable?.filter((kind) => kind !== "finalRfpAttachments").map((kind) => ({
     kind,
     message: kind === "proposal" && notice.documents?.proposalAccessDenied
       ? "나라장터에서 제안요청정보 조회를 거부했습니다(403)."
       : `${kind === "attachments" ? "파일첨부" : "제안요청정보"}를 가져오지 못했습니다.`,
   })) ?? [];
+  // 현재 교부 그룹의 목록만 읽어 공고 첨부와 같은 순번을 가진 파일을 섞지 않는다.
+  const finalRfpGroup = finalRfpAttachmentGroup(notice.payload);
+  const finalRfpFiles = publicAttachmentFiles(finalRfpGroup, notice.documents?.finalRfpAttachments, "final-rfp");
+  // 저장되지 않은 과거 공고와 실제로 조회가 실패한 공고를 구분한다.
+  const finalRfpAttachmentsFailed = notice.documents?.unavailable?.includes("finalRfpAttachments");
   // MAS의 품목 탭은 원본 응답 키별로 렌더링한다.
   const masTables = notice.documents?.mas ? getMasItemTables(notice.payload, { record, table }) : undefined;
   // 원본 품목이 있는 첫 탭을 기본값으로 사용하며 둘 다 비었으면 섹션을 숨긴다.
@@ -421,6 +435,22 @@ export async function NoticeDetail({
   // 각 기존 정보 섹션 바로 뒤에 표시할 평가 자료가 있는 독립 섹션을 추가한다.
   const sectionCandidates = [
     ...sections.flatMap((section) => {
+      // 경쟁적대화에서 기본제안서와 최종 교부 평가표를 각각 대응하는 본문 바로 뒤에 둔다.
+      const competitiveStep = detail.scsbdMthdCd === "낙030008"
+        ? section.title === "경쟁적대화에 의한 계약" ? "1"
+          : section.title === "최종제안요청서 교부내용" ? "2" : undefined
+        : undefined;
+      // 현재 원본의 공개 조건과 경쟁적대화 평가구분을 모두 충족한 저장 단계만 사용한다.
+      if (competitiveStep && noticeEvaluation?.category === "평070011" &&
+          competitiveEvaluationEnabled(competitiveStep, record(notice.payload.dmEvlStepMap), record(notice.payload.dmLastRfpDtbn))) {
+        // 해당 단계에 표시할 평가표 행이 있는 경우에만 고유 제목의 독립 섹션을 만든다.
+        const stage = noticeEvaluation.stages.find((candidate) => candidate.step === competitiveStep);
+        const assessment = evaluationContent(stage, undefined);
+        if (!assessment.sheets.length) return [section];
+        // 제목 자체를 식별자로 사용해 각 단계의 펼침 상태를 분리한다.
+        const title = competitiveStep === "1" ? "경쟁적대화에 의한 계약-평가표" : "최종제안요청서교부-평가표";
+        return [section, { title, fields: evaluationFields(assessment) }];
+      }
       // 기술용역은 기존 설계공모 제목에서 해당 평가단계를 찾는다.
       const step = section.title === "설계공모" || section.title === "설계공모 1단계" ? "1"
         : section.title === "설계공모 2단계" ? "2" : undefined;
@@ -455,7 +485,7 @@ export async function NoticeDetail({
     const privateNotices = section === supplementalTarget ? privateReferences : [];
     // 특수 문서 표는 표시 모델의 행 대신 실제 첨부 목록을 렌더링한다.
     const fileKind = title === "제안요청정보" ? "proposal"
-      : title === "파일첨부" || (notice.documents?.linkedInstitution && title === "첨부파일") ? "attachments"
+      : title === "파일첨부" || title === "경쟁적대화-첨부파일" || (notice.documents?.linkedInstitution && title === "첨부파일") ? "attachments"
       : undefined;
     // 조회 실패 표시는 섹션이 유형별 모델에 존재할 때만 표시 근거가 된다.
     const files = fileKind === "proposal" ? proposalFiles : attachmentFiles;
@@ -470,6 +500,9 @@ export async function NoticeDetail({
     // 최상위 렌더링에 필요한 정보와 표시할 필드를 함께 반환한다.
     return { section, title, supplemental, contracts, relatedNotices, privateNotices, fileKind, fileFailure, files, fields, sectionValue };
   }).filter(({ section, supplemental, contracts, relatedNotices, privateNotices, fileKind, fileFailure, files, fields }) => {
+    // 현재 교부 그룹에 저장된 첨부 응답이나 조회 실패가 있을 때만 독립 섹션을 표시한다.
+    if (section.title === finalRfpAttachmentSectionTitle)
+      return Boolean(finalRfpGroup && (notice.documents?.finalRfpAttachments || finalRfpAttachmentsFailed));
     // 한 탭이라도 원본 품목이 있으면 신청대상물품을 표시한다.
     if (masTables && section.title === "신청대상물품") return Boolean(defaultMasTab);
     // 첨부는 공개 파일 또는 조회 실패가 있을 때 표시한다.
@@ -552,6 +585,38 @@ export async function NoticeDetail({
         )}
         {/* 표시가 확정된 섹션만 그리며 관련공고 주소는 기존 방식으로 조회한다. */}
         {visibleSections.map(async ({ section, title, supplemental, contracts, relatedNotices, privateNotices, fileKind, fileFailure, fields, sectionValue }) => {
+          // 교부 파일은 교부내용과 같은 수준의 아코디언 항목에서 독립적으로 펼친다.
+          if (title === finalRfpAttachmentSectionTitle && finalRfpGroup) {
+            return (
+              <DetailAccordionSection key={sectionValue} value={sectionValue} title={title}>
+                <div className="grid gap-2">
+                  {/* 이전 목록을 표시하는 경우 현재 조회에 실패했다는 사실도 표시한다. */}
+                  {finalRfpAttachmentsFailed && (
+                    <p className="text-sm text-muted-foreground">
+                      {finalRfpFiles.length ? "교부 첨부 목록을 갱신하지 못해 이전 목록을 표시합니다." : "교부 첨부 목록을 가져오지 못했습니다."}
+                    </p>
+                  )}
+                  {/* 성공 빈 목록은 공용 표에 표시하고, 파일은 보호 다운로드 주소로 연결한다. */}
+                  {(!finalRfpAttachmentsFailed || finalRfpFiles.length > 0) && (
+                    <AttachmentTable
+                      files={finalRfpFiles}
+                      showDocumentType
+                      getDownloadHref={
+                        /**
+                         * 다운로드 가능한 교부 파일을 현재 그룹에 한정한 보호 링크로 연결한다.
+                         * @param file 현재 교부 그룹의 공개 파일 정보.
+                         * @returns 다운로드가 허용된 파일의 주소 또는 undefined.
+                         */
+                        (file) => file.downloadable
+                          ? `/api/notices/${encodeURIComponent(number)}/${encodeURIComponent(revision)}/attachments/${file.seq}?source=final-rfp&group=${encodeURIComponent(finalRfpGroup)}`
+                          : undefined
+                      }
+                    />
+                  )}
+                </div>
+              </DetailAccordionSection>
+            );
+          }
           // 관련공고를 앞에 배치할 수 있도록 계약 관계 목록을 복사한다.
           const relatedLinks = [...contracts];
           // 같은 섹션에 표시할 원본 관련공고와 민간 원본의 공개 주소를 공통 링크 목록으로 구성한다.
@@ -576,7 +641,7 @@ export async function NoticeDetail({
             <DetailAccordionSection key={sectionValue} value={sectionValue} title={decodeHTMLStrict(title)}>
               <dl className="grid gap-4 text-sm">
                 {/* 라벨과 값은 섹션 판정에 사용한 필드 목록에서만 출력한다. */}
-                {fields.map(async ({ label, value, href: fieldHref, openInNewTab, details, items, accordionTitle, inlineTables, noticeTitle, briefingDateTime, guidance, content }, index) => {
+                {fields.map(async ({ label, value, href: fieldHref, openInNewTab, details, items, accordionTitle, inlineTables, noticeTitle, briefingDateTime, guidance, guidanceLines, bidInvalidityGuide, content }, index) => {
                   const priorSpecNumber = label === "사전규격등록번호" ? g2bNumber(value) : undefined;
                   const orderPlanUnavailable = label === "발주계획번호" && notice.orderPlanStatus === orderPlanUnprocessableStatus; 
                   const priorSpecUnavailable = priorSpecNumber !== undefined && notice.priorSpecStatus === priorSpecUnavailableStatus;
@@ -598,7 +663,9 @@ export async function NoticeDetail({
                         <dt className="text-muted-foreground">{decodeHTMLStrict(label)}</dt>
                       )}
                       <dd className={content ? "min-w-0" : undefined}>
-                        {content ?? (inlineTables?.length ? (
+                        {content ?? (guidanceLines?.length ? (
+                          <NoticeGuidance lines={guidanceLines} />
+                        ) : inlineTables?.length ? (
                           <div className="grid gap-1">
                             {/* 유형별 안내와 표를 함께 열고 공통 안내는 첫 유형에서 한 번만 표시한다. */}
                             {inlineTables.map((table, tableIndex) => (
@@ -606,6 +673,7 @@ export async function NoticeDetail({
                                 <div className="grid gap-2">
                                   {tableIndex === 0 && hasNoticeContent(value) && <NoticeValue value={value} />}
                                   {hasNoticeContent(table.note) && <NoticeValue value={table.note ?? ""} />}
+                                  {table.guidanceLines?.length ? <NoticeGuidance lines={table.guidanceLines} /> : null}
                                   <NoticeTable {...table} />
                                 </div>
                               </InlineAccordion>
@@ -665,6 +733,14 @@ export async function NoticeDetail({
                             {priorSpecUnavailable && <p className="text-muted-foreground">{priorSpecUnavailableMessage}</p>}
                           </>
                         ))}
+                        {/* 교부된 경쟁적대화의 기타 안내 아래에서 보호 다운로드를 시작한다. */}
+                        {bidInvalidityGuide && (
+                          <Button asChild variant="outline" size="sm" className="mt-2 aria-disabled:opacity-50">
+                            <AttachmentLink href="/api/g2b/menu-attachments/bid-invalidity-guide" pendingLabel="다운로드 준비 중">
+                              주요 입찰무효 사유 및 안내자료
+                            </AttachmentLink>
+                          </Button>
+                        )}
                       </dd>
                     </div>
                   );

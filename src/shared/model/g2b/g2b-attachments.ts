@@ -18,6 +18,12 @@ export const attachmentSources = {
     tblNm: "PBANC_BID_PBANC",
     colNm: "ITEM_PBANC_UNTY_ATCH_FILE_NO",
   },
+  // 경쟁적대화의 교부 첨부는 공고 본문 파일과 다른 테이블의 그룹을 조회한다.
+  "final-rfp": {
+    bsnePath: "pnpe",
+    tblNm: "PBANC_CPCS_PRPS_DMND",
+    colNm: "UNTY_ATCH_FILE_NO",
+  },
   // 공사 규격서의 단건 다운로드는 일반 공고와 다른 그룹 컬럼을 사용한다.
   "construction-specification": {
     bsnePath: "PNPE",
@@ -78,6 +84,8 @@ export function publicAttachmentFiles(
   const rows = attachments?.dlUntyAtchFileL;
   if (!group || !Array.isArray(rows)) return [];
   const requiresExplicitPermission = scope === "notice-post" || scope === "base-amount-adjustment";
+  // 원본 화면에서 표시 플래그가 null인 교부 첨부도 공개 목록에 포함한다.
+  const finalRfp = scope === "final-rfp";
   return rows.flatMap((row) => {
     const filename = row?.orgnlAtchFileNm;
     const seq = String(row?.atchFileSqno);
@@ -85,7 +93,7 @@ export function publicAttachmentFiles(
     // 입찰공고에는 이 예외를 적용하지 않는다.
     const visible =
       row?.scrnIndtYn === "Y" ||
-      (scope === "prior-spec" && row?.scrnIndtYn === null);
+      ((scope === "prior-spec" || finalRfp) && row?.scrnIndtYn === null);
     if (
       row?.untyAtchFileNo !== group ||
       !visible ||
@@ -98,20 +106,22 @@ export function publicAttachmentFiles(
       {
         filename,
         seq,
-        // 입찰공고 파일첨부 섹션에만 문서구분 명칭을 표시한다.
+        // 입찰공고 본문과 교부 첨부는 같은 문서구분 코드 명칭을 표시한다.
         // 다른 업무의 첨부 유형 코드는 별도의 공통 코드 그룹을 사용할 수 있다.
         documentType:
-          scope === "notice" && typeof row.atchFileKndCd === "string"
+          (scope === "notice" || finalRfp) && typeof row.atchFileKndCd === "string"
             ? getNoticeAttachmentKindName(row.atchFileKndCd)
             : undefined,
         // 원본 파일 크기(바이트). 화면에서 단위를 변환해 표시한다.
         // API가 숫자/숫자 문자열을 반환할 수 있으므로 원본 값을 유지한다.
         fileSize: row.fileSz ?? undefined,
         downloadable:
-          (requiresExplicitPermission ? row.dwnldPrmsYn === "Y" : row.dwnldPrmsYn !== "N") &&
+          (finalRfp
+            ? row.dwnldPrmsYn === "Y" || row.dwnldPrmsYn === null
+            : requiresExplicitPermission ? row.dwnldPrmsYn === "Y" : row.dwnldPrmsYn !== "N") &&
           !/[\x00-\x1f\x7f]/.test(filename),
         businessCode:
-          typeof row.bsneClsfCd === "string" ? row.bsneClsfCd : scope === "base-amount-adjustment" ? "업130027" : "업130020",
+          finalRfp ? "업130026" : typeof row.bsneClsfCd === "string" ? row.bsneClsfCd : scope === "base-amount-adjustment" ? "업130027" : "업130020",
       },
     ];
   });
