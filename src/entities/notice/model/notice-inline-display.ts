@@ -46,6 +46,12 @@ export function getAllowedIndustriesGuidance(): NoticeGuidanceLine[] {
   return [
     [
       {
+        text: "업종명을 클릭시 관련 근거법령을 조회하실수 있습니다.",
+        color: "blue",
+      },
+    ],
+    [
+      {
         text: "[]안의 업종제한은 시스템상에 입력된 제한사항으로 공고서와 상이할 수도 있습니다. 입찰에 참여하시기 전에 ",
         color: "blue",
       },
