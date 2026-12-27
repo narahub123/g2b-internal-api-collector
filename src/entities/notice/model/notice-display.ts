@@ -694,6 +694,18 @@ export function getRelatedNoticeKeys(payload: RecordValue) {
 }
 
 /**
+ * 일반공고와 경쟁적대화에서 공통으로 사용하는 허용업종 표를 만든다.
+ * @param rows 공고 상세 응답의 허용업종 목록.
+ * @returns 투찰가능한업종과 허용업종을 표시하는 표.
+ */
+function getAllowedIndustriesTable(rows: unknown) {
+  return table("투찰가능한업종", rows, [
+    ["lmtIntpNm", "투찰가능한업종"],
+    ["bidPrmsIntpNm", "허용업종"],
+  ]);
+}
+
+/**
  * 저장 원본에서 경쟁적대화의 안내, 자격, 기본제안서 및 최종제안요청서 표시 항목을 만든다.
  * @param payload 최종제안요청서 교부 정보를 담은 공고 응답.
  * @param detail 지역·업종 제한과 공고번호가 담긴 상세 맵.
@@ -765,10 +777,7 @@ function getCompetitiveDialogueSections(
         // 제한이 있을 때만 기존 업종 안내와 표를 같은 위치에 배치한다.
         ...(licenseLimited ? inlineRestrictionFields("업종제한사항", displayValue(detail.intpLmtCn) ?? "", [
           // 허용업종 표가 먼저 나오고 데이터가 있는 경우에만 지분율 표가 뒤에 붙는다.
-          table("투찰가능한업종", allowedIndustries, [
-            ["lmtIntpNm", "투찰가능한업종"],
-            ["bidPrmsIntpNm", "허용업종"],
-          ]),
+          getAllowedIndustriesTable(allowedIndustries),
           licenseShares,
         ]) : []),
         // 원본의 제조물품 제한 조건에 맞는 문구를 표시한다.
@@ -1025,8 +1034,8 @@ export function getNoticeDisplay(
         ["rgnLmtGuidCn", " ", regionLimited],
         ["lcnsLmtYnNm", "업종제한"],
       ]),
-      // 기존 업종별 지분율과 공통 안내를 업종제한사항 위치에서 함께 펼친다.
-      ...inlineRestrictionFields("업종제한사항", licenseLimited ? displayValue(detail.intpLmtCn) ?? "" : "", [licenseShares]),
+      // 업종제한 안내와 허용업종 표, 업종별 지분율 표를 업종제한사항 위치에서 함께 펼친다.
+      ...inlineRestrictionFields("업종제한사항", licenseLimited ? displayValue(detail.intpLmtCn) ?? "" : "", [getAllowedIndustriesTable(licenseLimited ? payload.dmLcnsLmtPrmsIntpList : undefined), licenseShares]),
       ...fields(detail, [
         ["bidPrcpLmtYnNm", "현장설명제한여부", showBriefing],
         ["itemClsfBdngLmtAtrbNm", "물품분류제한여부", !showBriefing],

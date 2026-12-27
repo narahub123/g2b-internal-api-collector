@@ -138,3 +138,22 @@ test('업종제한사항에 해당하는 표만 유형별로 묶고 대체 행�
   assert.deepEqual(inlineTitles(empty), []);
   assert.doesNotMatch(empty, /aria-label="(?:투찰가능한업종|시평액제한)"/);
 });
+
+/** 일반공고의 허용업종 표와 업종별 지분율 표의 배치 및 제한 조건을 검증한다. */
+test('일반공고의 업종제한사항에 허용업종 표와 지분율 표를 순서대로 표시한다', async () => {
+  // 업종제한이 적용되고 두 목록에 데이터가 있는 물품 내자 공고를 구성한다.
+  const detail = { prcmBsneSeCd: '01', lcnsLmtYn: 'Y', intpLmtCn: '업종제한 안내' };
+  const payload = {
+    dmItemMap: detail,
+    dmLcnsLmtPrmsIntpList: [{ lmtIntpNm: '제한업종', bidPrmsIntpNm: '허용업종명' }],
+    dmItemLmtList3: [{ lmtGupSqno: '1', bidLmtUntyNm: '지분율업종', prspRt: '100' }],
+  };
+  const html = await renderNotice(payload);
+  // 허용업종과 업종별 지분율은 각각의 아코디언으로 순서대로 표시된다.
+  assert.deepEqual(inlineTitles(html), ['투찰가능한업종', '업종별 지분율']);
+  assert.match(html, /업종제한 안내[\s\S]*aria-label="투찰가능한업종"[\s\S]*제한업종[\s\S]*허용업종명[\s\S]*aria-label="업종별 지분율"[\s\S]*지분율업종/);
+  assert.equal(html.split('aria-label="투찰가능한업종"').length - 1, 1);
+  // 업종제한을 적용하지 않으면 목록에 데이터가 있어도 두 표를 표시하지 않는다.
+  const unrestricted = await renderNotice({ ...payload, dmItemMap: { ...detail, lcnsLmtYn: 'N' } });
+  assert.doesNotMatch(unrestricted, /aria-label="(?:투찰가능한업종|업종별 지분율)"/);
+});
