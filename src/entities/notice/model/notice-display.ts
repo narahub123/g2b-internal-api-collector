@@ -769,12 +769,21 @@ function getCompetitiveDialogueSections(
     {
       title: "입찰자격",
       fields: [
-        ...fields(detail, [
+        ...fields({
+          ...detail,
+          // 참가가능지역과 안내 문구를 같은 값 영역에 표시한다.
+          rgnLmtCn: [
+            displayValue(detail.rgnLmtCn),
+            // 공동수급방식이 지정되지 않은 경우 단독입찰 문구를 변경한다.
+            !detail.jintSyddCmnMthoCd
+              ? displayValue(detail.rgnLmtGuidCn)?.replace("단독으로 입찰", "입찰")
+              : displayValue(detail.rgnLmtGuidCn),
+          ].filter(Boolean).join("\n"),
+        }, [
           ["rgnLmtYnNm", "지역제한"],
           ["bofcBdngPrmsYnNm", "법인사업자 지역판단기준", regionLimited],
           ["etpsRgnLmtYnNm", "공동수급체 구성원지역제한 적용여부", regionLimited && detail.aagrSbmsnElctHdwrSeCd !== "전010003"],
           ["rgnLmtCn", "참가가능지역", regionLimited],
-          ["rgnLmtGuidCn", undefined, regionLimited],
           ["lcnsLmtYnNm", "업종제한"],
         ]),
         // 제한이 있을 때만 기존 업종 안내와 표를 같은 위치에 배치한다.

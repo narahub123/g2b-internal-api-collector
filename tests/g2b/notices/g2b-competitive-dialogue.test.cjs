@@ -81,3 +81,32 @@ test("경쟁적대화 상세는 교부일시로 최종제안요청서 공개를 
   const ordinary = getNoticeDisplay({ ...payload, dmItemMap: { ...detail, scsbdMthdCd: "낙030005" } });
   assert.ok(ordinary.every(({ title }) => title !== "최종제안요청서 교부내용" && title !== "경쟁적대화에 의한 계약"));
 });
+
+/** 경쟁적대화의 참가가능지역 안내 문구가 공동수급방식에 따라 변경되는지 검증한다. */
+test("경쟁적대화의 참가가능지역 안내는 공동수급방식에 따라 문구를 변경한다", function verifyRegionGuidance() {
+  // 참가가능지역과 원본 안내 문구를 구성한다.
+  const guidance = "본 공고에 단독으로 입찰 참여하는 경우";
+  const regionDetail = {
+    ...detail,
+    rgnLmtYn: "Y",
+    rgnLmtCn: "서울특별시",
+    rgnLmtGuidCn: guidance,
+  };
+  // 공동수급방식이 없으면 단독입찰 문구만 변경하고 값이 있으면 원본을 유지한다.
+  for (const [method, expected] of [
+    [undefined, "본 공고에 입찰 참여하는 경우"],
+    ["", "본 공고에 입찰 참여하는 경우"],
+    ["공동수급방식", guidance],
+  ]) {
+    const dmItemMap = { ...regionDetail, jintSyddCmnMthoCd: method };
+    const sections = getNoticeDisplay({ dmItemMap });
+    const fields = sections.find(({ title }) => title === "입찰자격").fields;
+    assert.equal(fields.find(({ label }) => label === "참가가능지역").value, `서울특별시\n${expected}`);
+    assert.equal(dmItemMap.rgnLmtGuidCn, guidance);
+  }
+  // 지역제한이 적용되지 않으면 참가가능지역 안내를 표시하지 않는다.
+  const unrestricted = getNoticeDisplay({
+    dmItemMap: { ...regionDetail, rgnLmtYn: "N" },
+  });
+  assert.doesNotMatch(JSON.stringify(unrestricted), /본 공고에/);
+});
