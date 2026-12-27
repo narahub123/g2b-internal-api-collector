@@ -61,6 +61,8 @@ test("경쟁적대화 상세는 교부일시로 최종제안요청서 공개를 
   assert.ok(titles.indexOf("경쟁적대화에 의한 계약") < titles.indexOf("최종제안요청서 교부내용"));
   assert.deepEqual(before.find(({ title }) => title === "최종제안요청서 교부내용").fields.map(({ value }) => value),
     ["※ 최종제안요청서가 교부되면 교부내용이 표기됩니다."]);
+  // 미교부 안내만 표시할 때는 다운로드 버튼을 노출하지 않는다.
+  assert.doesNotMatch(JSON.stringify(before), /bidInvalidityGuide/);
   assert.doesNotMatch(JSON.stringify(before), /숨길/);
 
   // 교부일시와 변경 차수를 제공하여 교부 상태, 변경 안내와 원본 차수 순서를 확인한다.
@@ -76,6 +78,9 @@ test("경쟁적대화 상세는 교부일시로 최종제안요청서 공개를 
   const expectedRaw = { ...issued };
   const after = getNoticeDisplay({ ...payload, dmLastRfpDtbn: issued });
   const fields = after.find(({ title }) => title === "최종제안요청서 교부내용").fields;
+  // 교부 후에는 기타 안내에만 입찰무효 자료 버튼을 표시한다.
+  assert.deepEqual(fields.filter(({ bidInvalidityGuide }) => bidInvalidityGuide).map(({ label }) => label),
+    ["최종제안요청서교부내용 기타"]);
   assert.deepEqual(fields.slice(0, 3).map(({ value }) => value), ["교부(교부일시 : 2027/01/10 10:00 )", "001-Y / 000-N", "일정 변경"]);
   assert.match(after.find(({ title }) => title === "안내사항").fields[0].guidanceLines.flat().map(({ text }) => text).join(""), /교부내용이 변경/);
   assert.deepEqual(issued, expectedRaw);
@@ -83,6 +88,8 @@ test("경쟁적대화 상세는 교부일시로 최종제안요청서 공개를 
   // 같은 응답을 일반 공고로 처리하면 경쟁적대화 전용 섹션을 반환하지 않는다.
   const ordinary = getNoticeDisplay({ ...payload, dmItemMap: { ...detail, scsbdMthdCd: "낙030005" } });
   assert.ok(ordinary.every(({ title }) => title !== "최종제안요청서 교부내용" && title !== "경쟁적대화에 의한 계약"));
+  // 같은 교부 데이터가 있어도 일반 공고에 다운로드 버튼을 표시하지 않는다.
+  assert.doesNotMatch(JSON.stringify(ordinary), /bidInvalidityGuide/);
 });
 
 /** 경쟁적대화의 참가가능지역 안내 문구가 공동수급방식에 따라 변경되는지 검증한다. */

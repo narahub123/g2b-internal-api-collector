@@ -882,7 +882,8 @@ function getCompetitiveDialogueSections(
         ...fields(finalDisplay, [
           ["samePrceBidAtmtDrawNm", "동가 자동추첨프로그램"],
         ]),
-        { label: "최종제안요청서교부내용 기타", value: "", guidanceLines: finalDisplay.guidance },
+        // 최종제안요청서가 교부된 경쟁적대화에서 기타 안내와 입찰무효 자료를 함께 표시한다.
+        { label: "최종제안요청서교부내용 기타", value: "", guidanceLines: finalDisplay.guidance, bidInvalidityGuide: true },
       ] : fields({ notice: "※ 최종제안요청서가 교부되면 교부내용이 표기됩니다." }, [["notice"]]),
     },
   ];

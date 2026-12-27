@@ -11,6 +11,7 @@ import { InlineAccordion } from "@/shared/ui/inline-accordion";
 import { NoticePostsSection } from "./NoticePostsSection";
 import type { AttachmentPreviewLookup } from "@/shared/model/g2b/attachment-extraction";
 import { AttachmentTable } from "@/shared/ui/g2b/AttachmentTable";
+import { AttachmentLink } from "@/shared/ui/g2b/AttachmentLink";
 import { DetailAccordionSection } from "@/shared/ui/g2b/DetailAccordionSection";
 import { DetailTitle } from "@/shared/ui/g2b/DetailTitle";
 import { LinkedInstitutionBadge } from "./LinkedInstitutionBadge";
@@ -87,6 +88,8 @@ type NoticeDetailField = {
   guidance?: string;
   /** 문단과 부분별 서식을 적용하는 안내 문구다. */
   guidanceLines?: NoticeGuidanceLine[];
+  /** 최종제안요청서 교부 안내에서 입찰무효 자료 버튼을 함께 표시한다. */
+  bidInvalidityGuide?: boolean;
   /** 표시값에 연결할 주소다. */
   href?: string;
   /** 표시값의 주소를 새 탭으로 열어야 하는 필드에만 설정한다. */
@@ -117,8 +120,8 @@ type NoticeDetailField = {
 function visibleNoticeField(field: NoticeDetailField): NoticeDetailField[] {
   // 원본 표시 조건에 따라 숨기는 필드는 하위 내용이 있더라도 제외한다.
   if (field.visible === false) return [];
-  // 표, 안내 문구 또는 별도 본문이 있는 필드는 단일 표시값이 비어 있어도 표시한다.
-  if (field.inlineTables?.length || field.guidanceLines?.length || field.content) return [field];
+  // 표, 안내 문구, 다운로드 버튼 또는 별도 본문이 있으면 단일 표시값이 비어 있어도 표시한다.
+  if (field.inlineTables?.length || field.guidanceLines?.length || field.bidInvalidityGuide || field.content) return [field];
   // 펼침 상세는 실제 요약이나 하위 항목 중 하나라도 표시할 수 있어야 한다.
   if (field.details) {
     // 빈 하위 항목은 라벨까지 함께 제거할 수 있도록 표시 배열에서 제외한다.
@@ -579,7 +582,7 @@ export async function NoticeDetail({
             <DetailAccordionSection key={sectionValue} value={sectionValue} title={decodeHTMLStrict(title)}>
               <dl className="grid gap-4 text-sm">
                 {/* 라벨과 값은 섹션 판정에 사용한 필드 목록에서만 출력한다. */}
-                {fields.map(async ({ label, value, href: fieldHref, openInNewTab, details, items, accordionTitle, inlineTables, noticeTitle, briefingDateTime, guidance, guidanceLines, content }, index) => {
+                {fields.map(async ({ label, value, href: fieldHref, openInNewTab, details, items, accordionTitle, inlineTables, noticeTitle, briefingDateTime, guidance, guidanceLines, bidInvalidityGuide, content }, index) => {
                   const priorSpecNumber = label === "사전규격등록번호" ? g2bNumber(value) : undefined;
                   const orderPlanUnavailable = label === "발주계획번호" && notice.orderPlanStatus === orderPlanUnprocessableStatus; 
                   const priorSpecUnavailable = priorSpecNumber !== undefined && notice.priorSpecStatus === priorSpecUnavailableStatus;
@@ -671,6 +674,14 @@ export async function NoticeDetail({
                             {priorSpecUnavailable && <p className="text-muted-foreground">{priorSpecUnavailableMessage}</p>}
                           </>
                         ))}
+                        {/* 교부된 경쟁적대화의 기타 안내 아래에서 보호 다운로드를 시작한다. */}
+                        {bidInvalidityGuide && (
+                          <Button asChild variant="outline" size="sm" className="mt-2 aria-disabled:opacity-50">
+                            <AttachmentLink href="/api/g2b/menu-attachments/bid-invalidity-guide" pendingLabel="다운로드 준비 중">
+                              주요 입찰무효 사유 및 안내자료
+                            </AttachmentLink>
+                          </Button>
+                        )}
                       </dd>
                     </div>
                   );
