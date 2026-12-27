@@ -2,7 +2,10 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 require("../../../scripts/register-project-typescript.cjs");
-const { getNoticeDisplay } = require("../../../src/entities/notice/model/notice-display");
+const {
+  getNoticeDisplay,
+  getNoticeAttachmentFiles,
+} = require("../../../src/entities/notice/model/notice-display");
 const { noticeQueryData } = require("../../../src/server/g2b/repository/query-data");
 
 // 첨부 응답의 일정 식별 코드와 제출 일시를 재현한다.
@@ -204,4 +207,46 @@ test("경쟁적대화 최종제안요청서 교부내용 기타는 교부 후 �
       { text: "    (단, 입찰보증금지급각서로 대체하는 경우 보증금이 면제됩니다.)", color: "blue" },
     ],
   ]);
+});
+
+/** 경쟁적대화 첨부파일의 섹션 제목과 공개 조건 및 공통 첨부 목록을 검증한다. */
+test("경쟁적대화 첨부파일은 화면표시여부가 null인 파일도 표시한다", function verifyCompetitiveAttachments() {
+  // 화면표시여부와 파일명에 따른 첨부파일 표시 조건을 재현한다.
+  const attachmentList = [
+    { atchFileSqno: 1, orgnlAtchFileNm: "공고서.hwp", scrnIndtYn: "Y" },
+    { atchFileSqno: 2, orgnlAtchFileNm: "기본제안요청서.pdf", scrnIndtYn: null },
+    { atchFileSqno: 3, orgnlAtchFileNm: "비공개.pdf", scrnIndtYn: "N" },
+    { atchFileSqno: 4, orgnlAtchFileNm: "표시여부누락.pdf" },
+    { atchFileSqno: 5, orgnlAtchFileNm: "", scrnIndtYn: null },
+    { atchFileSqno: 6, orgnlAtchFileNm: "", scrnIndtYn: "Y" },
+  ];
+  const documents = {
+    attachments: { dlUntyAtchFileL: attachmentList },
+  };
+
+  // 경쟁적대화와 일반공고의 섹션 제목 및 첨부파일 표시 조건을 비교한다.
+  for (const [method, title, excludedTitle, expected] of [
+    ["낙030008", "경쟁적대화-첨부파일", "파일첨부", ["공고서.hwp", "기본제안요청서.pdf"]],
+    ["낙030005", "파일첨부", "경쟁적대화-첨부파일", ["공고서.hwp"]],
+  ]) {
+    const payload = {
+      dmItemMap: { ...detail, scsbdMthdCd: method },
+    };
+    const sections = getNoticeDisplay(payload, documents);
+    const section = sections.find((section) => section.title === title);
+
+    // 상세 표시 모델과 공통 첨부파일 목록이 같은 파일을 반환해야 한다.
+    assert.ok(section);
+    assert.ok(sections.every((section) => section.title !== excludedTitle));
+    assert.deepEqual(section.rows.map((row) => row[section.columns.indexOf("파일명")].value), expected);
+    assert.deepEqual(getNoticeAttachmentFiles(payload, documents).map(({ filename }) => filename), expected);
+
+    // 표시 가능한 첨부파일이 없으면 첨부파일 섹션 전체를 숨긴다.
+    const hiddenDocuments = {
+      attachments: { dlUntyAtchFileL: attachmentList.slice(2) },
+    };
+    const hidden = getNoticeDisplay(payload, hiddenDocuments);
+    assert.ok(hidden.every((section) => section.title !== title));
+    assert.deepEqual(getNoticeAttachmentFiles(payload, hiddenDocuments), []);
+  }
 });

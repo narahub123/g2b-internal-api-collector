@@ -190,8 +190,8 @@ function placeNoticeRelations<T extends { title: string }>(sections: T[], applyP
   const body = sections.filter((section) => section !== relations);
   // 원본의 띄어쓰기와 관계없이 구매대상물품을 첨부파일보다 우선한다.
   const items = body.findIndex(({ title }) => title === "구매대상물품" || title === "구매 대상물품");
-  // 구매대상물품이 없을 때만 두 가지 첨부파일 섹션 이름을 확인한다.
-  const anchor = items >= 0 ? items : body.findIndex(({ title }) => title === "파일첨부" || title === "첨부파일");
+  // 구매대상물품이 없을 때만 첨부파일 섹션 이름을 확인한다.
+  const anchor = items >= 0 ? items : body.findIndex(({ title }) => title === "파일첨부" || title === "첨부파일" || title === "경쟁적대화-첨부파일");
   // 표시 중인 기준 섹션이 둘 다 없으면 본문의 맨 끝에 배치한다.
   body.splice(anchor < 0 ? body.length : anchor, 0, relations);
   // 아코디언 렌더링과 기본 펼침 상태에서 같은 순서를 사용한다.
@@ -458,7 +458,7 @@ export async function NoticeDetail({
     const privateNotices = section === supplementalTarget ? privateReferences : [];
     // 특수 문서 표는 표시 모델의 행 대신 실제 첨부 목록을 렌더링한다.
     const fileKind = title === "제안요청정보" ? "proposal"
-      : title === "파일첨부" || (notice.documents?.linkedInstitution && title === "첨부파일") ? "attachments"
+      : title === "파일첨부" || title === "경쟁적대화-첨부파일" || (notice.documents?.linkedInstitution && title === "첨부파일") ? "attachments"
       : undefined;
     // 조회 실패 표시는 섹션이 유형별 모델에 존재할 때만 표시 근거가 된다.
     const files = fileKind === "proposal" ? proposalFiles : attachmentFiles;

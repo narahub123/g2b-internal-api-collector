@@ -151,7 +151,7 @@ const competitiveDialogueSectionOrder = [
   "입찰참가자격 및 참가자격등록 안내", "입찰진행정보", "입찰진행정보 기타",
   "경쟁적대화에 의한 계약", "최종제안요청서 교부내용", "제출서류",
   "가격", "가용금액공개", "기초금액공개", "기관담당자정보",
-  "수요기관담당자정보 목록", relatedNoticeSectionTitle, "구매대상물품", "파일첨부",
+  "수요기관담당자정보 목록", relatedNoticeSectionTitle, "구매대상물품", "경쟁적대화-첨부파일",
 ] as const;
 
 // 입찰진행정보 표의 열 정의 순서다.
@@ -206,17 +206,18 @@ const contactColumns = [
 /**
  * 공개 첨부파일을 추리고 비축 안내 적용 여부에 맞는 문서구분 명칭을 추가한다.
  * @param documents 원본 첨부 목록과 첨부 표시 기준을 가진 문서 수집 결과.
+ * @param competitiveDialogue 경쟁적대화 공고 여부.
  * @returns 원본 다운로드 식별자와 화면용 이름 및 용량을 가진 첨부 목록.
  */
-function documentRows(documents: Notice["documents"]) {
+function documentRows(documents: Notice["documents"],competitiveDialogue = false,) {
   const attachmentList = documents?.attachments?.dlUntyAtchFileL;
 
   if (!Array.isArray(attachmentList)) return [];
 
   return attachmentList
     .map(record)
-    .filter(
-      (row) => row.scrnIndtYn === "Y" && displayValue(row.orgnlAtchFileNm),
+    // 경쟁적대화는 화면표시여부가 null인 첨부파일도 표시한다.
+    .filter((row) =>(row.scrnIndtYn === "Y" || (competitiveDialogue && row.scrnIndtYn === null)) && displayValue(row.orgnlAtchFileNm),
     )
     .map((row) => ({
       ...row,
@@ -224,7 +225,10 @@ function documentRows(documents: Notice["documents"]) {
       // API의 첨부파일 종류 코드를 문서구분 명칭으로 변환한다.
       documentType:
         typeof row.atchFileKndCd === "string"
-          ? getNoticeAttachmentKindName(row.atchFileKndCd, Boolean(documents?.reserveAttachmentNotice))
+          ? getNoticeAttachmentKindName(
+              row.atchFileKndCd,
+              Boolean(documents?.reserveAttachmentNotice),
+            )
           : undefined,
 
       // API 원본 fileSz는 보존하고 표시용 문자열만 추가한다.
@@ -488,7 +492,8 @@ export function getNoticeAttachmentFiles(
   }
   // 외자 전용 상세에서도 공고 식별값을 읽어 기존 첨부 주소를 구성한다.
   const detail = noticeDetail(payload);
-  return documentRows(documents).map((row) => {
+  const competitiveDialogue = detail.scsbdMthdCd === "낙030008";
+  return documentRows(documents, competitiveDialogue).map((row) => {
     const source: RecordValue = row;
     const href = attachmentDownloadUrl(detail, source);
     return {
@@ -1239,7 +1244,7 @@ export function getNoticeDisplay(
     catalog || group.fields.length > 0 || relatedNotices.length > 0 || hasContractLinks);
 
   // 일반 첨부파일과 공개 제안요청 문서를 서로 다른 데이터 원본에서 추린다.
-  const attachments = documentRows(documents);
+  const attachments = documentRows(documents, competitiveDialogue);
   const proposal = visibleProposalRows(payload, documents);
   // 공개된 평가 자료만 있는 일반 공고도 제안요청정보를 구성한다.
   const proposalEvaluation = proposalEvaluationVisibility(proposalRfp(documents?.proposal));
@@ -1353,7 +1358,7 @@ export function getNoticeDisplay(
       },
     ),
     table(
-      "파일첨부",
+      competitiveDialogue ? "경쟁적대화-첨부파일" : "파일첨부",
       attachments,
       [
         // 나라장터 원본 화면의 열 순서를 따른다.
@@ -1368,7 +1373,7 @@ export function getNoticeDisplay(
     ),
   ].filter(({ title, rows }) =>
     // 문서 표의 조회 실패만으로 섹션이 생기거나 기초금액 공개시각만 남는 경우를 막는다.
-    (title !== "파일첨부" && title !== "제안요청정보" && title !== "기초금액공개") ||
+    (title !== "파일첨부" && title !== "경쟁적대화-첨부파일" && title !== "제안요청정보" && title !== "기초금액공개") ||
     rows.length > 0 || (title === "제안요청정보" && showProposalEvaluation));
 
   // 카탈로그 원본은 공통 표와 노출 대상인 연관정보를 카탈로그 상세 순서에 맞춰 배치한다.
