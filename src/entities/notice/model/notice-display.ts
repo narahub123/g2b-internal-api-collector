@@ -145,11 +145,14 @@ const sectionOrder = [
   "파일첨부",
 ];
 
+// 경쟁적대화 교부 파일의 독립 섹션 제목과 아코디언 식별자로 사용한다.
+export const finalRfpAttachmentSectionTitle = "최종제안요청서교부-첨부파일";
+
 // 경쟁적대화 원본은 안내와 교부 단계, 가격, 첨부를 이 순서로 배치한다.
 const competitiveDialogueSectionOrder = [
   "공고안내", "공고일반", "안내사항", "입찰자격",
   "입찰참가자격 및 참가자격등록 안내", "입찰진행정보", "입찰진행정보 기타",
-  "경쟁적대화에 의한 계약", "최종제안요청서 교부내용", "제출서류",
+  "경쟁적대화에 의한 계약", "최종제안요청서 교부내용", finalRfpAttachmentSectionTitle, "제출서류",
   "가격", "가용금액공개", "기초금액공개", "기관담당자정보",
   "수요기관담당자정보 목록", relatedNoticeSectionTitle, "구매대상물품", "경쟁적대화-첨부파일",
 ] as const;
@@ -886,6 +889,8 @@ function getCompetitiveDialogueSections(
         { label: "최종제안요청서교부내용 기타", value: "", guidanceLines: finalDisplay.guidance, bidInvalidityGuide: true },
       ] : fields({ notice: "※ 최종제안요청서가 교부되면 교부내용이 표기됩니다." }, [["notice"]]),
     },
+    // 교부 첨부는 상세에서 별도 아코디언으로 렌더링하며 저장된 목록과 실패 상태로 노출을 정한다.
+    { title: finalRfpAttachmentSectionTitle, fields: [] },
   ];
 }
 

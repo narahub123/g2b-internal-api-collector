@@ -6,7 +6,7 @@ import type { AttachmentExtractionSettingsValue } from "@/shared/model/g2b/attac
 import { mergeNoticeEvaluation } from "@/entities/notice/model/notice-evaluation";
 import { mergeNoticeBaseAmount } from "@/entities/notice/model/base-amount";
 import { mergeNoticePosts, noticePostRecord } from "@/entities/notice/model/notice-posts";
-import { etcNoticeDetail, noticeAttachmentGroup, noticeDetail, privateNoticeResult } from "@/entities/notice/model/notice-detail";
+import { etcNoticeDetail, finalRfpAttachmentGroup, noticeAttachmentGroup, noticeDetail, privateNoticeResult } from "@/entities/notice/model/notice-detail";
 import { assignmentResultKey, proposalRfp } from "@/entities/notice/model/proposal-evaluation";
 import { getRelatedNoticeKeys } from "@/entities/notice/model/notice-display";
 import type { Notice } from "@/entities/notice/model/types";
@@ -83,6 +83,12 @@ function saveCollectedNotice(input: NoticeQueueInput, jobId: number, onPartialFa
           }
         }
         for (const kind of documents.unavailable ?? []) {
+          // 교부 변경이나 철회 뒤에는 이전 공고의 첨부 목록을 복구하지 않는다.
+          if (kind === "finalRfpAttachments") {
+            // 기존 저장본에서도 현재와 같은 교부 그룹이 유효해야 실패한 목록을 보완한다.
+            const group = finalRfpAttachmentGroup(notice.payload);
+            if (!previous || !group || group !== finalRfpAttachmentGroup(previous.payload)) continue;
+          }
           // 같은 규격서 그룹의 원본 목록만 부분 실패 시 유지한다.
           if (kind === "construction-specifications") {
             // 공고 정정 등으로 첨부 그룹이 변경되면 이전 문서를 새 공고에 연결하지 않는다.

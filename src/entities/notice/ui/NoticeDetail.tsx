@@ -28,6 +28,7 @@ import { BaseAmountDisclosure, BaseAmountPanel } from "./BaseAmountDisclosure";
 import { BaseAmountDetail } from "./BaseAmountDetail";
 import {
   displayValue,
+  finalRfpAttachmentSectionTitle,
   record,
   getNoticeAttachmentFiles,
   getNoticeProposalFiles,
@@ -39,7 +40,7 @@ import {
 import { getPrivateNoticeAttachmentFiles, getPrivateNoticeDisplay } from "../model/private-notice-display";
 import { assignmentResultKey, proposalEvaluationVisibility, proposalRfp, usesGeneralProposalDisplay } from "../model/proposal-evaluation";
 import type { Notice } from "../model/types";
-import { etcNoticeDetail, getNoticeOriginalHref, getNoticeTitleHighlights, isMockNotice, noticeAttachmentGroup, noticeDetail, originalNoticeHref, originalPrivateRelatedNoticeHref, privateNoticeResult } from "../model/notice-detail";
+import { etcNoticeDetail, finalRfpAttachmentGroup, getNoticeOriginalHref, getNoticeTitleHighlights, isMockNotice, noticeAttachmentGroup, noticeDetail, originalNoticeHref, originalPrivateRelatedNoticeHref, privateNoticeResult } from "../model/notice-detail";
 import type { NumberWithRevision } from "@/shared/lib/g2b/revision-route";
 import { renderNoticeHtml } from "../lib/notice-html";
 import { privateNoticePostRows, visibleNoticePostRows } from "../model/notice-posts";
@@ -396,12 +397,18 @@ export async function NoticeDetail({
   // 공통 배치에서 제외된 화면의 보충 링크는 기존 위치에 둔다.
   const standaloneRelations = supplementalTarget ? undefined : supplementalRelations;
   // 수집 실패 문구는 파일이 남았는지와 관계없이 기존 상태 정보로 구성한다.
-  const documentFailures = notice.documents?.unavailable?.map((kind) => ({
+  // 교부 첨부 오류는 교부내용 안에서 해당 목록과 함께 표시한다.
+  const documentFailures = notice.documents?.unavailable?.filter((kind) => kind !== "finalRfpAttachments").map((kind) => ({
     kind,
     message: kind === "proposal" && notice.documents?.proposalAccessDenied
       ? "나라장터에서 제안요청정보 조회를 거부했습니다(403)."
       : `${kind === "attachments" ? "파일첨부" : "제안요청정보"}를 가져오지 못했습니다.`,
   })) ?? [];
+  // 현재 교부 그룹의 목록만 읽어 공고 첨부와 같은 순번을 가진 파일을 섞지 않는다.
+  const finalRfpGroup = finalRfpAttachmentGroup(notice.payload);
+  const finalRfpFiles = publicAttachmentFiles(finalRfpGroup, notice.documents?.finalRfpAttachments, "final-rfp");
+  // 저장되지 않은 과거 공고와 실제로 조회가 실패한 공고를 구분한다.
+  const finalRfpAttachmentsFailed = notice.documents?.unavailable?.includes("finalRfpAttachments");
   // MAS의 품목 탭은 원본 응답 키별로 렌더링한다.
   const masTables = notice.documents?.mas ? getMasItemTables(notice.payload, { record, table }) : undefined;
   // 원본 품목이 있는 첫 탭을 기본값으로 사용하며 둘 다 비었으면 섹션을 숨긴다.
@@ -476,6 +483,9 @@ export async function NoticeDetail({
     // 최상위 렌더링에 필요한 정보와 표시할 필드를 함께 반환한다.
     return { section, title, supplemental, contracts, relatedNotices, privateNotices, fileKind, fileFailure, files, fields, sectionValue };
   }).filter(({ section, supplemental, contracts, relatedNotices, privateNotices, fileKind, fileFailure, files, fields }) => {
+    // 현재 교부 그룹에 저장된 첨부 응답이나 조회 실패가 있을 때만 독립 섹션을 표시한다.
+    if (section.title === finalRfpAttachmentSectionTitle)
+      return Boolean(finalRfpGroup && (notice.documents?.finalRfpAttachments || finalRfpAttachmentsFailed));
     // 한 탭이라도 원본 품목이 있으면 신청대상물품을 표시한다.
     if (masTables && section.title === "신청대상물품") return Boolean(defaultMasTab);
     // 첨부는 공개 파일 또는 조회 실패가 있을 때 표시한다.
@@ -558,6 +568,38 @@ export async function NoticeDetail({
         )}
         {/* 표시가 확정된 섹션만 그리며 관련공고 주소는 기존 방식으로 조회한다. */}
         {visibleSections.map(async ({ section, title, supplemental, contracts, relatedNotices, privateNotices, fileKind, fileFailure, fields, sectionValue }) => {
+          // 교부 파일은 교부내용과 같은 수준의 아코디언 항목에서 독립적으로 펼친다.
+          if (title === finalRfpAttachmentSectionTitle && finalRfpGroup) {
+            return (
+              <DetailAccordionSection key={sectionValue} value={sectionValue} title={title}>
+                <div className="grid gap-2">
+                  {/* 이전 목록을 표시하는 경우 현재 조회에 실패했다는 사실도 표시한다. */}
+                  {finalRfpAttachmentsFailed && (
+                    <p className="text-sm text-muted-foreground">
+                      {finalRfpFiles.length ? "교부 첨부 목록을 갱신하지 못해 이전 목록을 표시합니다." : "교부 첨부 목록을 가져오지 못했습니다."}
+                    </p>
+                  )}
+                  {/* 성공 빈 목록은 공용 표에 표시하고, 파일은 보호 다운로드 주소로 연결한다. */}
+                  {(!finalRfpAttachmentsFailed || finalRfpFiles.length > 0) && (
+                    <AttachmentTable
+                      files={finalRfpFiles}
+                      showDocumentType
+                      getDownloadHref={
+                        /**
+                         * 다운로드 가능한 교부 파일을 현재 그룹에 한정한 보호 링크로 연결한다.
+                         * @param file 현재 교부 그룹의 공개 파일 정보.
+                         * @returns 다운로드가 허용된 파일의 주소 또는 undefined.
+                         */
+                        (file) => file.downloadable
+                          ? `/api/notices/${encodeURIComponent(number)}/${encodeURIComponent(revision)}/attachments/${file.seq}?source=final-rfp&group=${encodeURIComponent(finalRfpGroup)}`
+                          : undefined
+                      }
+                    />
+                  )}
+                </div>
+              </DetailAccordionSection>
+            );
+          }
           // 관련공고를 앞에 배치할 수 있도록 계약 관계 목록을 복사한다.
           const relatedLinks = [...contracts];
           // 같은 섹션에 표시할 원본 관련공고와 민간 원본의 공개 주소를 공통 링크 목록으로 구성한다.
