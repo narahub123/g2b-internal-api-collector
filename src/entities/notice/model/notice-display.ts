@@ -993,7 +993,7 @@ export function getNoticeDisplay(
         // 일반 용역 자체조달의 면허 예외 안내는 기존 일반 화면에서 표시한다.
         ...fields({ agreementNoticeText }, [[
           "agreementNoticeText", "공동수급협정서 작성시유의사항",
-          !competitiveDialogue && detail.prcmBsneSeCd === "03" && detail.prcmMthoSeCd === "조020002" && detail.agrtLcnsLmtExcpYn === "Y",
+          competitiveDialogue ? Boolean(detail.agrtLcnsLmtExcpYn) && detail.agrtLcnsLmtExcpYn !== "N" : detail.prcmBsneSeCd === "03" && detail.prcmMthoSeCd === "조020002" && detail.agrtLcnsLmtExcpYn === "Y",
           "공동수급협정서 작성시유의사항",
         ]]),
         ...fields(detail, [
