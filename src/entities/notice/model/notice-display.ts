@@ -696,10 +696,16 @@ export function getRelatedNoticeKeys(payload: RecordValue) {
 /**
  * 일반공고와 경쟁적대화에서 공통으로 사용하는 허용업종 표를 만든다.
  * @param rows 공고 상세 응답의 허용업종 목록.
- * @returns 투찰가능한업종과 허용업종을 표시하는 표.
+ * @param licenseLimited 업종제한 적용 여부.
+ * @param standard 표준공고서 적용 여부.
+ * @returns 실제 허용업종 또는 조건에 따른 대체 행을 표시하는 표.
  */
-function getAllowedIndustriesTable(rows: unknown) {
-  return table("투찰가능한업종", rows, [
+function getAllowedIndustriesTable(rows: unknown, licenseLimited: boolean, standard: boolean) {
+  // 업종제한이 적용된 경우에만 실제 목록 또는 표준공고 여부에 따른 대체 행을 사용한다.
+  const allowedIndustries = licenseLimited
+    ? Array.isArray(rows) && rows.length ? rows : [{ lmtIntpNm: "-", bidPrmsIntpNm: standard ? "해당없음" : "공고서참조" }]
+    : undefined;
+  return table("투찰가능한업종", allowedIndustries, [
     ["lmtIntpNm", "투찰가능한업종"],
     ["bidPrmsIntpNm", "허용업종"],
   ]);
@@ -747,9 +753,6 @@ function getCompetitiveDialogueSections(
   const regionLimited = detail.rgnLmtYn === "Y";
   // 업종 제한을 적용하지 않으면 저장된 설명과 업종별 지분율을 숨긴다.
   const licenseLimited = detail.lcnsLmtYn === "Y";
-  // 업종 제한이 있지만 허용업종 목록이 비어 있으면 원본 화면과 같이 공고서 참조를 표시한다.
-  const allowedIndustries = Array.isArray(payload.dmLcnsLmtPrmsIntpList) && payload.dmLcnsLmtPrmsIntpList.length
-    ? payload.dmLcnsLmtPrmsIntpList : [{ bidPrmsIntpNm: "공고서 참조" }];
   // 교부 전후 안내를 원본 화면의 상태와 차수에 맞춰 선택한다.
   const notice = issuedAt
     ? [
@@ -777,7 +780,7 @@ function getCompetitiveDialogueSections(
         // 제한이 있을 때만 기존 업종 안내와 표를 같은 위치에 배치한다.
         ...(licenseLimited ? inlineRestrictionFields("업종제한사항", displayValue(detail.intpLmtCn) ?? "", [
           // 허용업종 표가 먼저 나오고 데이터가 있는 경우에만 지분율 표가 뒤에 붙는다.
-          getAllowedIndustriesTable(allowedIndustries),
+          getAllowedIndustriesTable(payload.dmLcnsLmtPrmsIntpList, licenseLimited, detail.stdPbancDocAplcnYn === "Y"),
           licenseShares,
         ]) : []),
         // 원본의 제조물품 제한 조건에 맞는 문구를 표시한다.
@@ -1035,7 +1038,7 @@ export function getNoticeDisplay(
         ["lcnsLmtYnNm", "업종제한"],
       ]),
       // 업종제한 안내와 허용업종 표, 업종별 지분율 표를 업종제한사항 위치에서 함께 펼친다.
-      ...inlineRestrictionFields("업종제한사항", licenseLimited ? displayValue(detail.intpLmtCn) ?? "" : "", [getAllowedIndustriesTable(licenseLimited ? payload.dmLcnsLmtPrmsIntpList : undefined), licenseShares]),
+      ...inlineRestrictionFields("업종제한사항", licenseLimited ? displayValue(detail.intpLmtCn) ?? "" : "", [getAllowedIndustriesTable(payload.dmLcnsLmtPrmsIntpList, licenseLimited, detail.stdPbancDocAplcnYn === "Y"), licenseShares]),
       ...fields(detail, [
         ["bidPrcpLmtYnNm", "현장설명제한여부", showBriefing],
         ["itemClsfBdngLmtAtrbNm", "물품분류제한여부", !showBriefing],

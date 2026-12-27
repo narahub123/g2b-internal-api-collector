@@ -157,3 +157,29 @@ test('일반공고의 업종제한사항에 허용업종 표와 지분율 표를
   const unrestricted = await renderNotice({ ...payload, dmItemMap: { ...detail, lcnsLmtYn: 'N' } });
   assert.doesNotMatch(unrestricted, /aria-label="(?:투찰가능한업종|업종별 지분율)"/);
 });
+
+/** 일반공고와 경쟁적대화의 빈 허용업종 목록에 표준공고 여부에 따른 대체 행을 표시하는지 검증한다. */
+test('빈 허용업종 목록은 업종제한과 표준공고 여부에 따라 대체 행을 표시한다', async () => {
+  // 일반공고와 경쟁적대화에 동일한 허용업종 대체 행 조건을 적용한다.
+  for (const method of ['낙030005', '낙030008']) {
+    const detail = { prcmBsneSeCd: '01', scsbdMthdCd: method, lcnsLmtYn: 'Y' };
+    // 빈 배열과 누락된 목록에서 표준공고 여부에 따른 대체 행을 검증한다.
+    for (const rows of [[], undefined]) {
+      for (const [standard, expected] of [['Y', '해당없음'], ['N', '공고서참조'], [undefined, '공고서참조']]) {
+        const html = await renderNotice({
+          dmItemMap: { ...detail, stdPbancDocAplcnYn: standard },
+          dmLcnsLmtPrmsIntpList: rows,
+        });
+        assert.ok(inlineTitles(html).includes('투찰가능한업종'));
+        assert.match(html, new RegExp(`aria-label="투찰가능한업종"[\\s\\S]*?>투찰가능한업종<[\\s\\S]*?>허용업종<[\\s\\S]*?>-<[\\s\\S]*?>${expected}<`));
+        assert.equal(html.split('aria-label="투찰가능한업종"').length - 1, 1);
+      }
+    }
+    // 업종제한이 적용되지 않으면 대체 행과 허용업종 표를 표시하지 않는다.
+    const unrestricted = await renderNotice({
+      dmItemMap: { ...detail, lcnsLmtYn: 'N', stdPbancDocAplcnYn: 'Y' },
+      dmLcnsLmtPrmsIntpList: [],
+    });
+    assert.doesNotMatch(unrestricted, /aria-label="투찰가능한업종"/);
+  }
+});
