@@ -94,8 +94,53 @@ for (const [number, method, label, field, criteria] of [
     const headings = [...markup.matchAll(/<h2\b[^>]*><button\b[^>]*>([^<]+)</g)].map(([, title]) => title);
     // 빈 후보를 제외한 화면 순서와 유형별 안내 노출 조건을 검증한다.
     assert.deepEqual(headings, [
-      '공고일반', ...(method === '조020001' ? ['입찰부속서류 제출'] : []),
+      '공고일반', '입찰부속서류 제출',
       '연관정보', '구매 대상물품', '규격가격동시/2단계경쟁', '입찰진행정보',
+    ]);
+    // 입찰부속서류 제출의 원본 문구, 순서, 색상 및 조달방식별 표시 조건을 검증한다.
+    const submissionSection = sections.find(
+      ({ title }) => title === '입찰부속서류 제출'
+    );
+
+    assert.ok(submissionSection);
+
+    assert.deepEqual(submissionSection.fields, [
+      {
+        value: '',
+        guidanceLines: [
+          [
+            { text: '· ' },
+            {
+              text: '입찰서 제출 시 상세규격서가 첨부되지 않는 경우 입찰서 작성을 하실 수 없으며, 그 외의 부속서류 역시 입찰서 제출 시 입찰서류제출 현황 팝업화면을 통해 제출하실 수 있습니다.',
+              color: 'red',
+            },
+          ],
+          ...(method === '조020001' ? [
+            [
+              { text: '· ' },
+              {
+                text: '필수 서류 제출(미제출시 무효 입찰)',
+                color: 'red',
+              },
+            ],
+            [
+              { text: '   - 입찰품목의 상세규격서(Specification)' },
+            ],
+            [
+              { text: '· ' },
+              {
+                text: '부속 제출 서류',
+                color: 'blue',
+              },
+            ],
+            [{ text: '   - 세부견적서' }],
+            [{ text: '   - 제조사증명서(해당될 경우)' }],
+            [{ text: '   - A/S계획서(해당될 경우)' }],
+            [{ text: '   - 입찰규격 증빙자료(입찰규격 제원이 표시된 카탈로그 등) 또는 기타요구서' }],
+            [{ text: "   - 공급자증명서(Supplier's Certificate)" }],
+          ] : []),
+        ],
+      },
     ]);
     // 외자 업무 번호는 공고일반에서 제거하고 구매대상물품 앞 영역에 모은다.
     const [general, relations] = markup.split('>연관정보<');
