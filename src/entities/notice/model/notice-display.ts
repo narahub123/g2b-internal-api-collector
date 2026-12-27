@@ -748,9 +748,23 @@ function getCompetitiveDialogueSections(
       // 짝이 없는 차수도 표시하되 존재하지 않는 상태는 표시하지 않는다.
       roundStatuses[index] ? `${round}-${roundStatuses[index]}` : round,
     ).join(" / "),
-    guidance: "조달청 입찰참가등록 가능시간은 평일 09:00~18:00입니다.\n"
-      + "※ 경쟁입찰참가자격등록은 입찰참가자격등록마감일시까지 완료하고 주요 입찰무효 사유 안내자료를 확인하시기 바랍니다.\n"
-      + "※ 보증서 접수마감일시가 없으면 입찰서 접수마감일 전일 18시까지 제출할 수 있습니다. 입찰보증금지급각서로 대체하는 경우 입찰보증금이 면제됩니다.",
+    guidance: [
+      [
+        { text: "조달청 입찰참가등록 가능시간은 평일 09:00~18:00 이며, 토요일, 일요일 및 공휴일은 업무처리가 불가합니다." },
+      ],
+      [
+        { text: "※ 본 입찰에 참여하는 업체는 입찰참가자격등록마감일시까지 나라장터에 경쟁입찰참가자격등록(특히 물품, 업종 등 자격제한 사항 필히 확인)을 해야 합니다.", color: "red" },
+      ],
+      [
+        { text: "※ 입찰참가자는 첨부된 주요 입찰무효 사유 안내자료를 반드시 숙지하여 주시기 바랍니다.(공동수급체로 입찰에 참여하는 경우 공동수급체 구성원 모두 해당)", color: "red" },
+      ],
+      [
+        { text: "※ 보증서 접수마감일시를 입력하지 않은 경우에는, 입찰서 접수마감일 전일 18시까지 제출이 가능합니다.", color: "blue" },
+      ],
+      [
+        { text: "    (단, 입찰보증금지급각서로 대체하는 경우 보증금이 면제됩니다.)", color: "blue" },
+      ],
+    ] satisfies NoticeGuidanceLine[],
   };
   // 지역과 업종 안내는 각각 원본 제한 플래그가 켜진 경우에만 표시한다.
   const regionLimited = detail.rgnLmtYn === "Y";
@@ -862,8 +876,8 @@ function getCompetitiveDialogueSections(
         ...fields(evaluation, [["rfpSbmsnDocTyNm", "제안서필수제출서류설정"]]),
         ...fields(finalDisplay, [
           ["samePrceBidAtmtDrawNm", "동가 자동추첨프로그램"],
-          ["guidance", "최종제안요청서교부내용 기타"],
         ]),
+        { label: "최종제안요청서교부내용 기타", value: "", guidanceLines: finalDisplay.guidance },
       ] : fields({ notice: "※ 최종제안요청서가 교부되면 교부내용이 표기됩니다." }, [["notice"]]),
     },
   ];

@@ -166,3 +166,42 @@ test("경쟁적대화 안내사항은 최종공고 여부와 교부 상태에 �
     assert.ok(unspecified.some(({ title }) => title === "안내사항"));
   }
 });
+
+/** 최종제안요청서 교부내용 기타의 표시 조건과 고정 문구 및 서식을 검증한다. */
+test("경쟁적대화 최종제안요청서 교부내용 기타는 교부 후 원본 문구와 서식을 표시한다", function verifyFinalRequestGuidance() {
+  // 교부일시가 없는 응답에서는 기타 안내 문구를 표시하지 않는다.
+  const payload = {
+    dmItemMap: detail,
+    dmLastRfpDtbn: { rfpDtbnDt: null },
+  };
+  const before = getNoticeDisplay(payload);
+  const beforeFields = before.find(({ title }) => title === "최종제안요청서 교부내용").fields;
+  assert.ok(beforeFields.every(({ label }) => label !== "최종제안요청서교부내용 기타"));
+
+  // 교부일시가 있는 응답에서는 기타 안내 문구를 표시한다.
+  const after = getNoticeDisplay({
+    ...payload,
+    dmLastRfpDtbn: { rfpDtbnDt: "2027/01/10 10:00" },
+  });
+  const afterFields = after.find(({ title }) => title === "최종제안요청서 교부내용").fields;
+  const guidance = afterFields.find(({ label }) => label === "최종제안요청서교부내용 기타");
+
+  // 원본 안내 문구의 문단 순서, 색상 및 들여쓰기를 검증한다.
+  assert.deepEqual(guidance.guidanceLines, [
+    [
+      { text: "조달청 입찰참가등록 가능시간은 평일 09:00~18:00 이며, 토요일, 일요일 및 공휴일은 업무처리가 불가합니다." },
+    ],
+    [
+      { text: "※ 본 입찰에 참여하는 업체는 입찰참가자격등록마감일시까지 나라장터에 경쟁입찰참가자격등록(특히 물품, 업종 등 자격제한 사항 필히 확인)을 해야 합니다.", color: "red" },
+    ],
+    [
+      { text: "※ 입찰참가자는 첨부된 주요 입찰무효 사유 안내자료를 반드시 숙지하여 주시기 바랍니다.(공동수급체로 입찰에 참여하는 경우 공동수급체 구성원 모두 해당)", color: "red" },
+    ],
+    [
+      { text: "※ 보증서 접수마감일시를 입력하지 않은 경우에는, 입찰서 접수마감일 전일 18시까지 제출이 가능합니다.", color: "blue" },
+    ],
+    [
+      { text: "    (단, 입찰보증금지급각서로 대체하는 경우 보증금이 면제됩니다.)", color: "blue" },
+    ],
+  ]);
+});
