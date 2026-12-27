@@ -8,6 +8,45 @@ const {
 } = require("../../../src/entities/notice/model/notice-display");
 const { noticeQueryData } = require("../../../src/server/g2b/repository/query-data");
 
+/** 실제 공용 상세에서 평가표 두 단계가 각 원본 위치의 독립 섹션으로 표시되는지 검증한다. */
+test("경쟁적대화 상세는 공개된 평가표만 단계별 독립 섹션으로 표시한다", async function verifyCompetitiveEvaluationSections() {
+  // 실제 상세 렌더러와 서버 마크업 검증 도구를 불러온다.
+  const { renderMarkup } = require("../../helpers/g2b-test-setup.cjs");
+  const { NoticeDetail } = require("../../../src/entities/notice/ui/NoticeDetail");
+  // 교부 첨부의 독립 섹션도 표시해 평가표와의 상대 순서를 확인한다.
+  const payload = {
+    dmItemMap: detail,
+    dmEvlStepMap: { evlSysUtztnYn: "Y" },
+    dmLastRfpDtbn: { evlSysUtztnYn: "Y", rfpDtbnDt: "2027/01/10 10:00", untyAtchFileNo: "599375d8-4026-4d3a-afda-1c1854bc166e" },
+  };
+  // 단계별 평가유형과 등록 건수를 다르게 만들어 연결 대상의 뒤바뀜을 검사한다.
+  const firstStage = { step: "1", sheets: [{ code: "평010001", count: 1, detail: { dlEvstInfoL: [{ evlPritmNmDepth1: "기본 평가항목" }] } }] };
+  const secondStage = { step: "2", sheets: [{ code: "평010002", count: 2, detail: { dlEvstInfoL: [{ evlPritmNmDepth1: "최종 평가항목" }] } }] };
+  const notice = {
+    number: detail.bidPbancNo, revision: "000", title: "경쟁적대화 공고", payload,
+    documents: { evaluation: { category: "평070011", stages: [firstStage, secondStage] }, finalRfpAttachments: { dlUntyAtchFileL: [] } },
+  };
+  // 두 평가표는 각 본문 바로 뒤에 독립 제목과 아코디언 버튼으로 나타난다.
+  const html = await renderMarkup(await NoticeDetail({ notice, links: {} }));
+  const triggers = [...html.matchAll(/<h2\b[^>]*>\s*<button\b[^>]*>((?:경쟁적대화에 의한 계약|최종제안요청서 교부내용)(?:-평가표)?|최종제안요청서교부-(?:평가표|첨부파일))</g)];
+  assert.deepEqual(triggers.map((match) => match[1]), [
+    "경쟁적대화에 의한 계약", "경쟁적대화에 의한 계약-평가표",
+    "최종제안요청서 교부내용", "최종제안요청서교부-평가표", "최종제안요청서교부-첨부파일",
+  ]);
+  assert.match(html, /경쟁적대화에 의한 계약-평가표[\s\S]*정량적평가\(1\)[\s\S]*최종제안요청서교부-평가표[\s\S]*정성적평가\(2\)/);
+  // 저장된 최종표가 있어도 교부가 철회되면 해당 섹션을 노출하지 않는다.
+  const unissued = await renderMarkup(await NoticeDetail({
+    notice: { ...notice, payload: { ...payload, dmLastRfpDtbn: { evlSysUtztnYn: "Y" } } }, links: {},
+  }));
+  assert.match(unissued, /경쟁적대화에 의한 계약-평가표/);
+  assert.doesNotMatch(unissued, /최종제안요청서교부-평가표/);
+  // 활성 단계라도 표시할 행이 없으면 평가 제목을 생성하지 않는다.
+  const empty = await renderMarkup(await NoticeDetail({
+    notice: { ...notice, documents: { evaluation: { category: "평070011", stages: [{ ...firstStage, sheets: [] }] } } }, links: {},
+  }));
+  assert.doesNotMatch(empty, /경쟁적대화에 의한 계약-평가표|최종제안요청서교부-평가표/);
+});
+
 // 첨부 응답의 일정 식별 코드와 제출 일시를 재현한다.
 const proposal = {
   subject: "기본제안서 제출",

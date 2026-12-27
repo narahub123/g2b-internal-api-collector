@@ -592,9 +592,10 @@ export async function collectNotice(
   const guidanceType = catalog || mas || isEtc || privateSource || linkedInstitutionKey ? undefined
     : construction ? "construction" : technicalService ? "technical" : foreignGoods ? "foreign"
     : detail.prcmBsneSeCd === "01" ? "goods" : undefined;
-  // 공사·별도 업무 상세를 제외하고 확인된 일반·외자·기술용역에만 평가 조회를 연결한다.
+  // 공사·별도 업무 상세를 제외하고 일반·외자·기술용역·경쟁적대화 평가 조회를 연결한다.
   const evaluationKind = isEtc || privateSource || linkedInstitutionKey || mas ? undefined
     : technicalService ? "technical" : foreignGoods || mainDetail === "foreign-service" ? "foreign"
+    : pagedItems && detail.scsbdMthdCd === "낙030008" ? "competitive-dialogue"
     : mainDetail === "domestic-goods" || mainDetail === "general-service" ||
       (mainDetail === "item" && ["01", "03"].includes(detail.prcmBsneSeCd)) ? "general" : undefined;
   // 단계별 원본 맵과 원본 공고차수를 전달하고 부가 조회 실패를 이력에 남긴다.
@@ -602,6 +603,7 @@ export async function collectNotice(
     { number: key.number, revision: String(revision) }, evaluationKind, detail,
     noticePostRecord(technicalService ? payload.dmItemSubMap2 : foreignGoods ? detail : payload.dmEvlStepMap),
     recordFailure,
+    evaluationKind === "competitive-dialogue" ? noticePostRecord(payload.dmLastRfpDtbn) : undefined,
   ) : undefined;
   // 일반 부가 조회 오류는 공고 저장을 허용하지만 점검이 있으면 공고 저장을 보류한다.
   const outcomes = await Promise.allSettled([

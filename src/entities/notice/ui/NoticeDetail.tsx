@@ -7,6 +7,7 @@ import { priorSpecUnavailableMessage, priorSpecUnavailableStatus } from "@/share
 import { Accordion } from "@/shared/ui/accordion";
 import { Button } from "@/shared/ui/button";
 import { evaluationContent, evaluationFields } from "./NoticeEvaluationFields";
+import { competitiveEvaluationEnabled } from "../model/notice-evaluation";
 import { InlineAccordion } from "@/shared/ui/inline-accordion";
 import { NoticePostsSection } from "./NoticePostsSection";
 import type { AttachmentPreviewLookup } from "@/shared/model/g2b/attachment-extraction";
@@ -434,6 +435,22 @@ export async function NoticeDetail({
   // 각 기존 정보 섹션 바로 뒤에 표시할 평가 자료가 있는 독립 섹션을 추가한다.
   const sectionCandidates = [
     ...sections.flatMap((section) => {
+      // 경쟁적대화에서 기본제안서와 최종 교부 평가표를 각각 대응하는 본문 바로 뒤에 둔다.
+      const competitiveStep = detail.scsbdMthdCd === "낙030008"
+        ? section.title === "경쟁적대화에 의한 계약" ? "1"
+          : section.title === "최종제안요청서 교부내용" ? "2" : undefined
+        : undefined;
+      // 현재 원본의 공개 조건과 경쟁적대화 평가구분을 모두 충족한 저장 단계만 사용한다.
+      if (competitiveStep && noticeEvaluation?.category === "평070011" &&
+          competitiveEvaluationEnabled(competitiveStep, record(notice.payload.dmEvlStepMap), record(notice.payload.dmLastRfpDtbn))) {
+        // 해당 단계에 표시할 평가표 행이 있는 경우에만 고유 제목의 독립 섹션을 만든다.
+        const stage = noticeEvaluation.stages.find((candidate) => candidate.step === competitiveStep);
+        const assessment = evaluationContent(stage, undefined);
+        if (!assessment.sheets.length) return [section];
+        // 제목 자체를 식별자로 사용해 각 단계의 펼침 상태를 분리한다.
+        const title = competitiveStep === "1" ? "경쟁적대화에 의한 계약-평가표" : "최종제안요청서교부-평가표";
+        return [section, { title, fields: evaluationFields(assessment) }];
+      }
       // 기술용역은 기존 설계공모 제목에서 해당 평가단계를 찾는다.
       const step = section.title === "설계공모" || section.title === "설계공모 1단계" ? "1"
         : section.title === "설계공모 2단계" ? "2" : undefined;

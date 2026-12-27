@@ -1,5 +1,5 @@
 import type { NoticeKey } from "@/entities/notice";
-import { noticeEvaluationKinds, type EvaluationRow, type NoticeEvaluation } from "@/entities/notice/model/notice-evaluation";
+import { competitiveEvaluationEnabled, competitiveEvaluationKinds, noticeEvaluationKinds, type EvaluationRow, type NoticeEvaluation } from "@/entities/notice/model/notice-evaluation";
 import { noticePostRecord as record } from "@/entities/notice/model/notice-posts";
 import { collectionValidationError } from "@/shared/api/g2b/collection-diagnostic";
 import { findMaintenance, throwIfMaintenance } from "@/shared/api/g2b/g2b-maintenance";
@@ -24,34 +24,40 @@ const resultPath = "/ee/eep/eepe/designPbcs/selectDpcsEvlRsltPvLst.do";
  * 조회 대상 공고의 단계별 등록 건수와 상세, 공개 평가결과 원본을 수집한다.
  * 일반 오류는 해당 항목에 기록하고 성공한 다른 조회를 유지한다.
  * @param key 공고번호와 원본 차수.
- * @param kind 일반·외자·기술용역 중 현재 상세 화면 유형.
+ * @param kind 일반·외자·기술용역·경쟁적대화 중 현재 상세 화면 유형.
  * @param detail 낙찰방법과 공개 여부를 담은 원본 상세 맵.
  * @param evaluation 일반 또는 기술용역의 원본 평가단계 맵.
  * @param recordFailure 부가 조회 오류를 수집 이력에 추가하는 콜백.
+ * @param finalRequest 경쟁적대화의 최종 평가시스템과 교부일시가 담긴 원본 맵.
  * @returns 조회 대상의 평가 원본 또는 적용 대상이 아니면 undefined.
  * @throws 나라장터 점검 응답이 확인된 경우.
  */
 export async function collectNoticeEvaluation(
-  key: NoticeKey, kind: "general" | "foreign" | "technical",
+  key: NoticeKey, kind: "general" | "foreign" | "technical" | "competitive-dialogue",
   detail: EvaluationRow, evaluation: EvaluationRow, recordFailure?: (error: unknown) => void,
+  finalRequest: EvaluationRow = {},
 ): Promise<NoticeEvaluation | undefined> {
-  // 기술용역과 일반·외자의 낙찰방법을 각각 평가구분으로 변환한다.
-  const category = kind === "technical"
+  // 경쟁적대화의 두 단계에 원본의 공통 평가구분을 사용한다.
+  const competitive = kind === "competitive-dialogue";
+  // 낙찰방법을 상세 유형별 평가구분으로 변환한다.
+  const category = competitive ? (detail.scsbdMthdCd === "낙030008" ? "평070011" : undefined) : kind === "technical"
     ? (detail.scsbdMthdCd === "낙030017" ? "평070014" : undefined)
     : detail.scsbdMthdCd === "낙030002" ? "평070024"
       : detail.scsbdMthdCd === "낙030003" ? "평070008" : undefined;
   // 평가구분에 해당하지 않으면 부가 요청을 시작하지 않는다.
   if (!category) return undefined;
 
-  // 설계공모 세부기준이 두 단계인 경우에만 두 번째 단계를 후보에 넣는다.
-  const candidates = kind === "technical" && ["00115", "00119"].includes(String(detail.scsbdMthdDtlsCrtrNo))
+  // 경쟁적대화와 두 단계 설계공모는 두 번째 단계까지 공개 조건을 확인한다.
+  const candidates = (competitive || (kind === "technical" && ["00115", "00119"].includes(String(detail.scsbdMthdDtlsCrtrNo))))
     ? (["1", "2"] as const) : (["1"] as const);
   // 현재 응답에서 평가시스템을 사용하는 단계만 요청 대상으로 확정한다.
-  const steps = candidates.filter((step) => kind === "technical"
+  const steps = candidates.filter((step) => competitive ? competitiveEvaluationEnabled(step, evaluation, finalRequest) : kind === "technical"
     ? evaluation[`evlSysUtztnYn${step}`] === "Y"
     : (evaluation.evlSysUtztnYn ?? detail.evlSysUtztnYn) === "Y");
   // 비대상 단계의 이전 평가표나 결과가 재수집에 복원되지 않게 한다.
   if (!steps.length) return undefined;
+  // 경쟁적대화에서 숨기는 유형의 상세 요청은 생략한다.
+  const sheetKinds: readonly (typeof noticeEvaluationKinds)[number][] = competitive ? competitiveEvaluationKinds : noticeEvaluationKinds;
 
   // 모든 요청에서 나라장터 원본 공고번호와 차수를 공통으로 전달한다.
   const identity = { bidPbancNo: key.number, bidPbancOrd: key.revision };
@@ -95,8 +101,9 @@ export async function collectNoticeEvaluation(
    * @throws 부가 API에서 점검 응답을 확인한 경우.
    */
   async function collectStage(step: "1" | "2"): Promise<NoticeEvaluation["stages"][number]> {
-    // 기술용역의 단계 프레임은 1단계 4번, 2단계 5번을 사용한다.
-    const frame = kind === "technical" ? technicalFrame + (step === "1" ? "4" : "5") : ordinaryFrame;
+    // 경쟁적대화는 기본제안서가 2번 프레임, 최종 교부가 1번 프레임을 사용한다.
+    const frame = competitive ? bidNoticeDetailSubmissionPrefix + (step === "1" ? "wframe2" : "wframe1")
+      : kind === "technical" ? technicalFrame + (step === "1" ? "4" : "5") : ordinaryFrame;
     // 상세 조회 전 실패하면 조회하지 못한 유형 전체를 표시한다.
     const stage: NoticeEvaluation["stages"][number] = { step, publicResult, sheets: [] };
     // 등록 건수 요청은 빈 유형 코드로 네 유형의 등록 여부를 한 번에 받는다.
@@ -106,12 +113,12 @@ export async function collectNoticeEvaluation(
       const response = await postG2b(countPath, `${frame}_evlEvstChkRst`, { dmParam: {
         evlTyCd: "", evlSeCd: category, ...identity, rfpNo: "", rfpOrd: "", evlStepVal: step,
         lcrtTyCd: detail.lcrtTyCd ?? "", dmstUntyGrpNo: kind === "technical" ? detail.dmstUntyGrpNo ?? "" : "",
-        ...(kind === "foreign" ? { evlMaagSeCd: "" } : {}),
-      } }, request, kind === "technical" ? bidNoticeDetailMenu : undefined);
+        ...(kind === "foreign" || competitive ? { evlMaagSeCd: "" } : {}),
+      } }, request, kind === "technical" || competitive ? bidNoticeDetailMenu : undefined);
       // 해당 단계의 원본 유형 배열을 검증한다.
       const counts = responseRows(response, "result").map(record);
       // 유형별 요청을 모두 마칠 때까지 대기해 부분 성공을 보존한다.
-      const outcomes = await Promise.allSettled(noticeEvaluationKinds.map(async ([code]): Promise<NoticeEvaluation["stages"][number]["sheets"][number]> => {
+      const outcomes = await Promise.allSettled(sheetKinds.map(async ([code]): Promise<NoticeEvaluation["stages"][number]["sheets"][number]> => {
         // 인덱스 대신 원본 유형 코드로 건수를 찾아 순서가 바뀌어도 대응한다.
         const result = record(counts.find((row) => row.evlTyCd === code)?.rstObj);
         // 빈 응답은 정상 0건으로 처리하며 개별 응답 오류는 따로 기록한다.
@@ -138,13 +145,13 @@ export async function collectNoticeEvaluation(
       }));
       // 점검 응답은 다른 유형 요청이 모두 종료된 뒤 전달한다.
       throwIfMaintenance(...outcomes);
-      // 성공 및 일반 실패로 정리된 네 유형을 원본 표시 순서로 저장한다.
+      // 성공과 일반 실패 상태를 조회 대상 유형의 원본 표시 순서로 저장한다.
       stage.sheets = outcomes.flatMap((outcome) => outcome.status === "fulfilled" ? [outcome.value] : []);
     } catch (error) {
       // 등록 건수 요청 전체가 실패하면 이 단계의 상세 조회를 생략한다.
       handleFailure(error);
       // 대상 유형마다 실패를 남겨 같은 단계의 이전 자료만 병합할 수 있게 한다.
-      stage.sheets = noticeEvaluationKinds.map(([code]) => ({ code, failed: true }));
+      stage.sheets = sheetKinds.map(([code]) => ({ code, failed: true }));
     }
     // 성공과 실패를 구분한 단계 원본을 반환한다.
     return stage;
