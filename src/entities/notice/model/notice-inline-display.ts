@@ -3,9 +3,11 @@ export const agreementNoticeText = "※ 본 건은 나라장터에 등록하지 
 
 // 공고 안내 문구의 부분별 색상과 문단을 표현하는 공통 표시 데이터다.
 export type NoticeGuidanceLine = {
-  /** 문단을 구성하는 안내 문구와 색상이다. */
+  /** 문단을 구성하는 안내 문구와 서식이다. */
   text: string;
   color?: "blue" | "red";
+  bold?: boolean;
+  underline?: boolean;
 }[];
 
 // 인라인 업종제한 본문에 포함하는 공통 표의 표시 데이터다.

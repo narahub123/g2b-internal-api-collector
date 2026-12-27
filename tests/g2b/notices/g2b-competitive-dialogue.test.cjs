@@ -74,7 +74,7 @@ test("경쟁적대화 상세는 교부일시로 최종제안요청서 공개를 
   const after = getNoticeDisplay({ ...payload, dmLastRfpDtbn: issued });
   const fields = after.find(({ title }) => title === "최종제안요청서 교부내용").fields;
   assert.deepEqual(fields.slice(0, 3).map(({ value }) => value), ["교부(교부일시 : 2027/01/10 10:00 )", "001-Y / 000-N", "일정 변경"]);
-  assert.match(after.find(({ title }) => title === "안내사항").fields[0].value, /교부내용이 변경/);
+  assert.match(after.find(({ title }) => title === "안내사항").fields[0].guidanceLines.flat().map(({ text }) => text).join(""), /교부내용이 변경/);
   assert.deepEqual(issued, expectedRaw);
 
   // 같은 응답을 일반 공고로 처리하면 경쟁적대화 전용 섹션을 반환하지 않는다.
@@ -109,4 +109,60 @@ test("경쟁적대화의 참가가능지역 안내는 공동수급방식에 따�
     dmItemMap: { ...regionDetail, rgnLmtYn: "N" },
   });
   assert.doesNotMatch(JSON.stringify(unrestricted), /본 공고에/);
+});
+
+/** 경쟁적대화 안내사항의 표시 조건과 교부 상태별 문구 및 서식을 검증한다. */
+test("경쟁적대화 안내사항은 최종공고 여부와 교부 상태에 따라 표시한다", function verifyNoticeGuidance() {
+  // 교부일시와 최초·변경 차수에 따른 안내 문구를 검증한다.
+  for (const [number, issuedAt, round, expected] of [
+    ["R26BK01915068", undefined, undefined, "※ 기본제안요청서가 교부"],
+    ["R26BK01915068", "2027/01/10 10:00", "000", "※ 최종제안요청서가 교부"],
+    ["R26BK01915068", "2027/01/10 10:00", "001", "※ 최종제안요청서가 교부내용이 변경"],
+    ["T26BK01915068", "2027/01/10 10:00", "000", "※ 최종제안요청서가 교부"],
+    ["T26BK01915068", "2027/01/10 10:00", "001", "※ 최종제안요청서가 교부내용이 변경"],
+    ["20261234567", "2027/01/10 10:00", "001", "※ 최종제안요청서가 교부"],
+    ["20261234567", "2027/01/10 10:00", "002", "※ 최종제안요청서가 교부내용이 변경"],
+  ]) {
+    const payload = {
+      dmItemMap: { ...detail, bidPbancNo: number, lastPbancYn: "Y" },
+      dmLastRfpDtbn: { rfpDtbnDt: issuedAt, bfRfpDtbnOrd: round },
+    };
+    const sections = getNoticeDisplay(payload);
+    const lines = sections.find(({ title }) => title === "안내사항").fields[0].guidanceLines;
+    // 교부 상태 안내는 원본 문구와 빨간색·굵게 서식을 유지한다.
+    assert.deepEqual(lines[0][0], { text: expected, color: "red", bold: true });
+    // 교부 전후에 대응하는 안내 문구와 파란색·굵게·밑줄 서식을 검증한다.
+    if (issuedAt) {
+      assert.deepEqual(lines[1][1], {
+        text: "최종제안요청서 교부안내서 등을 반드시 확인하여 입찰서 및 최종제안서 제출 등",
+        color: "blue",
+        bold: true,
+        underline: true,
+      });
+      assert.deepEqual(lines[2][0], {
+        text: "     (최종제안서와 가격입찰서의 제출이 완료된 건에 대해서만 본 입찰이 유효합니다.)",
+        color: "red",
+        bold: true,
+      });
+    } else {
+      assert.deepEqual(lines[2][2], {
+        text: "최종제안요청서 교부이후에 공개",
+        color: "blue",
+        bold: true,
+        underline: true,
+      });
+    }
+    // 최종공고가 아니면 교부 상태와 관계없이 안내사항 전체를 숨긴다.
+    const hidden = getNoticeDisplay({
+      ...payload,
+      dmItemMap: { ...payload.dmItemMap, lastPbancYn: "N" },
+    });
+    assert.ok(hidden.every(({ title }) => title !== "안내사항"));
+    // 최종공고 여부가 누락된 기존 응답에서는 안내사항을 유지한다.
+    const unspecified = getNoticeDisplay({
+      ...payload,
+      dmItemMap: { ...payload.dmItemMap, lastPbancYn: undefined },
+    });
+    assert.ok(unspecified.some(({ title }) => title === "안내사항"));
+  }
 });

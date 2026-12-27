@@ -2,7 +2,7 @@ import { proposalEvaluationVisibility, proposalRfp, usesGeneralProposalDisplay }
 import { openingResultQuery } from "@/entities/opening-result/model/opening-result";
 import { noticeBaseAmountRows } from "./base-amount";
 import { getCatalogNoticeSections } from "./catalog-notice-display";
-import { agreementNoticeText, getAllowedIndustriesGuidance, inlineRestrictionFields, licenseSharesGuidance } from "./notice-inline-display";
+import { agreementNoticeText, getAllowedIndustriesGuidance, inlineRestrictionFields, licenseSharesGuidance, type NoticeGuidanceLine } from "./notice-inline-display";
 import type { Notice } from "./types";
 import { constructionSectionOrder, getConstructionNoticeSections } from "./construction-notice-display";
 import { getTechnicalServiceSections, technicalServiceSectionOrder } from "./technical-service-notice-display";
@@ -757,18 +757,43 @@ function getCompetitiveDialogueSections(
   // 업종 제한을 적용하지 않으면 저장된 설명과 업종별 지분율을 숨긴다.
   const licenseLimited = detail.lcnsLmtYn === "Y";
   // 교부 전후 안내를 원본 화면의 상태와 차수에 맞춰 선택한다.
-  const notice = issuedAt
+  const notice: NoticeGuidanceLine[] = issuedAt
     ? [
-        ...(rounds[0] === firstRound ? ["※ 최종제안요청서가 교부된 상태입니다."] : []),
-        ...(revised ? ["※ 최종제안요청서 교부내용이 변경되었습니다."] : []),
-        "※ 최종제안요청서 교부안내서 등을 확인하여 입찰서 및 최종제안서 제출에 착오 없으시기 바랍니다.",
-        "※ 최종제안서와 가격입찰서의 제출이 완료된 건에 대해서만 본 입찰이 유효합니다.",
-      ].join("\n")
-    : "※ 기본제안요청서가 교부된 상태입니다. 경쟁적 대화 참가신청은 공고서 또는 기본제안요청서 등을 확인하시기 바랍니다.\n"
-      + "※ 최종제안요청서 교부내용 등은 최종제안요청서 교부 이후에 공개됩니다.";
+        ...(rounds[0] === firstRound ? [[
+          { text: "※ 최종제안요청서가 교부", color: "red", bold: true },
+          { text: "된 상태입니다.", color: "red" },
+        ] as NoticeGuidanceLine] : []),
+        ...(revised ? [[
+          { text: "※ 최종제안요청서가 교부내용이 변경", color: "red", bold: true },
+          { text: "되었습니다.", color: "red" },
+        ] as NoticeGuidanceLine] : []),
+        [
+          { text: "      ", color: "blue" },
+          { text: "최종제안요청서 교부안내서 등을 반드시 확인하여 입찰서 및 최종제안서 제출 등", color: "blue", bold: true, underline: true },
+          { text: "에 착오없으시기 바랍니다.", color: "blue", underline: true },
+        ],
+        [
+          { text: "     (최종제안서와 가격입찰서의 제출이 완료된 건에 대해서만 본 입찰이 유효합니다.)", color: "red", bold: true },
+        ],
+      ]
+    : [
+        [
+          { text: "※ 기본제안요청서가 교부", color: "red", bold: true },
+          { text: "된 상태입니다.", color: "red" },
+        ],
+        [
+          { text: "      경쟁적 대화 참가신청은 공고서 또는 기본제안요청서 등을 확인하시기 바랍니다.", color: "red" },
+        ],
+        [
+          { text: "※ ", color: "blue" },
+          { text: "[최종제안요청서 교부내용] 등은 ", color: "blue", underline: true },
+          { text: "최종제안요청서 교부이후에 공개", color: "blue", bold: true, underline: true },
+          { text: "됩니다.", color: "blue" },
+        ],
+      ];
   // 원본 섹션별로 공통 필드 변환을 적용하고, 교부 상세는 교부일시가 있을 때만 반환한다.
   return [
-    { title: "안내사항", fields: fields({ notice }, [["notice"]]) },
+    ...(detail.lastPbancYn !== "N" ? [{ title: "안내사항", fields: [{ value: "", guidanceLines: notice }] }] : []),
     {
       title: "입찰자격",
       fields: [
