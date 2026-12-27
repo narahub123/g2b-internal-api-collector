@@ -26,6 +26,7 @@ import { fetchMasNotice } from "./mas-notice";
 import { classifyMainNoticeDetail, fetchNoticeClassificationInfo } from "./notice-detail-route";
 import { fetchReserveAttachmentNotice, fetchReserveNotice } from "./reserve-notice";
 import { fetchCatalogNotice } from "./catalog-notice";
+import { fetchItemNoticePages } from "./item-notice-pages";
 import { assignmentResultKey, proposalEvaluationVisibility, proposalRfp } from "@/entities/notice/model/proposal-evaluation";
 import { collectionError, collectionValidationError } from "@/shared/api/g2b/collection-diagnostic";
 import { findNoticeLookup } from "./notice-period";
@@ -419,6 +420,9 @@ export async function collectNotice(
   const lease = mainDetail === "lease";
   // 비축 전용 제출과 후속 품목 요청에 원래 업무구분을 전달한다.
   const reserveCode = mainDetail === "reserve" && (knownCode === "12" || knownCode === "13") ? knownCode : undefined;
+  // 일반·경쟁적대화·우수제품이 사용하는 품목 상세에서만 구매대상물품 후속 페이지를 수집한다.
+  const pagedItems = mainDetail === "item" || mainDetail === "domestic-goods" || mainDetail === "general-service" ||
+    mainDetail === "competitive-dialogue" || mainDetail === "excellent-product";
   // 카탈로그·외자·리스·비축 응답에서 공통으로 사용하는 전용 상세 맵을 선택한다.
   const dedicatedDetail = catalog || foreignGoods || lease || Boolean(reserveCode);
   // 기준번호를 기록하기 전에 큐에 들어간 외자 공고만 같은 번호와 차수의 목록 행을 다시 확인한다.
@@ -471,7 +475,7 @@ export async function collectNotice(
       { dmItemMap: { bidPbancNo: key.number, bidPbancOrd: key.revision } },
       undefined,
       bidNoticeDetailMenu,
-    ) : await postG2b(
+    ) : pagedItems ? await fetchItemNoticePages(key, methodCode, submissionPrefix + "selectItemAnncMngV") : await postG2b(
     // 공사 외의 기본 상세와 전용 제출을 구현하기 전인 하위 유형은 품목 상세를 사용한다.
     construction ? "/pn/pnp/pnpe/facilBidPbac/selectFacilAnncMngV.do" :
       "/pn/pnp/pnpe/ItemBidPbac/selectItemAnncMngV.do",
