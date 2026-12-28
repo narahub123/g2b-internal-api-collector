@@ -186,7 +186,7 @@ export function getConstructionNoticeSections(payload: Notice["payload"], docume
     { title: detail.scsbdMthdCd === "낙030001" ? "적격심사" : "심사", fields: fields(detail, [
       ["mindNm", "주공종"], ["mindCstrnPrnmntAmt", "주공종추정금액"], ["mindPrspPrce", "주공종추정가격(부가가치세불포함)"],
       [showTradeRate ? "intpEvlRt" : "mindVatAmt", showTradeRate ? "주공종 업종평가비율(%)" : "주공종 부가가치세(원)"],
-      ["adtnRgnCn", "가산지역(지역업체참여도)"], ["intpMfldEvlYnNm", "주력분야평가여부"],
+      ["adtnRgnCn", "가산지역(지역업체참여도)"],
     ]) },
     table("부공종", subTrades, [["subIntpCd", "부공종코드"], ["subIntpNm", "부공종"], ["subIntpEvlRt", "업종평가비율(%)"], ["subIntpPrspPrce", "추정가격(원)"]], undefined, undefined, true),
     table("평가대상 주력분야", focus, [
