@@ -79,6 +79,11 @@ export function BaseAmountDetail({ notice, previewLookup }: {
       // 원본 금액 서식과 참고사항을 유지하고 목록 순번은 공통 표에 위임한다.
       case "grid": return <NoticeTable title="입찰분류별 기초금액"
         columns={["입찰분류", "기초금액", "참고사항"]}
+        columnAlignments={[
+          { body: "center" },
+          { body: "center" },
+          { body: "left" },
+        ]}
         rows={view.rows.map((row) => [
           { content: decodeHTMLStrict(row.bidClsfNo) },
           { content: <>{decodeHTMLStrict(row.bsamt)}원{row.bsamtKor && <span className="ml-2">({decodeHTMLStrict(row.bsamtKor)})</span>}</> },

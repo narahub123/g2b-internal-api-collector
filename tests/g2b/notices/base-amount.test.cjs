@@ -35,8 +35,8 @@ test('물품 상세는 HAR과 같은 금액·복수예가를 표시하고 분류
   assert.equal(JSON.stringify(goods), before);
 });
 
-/** 입찰분류 목록의 공통 순번과 기존 셀 형식을 확인한다. */
-test('입찰분류별 기초금액은 공통 순번을 표시하고 빈 표는 숨긴다', async () => {
+/** 입찰분류 목록의 공통 순번과 열별 정렬 및 기존 셀 형식을 확인한다. */
+test('입찰분류별 기초금액은 공통 순번과 열별 정렬을 적용하고 빈 표는 숨긴다', async () => {
   // 독립 상세를 렌더링해 접근성 이름으로 대상 목록을 찾는다.
   const { renderMarkup } = require('../../helpers/g2b-test-setup.cjs');
   const { BaseAmountDetail } = require('../../../src/entities/notice/ui/BaseAmountDetail');
@@ -56,7 +56,17 @@ test('입찰분류별 기초금액은 공통 순번을 표시하고 빈 표는 �
     .map(([, sequence, classification]) => [sequence, classification]), [['1', '1'], ['2', '7(분류)']]);
   // 숫자·한글 금액 및 정제된 참고사항이 기존 방식으로 표시된다.
   assert.match(table.replaceAll('<!-- -->', ''), /28,600,000원<span[^>]*>\(이천팔백육십만\)<\/span>/);
-  assert.match(table, /<strong>참고 문구<\/strong>/);
+  // 헤더는 가운데 정렬하고 본문의 참고사항만 왼쪽으로 정렬한다.
+  assert.match(table, /<table[^>]*class="[^"]*\btext-center\b[^"]*"/);
+  assert.deepEqual([...table.matchAll(/<th\b[^>]*class="([^"]*)"[^>]*>/g)]
+    .map(([, classes]) => classes.match(/text-(?:left|center|right)/)?.[0]), [
+    undefined, 'text-center', 'text-center', 'text-center',
+  ]);
+  assert.deepEqual([...table.matchAll(/<td[^>]*class="([^"]*)"[^>]*>/g)]
+    .map(([, classes]) => classes.match(/text-(?:left|center|right)/)?.[0]), [
+    undefined, 'text-center', 'text-center', 'text-left',
+    undefined, 'text-center', 'text-center', 'text-left',
+  ]);
   // 행을 제거하면 헤더나 빈 목록 안내가 있는 표를 출력하지 않는다.
   detail.result.listBaseEstiPrice = [];
   const empty = await renderMarkup(BaseAmountDetail({

@@ -867,7 +867,13 @@ export async function NoticeDetail({
                 </BaseAmountDisclosure>
               ) : (
                 <>
-                  <NoticeTable {...section} />
+                  <NoticeTable {...section}
+                    columnAlignments={title === "입찰진행정보"
+                      ? section.columns.map((column) => ({
+                          body: ["진행명", "진행방법", "장소"].includes(column) ? "left" : "center",
+                        }))
+                      : undefined}
+                  />
                   {/* 대상 공고의 입찰진행정보 표가 표시될 때만 표 바로 아래에 안내를 붙인다. */}
                   {title === "입찰진행정보" && section.rows.length > 0 &&
                     !isEtc && !privateResult && !notice.documents?.linkedInstitution && (
