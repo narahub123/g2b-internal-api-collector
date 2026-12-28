@@ -146,6 +146,8 @@ test('공사 상세와 전용 첨부는 원본 표시 및 다운로드 조건을
   // 부공종 코드와 명칭을 별도 셀로 표시하고 병합된 머리글을 가운데 정렬한다.
   assert.match(markup, /<th[^>]*colSpan="2"[^>]*class="[^"]*text-center[^"]*"[^>]*>부공종<\/th>/i);
   assert.match(markup, /<td[^>]*><div[^>]*>SUB<\/div><\/td><td[^>]*><div[^>]*>부공종 항목<\/div><\/td>/);
+  // 주력분야의 고정 열 정책이 부공종의 기존 빈 열 필터에 적용되지 않는지 확인한다.
+  assert.doesNotMatch(markup, />업종평가비율\(%\)<\/th>/);
   // 비공개 A 값과 미첨부 물량내역서의 예정 상태를 확인한다.
   const hidden = getNoticeDisplay({ ...payload, dmAamtMap: { ...payload.dmAamtMap, bpfaaRlsYn: 'N' } },
     { construction: {} }, () => undefined);
@@ -177,28 +179,38 @@ test('공사 상세와 전용 첨부는 원본 표시 및 다운로드 조건을
   assert.equal(tradeCriteriaCalls, 1);
 });
 /**
- * 평가대상 주력분야의 2단 머리글과 계약법별 금액 열 표시를 확인한다.
+ * 계약법별 2단 머리글과 빈 열 표시를 비교하고, 연속 업종 병합과 숫자 표시를 서버 렌더링으로 검증한다.
  */
 test('공사 평가대상 주력분야는 계약법별 표시 열에 맞춰 머리글을 병합한다', async () => {
+  // 공용 표를 실제 공고 표시 모델의 결과로 렌더링한다.
   const { createElement } = require('react');
   const { NoticeTable } = require('../../../src/entities/notice/ui/NoticeTable');
+  // 빈 부가세 열과 같은 이름이 다른 구분 및 비연속 위치에 나타나는 원본 행을 준비한다.
   const payload = {
     dmItemMap: {
       prcmBsneSeCd: '07', intpMfldEvlYn: 'Y',
-      intpMfldEvlYnNm: '예', cbsarSeCd: '건060002',
+      intpMfldEvlYnNm: '예', cbsarSeCd: '건060001', cbsarConmAdncPsbltyYn: 'Y',
     },
     dlEvlMfrcFldL: [{
-      ctknTyNm: '주공종', intpNm: '전문업종 항목',
+      ctknTyNm: '주공종', intpNm: '당해업종', mtmkPrmsIntpNm: '허용업종',
       intpMfldNm: '주력분야 항목', prspAmt: 110000,
-      prspPrce: 100000, vatAmt: 10000, evlRt: 100,
-    }],
+      prspPrce: 100000, evlRt: 12.34,
+    }, {
+      ctknTyNm: '주공종', evlTrgtIntpDisplayNm: '당해업종 - 허용업종', intpMfldNm: '두 번째 주력분야',
+    }, {
+      ctknTyNm: '부공종', evlTrgtIntpDisplayNm: '당해업종 - 허용업종',
+    }, {
+      ctknTyNm: '주공종', evlTrgtIntpDisplayNm: '당해업종 - 허용업종',
+    }, {}, {}],
   };
-  // 국가계약법과 지방계약법의 표시 열 및 머리글 병합 범위를 비교한다.
-  for (const [lcrtTyCd, focusSpan] of [['계040001', 5], ['계040002', 3]]) {
+  // 국가·지방·기타 계약법마다 표시 열과 병합 범위를 확인한다.
+  for (const [lcrtTyCd, focusSpan] of [['계040001', 5], ['계040002', 3], ['계040003', 3]]) {
+    // 계약법만 바꿔 같은 행으로 구성한 평가대상 주력분야 표를 찾는다.
     const section = getNoticeDisplay({
       ...payload, dmItemMap: { ...payload.dmItemMap, lcrtTyCd },
     }, { construction: {} }, () => undefined)
       .find(({ title }) => title === '평가대상 주력분야');
+    // 섹션이 생성되었는지 확인하고 머리글과 본문을 함께 렌더링한다.
     assert.ok(section);
     const markup = await renderMarkup(createElement(NoticeTable, {
       title: section.title, columns: section.columns, rows: section.rows,
@@ -207,13 +219,31 @@ test('공사 평가대상 주력분야는 계약법별 표시 열에 맞춰 머�
     assert.match(markup, /<th[^>]*rowSpan="2"[^>]*>No<\/th>/i);
     assert.match(markup, /<th[^>]*colSpan="2"[^>]*>평가대상 업종<\/th>/i);
     assert.match(markup, new RegExp(`<th[^>]*colSpan="${focusSpan}"[^>]*>평가대상 주력분야</th>`, 'i'));
-    // 국가계약법에서만 추정금액과 부가가치세 열을 표시한다.
+    // 국가계약법에서는 빈 부가가치세 열까지 유지하고 다른 계약법에서는 두 금액 열을 숨긴다.
     if (lcrtTyCd === '계040001') {
       assert.match(markup, />추정금액<\/th>/);
       assert.match(markup, />부가가치세<\/th>/);
     } else {
       assert.doesNotMatch(markup, />추정금액<\/th>|>부가가치세<\/th>/);
     }
+    // 공통 금액 열과 종합공사의 상호시장 허용업종 머리글을 확인한다.
     assert.match(markup, />추정가격<\/th>/);
+    assert.match(markup, />당해업종-상호시장허용업종<\/th>/);
+    // 본문에서 첫 두 행의 구분과 업종만 병합하고 다른 그룹이나 빈 셀은 병합하지 않는다.
+    const body = markup.split('<tbody>')[1];
+    assert.equal(body.match(/rowSpan="2"/gi)?.length, 2);
+    assert.equal(body.match(/>당해업종 - 허용업종<\/div><\/td>/g)?.length, 3);
+    assert.doesNotMatch(body, /rowSpan="0"|rowSpan="[3-9]"/i);
+    // 병합 뒤에도 각 행의 순번과 숫자 표시가 유지되는지 확인한다.
+    assert.match(body, /<td[^>]*>6<\/td>/);
+    assert.match(body, /text-right"><div[^>]*>100,000<\/div><\/td>/);
+    assert.match(body, /text-right"><div[^>]*>12\.3<\/div><\/td>/);
   }
+  // 시설물유지관리는 원본 표시명이 없는 행에서 허용업종만 사용한다.
+  const maintenance = getNoticeDisplay({
+    ...payload, dmItemMap: { ...payload.dmItemMap, cbsarSeCd: '건060003' },
+  }, { construction: {} }, () => undefined).find(({ title }) => title === '평가대상 주력분야');
+  assert.equal(maintenance.columns[1], '전문업종');
+  assert.equal(maintenance.rows[0][1].value, '허용업종');
+  assert.equal(maintenance.rows[1][1].value, '당해업종 - 허용업종');
 });
