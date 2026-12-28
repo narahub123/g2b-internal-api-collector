@@ -45,8 +45,9 @@ test('기술용역 상세는 전용 API와 담당자 배열을 사용한다', as
     const headers = new Headers(options.headers);
     assert.equal(headers.get('submissionid'), 'mf_wfm_container_mainWframe_selectTechAnncMngV');
     assert.equal(JSON.parse(headers.get('menu-info')).menuCangVal, 'PNPE027_01');
-    assert.equal(headers.get('usr-id'), null);
-    assert.equal(headers.get('cookie'), null);
+    assert.equal(headers.get('usr-id'), 'null');
+    assert.ok(headers.get('cookie'));
+    assert.equal(headers.get('referer'), 'https://www.g2b.go.kr/');
     assert.equal(JSON.parse(options.body).dmItemMap.bidPbancOrd, '000');
     return success(payload);
   });
@@ -271,19 +272,22 @@ test('입찰공고 상세의 공개 여부로 설계공모 평가결과를 조�
     if (path === '/') return new Response('공개 조회', { headers: { 'Set-Cookie': `testSession=${++issued}; Path=/; Secure` } });
     if (path.endsWith('/srchWorkPrgs.do')) return success({ dlWorkPrgsL: [] });
     if (path.endsWith('/selectNtcPstList.do')) return success({ dlPstL: [] });
-    // 요청 화면에 따라 공개 여부 필드가 달라진 원본 응답을 재현한다.
+    // 입찰공고 요청 화면과 익명 세션에 따라 공개 여부 필드가 달라지는 원본 응답을 재현한다.
     const headers = new Headers(options.headers);
     if (path.endsWith('/selectTechAnncMngV.do')) {
-      // 입찰공고 기본 상세에는 평가 조회용 세션 헤더를 전달하지 않는다.
-      assert.equal(headers.get('cookie'), null);
-      assert.equal(headers.get('usr-id'), null);
+      // 기본 상세 요청에도 발급된 익명 세션이 포함되어야 한다.
+      const cookie = headers.get('cookie');
+      assert.match(cookie ?? '', /^testSession=\d+$/);
+      assert.equal(headers.get('usr-id'), 'null');
+      assert.equal(headers.get('referer'), 'https://www.g2b.go.kr/');
       return success({
         dmItemMap: { ...identity, bidPbancNm: '공개 설계공모', prcmBsneSeCd: '05', scsbdMthdCd: '낙030017',
-          ...(JSON.parse(headers.get('menu-info')).menuCangVal === 'PNPE027_01' ? { pssrpEvlRsltRlsYn: 'Y' } : {}) },
+          ...(JSON.parse(headers.get('menu-info')).menuCangVal === 'PNPE027_01' && cookie
+            ? { pssrpEvlRsltRlsYn: 'Y' } : {}) },
         dmItemSubMap2: { evlSysUtztnYn1: 'Y' },
       });
     }
-    // 평가 등록 건수와 공개 결과 요청에만 익명 세션이 포함되어야 한다.
+    // 평가 등록 건수와 공개 결과 요청에도 익명 세션이 포함되어야 한다.
     const cookie = headers.get('cookie');
     assert.match(cookie ?? '', /^testSession=\d+$/);
     assert.equal(headers.get('usr-id'), 'null');
