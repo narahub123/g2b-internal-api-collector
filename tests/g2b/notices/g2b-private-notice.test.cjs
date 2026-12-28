@@ -143,6 +143,91 @@ test('민간공고는 원본 조건에 따라 표시하고 빈 필드와 업무�
   assert.ok(!JSON.stringify(sections).includes('숨김 대상'));
 });
 
+test("민간 역경매진행은 값 아래에 빨간색 안내를 표시하고 빈 필드는 숨긴다", async () => {
+  const {
+    NoticeDetail,
+  } = require("../../../src/entities/notice/ui/NoticeDetail");
+
+  const detail = {
+    bidMthdCd: "입180003",
+    minReduRt: 0.2,
+    etpsMaxBdngNotm: 5,
+    atmtExtsTmmn: 20,
+  };
+
+  // 민간 공고의 공통 상세 화면을 렌더링한다.
+  const render = async (bidPbancMap) =>
+    (
+      await renderMarkup(
+        await NoticeDetail({
+          notice: {
+            number: "R26BK01827103",
+            revision: "000",
+            title: "민간 역경매 공고",
+            payload: {
+              result: { bidPbancMap },
+            },
+          },
+          links: {},
+        }),
+      )
+    ).replaceAll("<!-- -->", "");
+
+  const html = await render(detail);
+
+  // 각 표시값 아래에 빨간색 안내 문구가 출력되는지 확인한다.
+  assert.match(
+    html,
+    />0\.2<\/div><p class="mt-1 text-destructive">※ 업체투찰가능금액=/,
+  );
+  assert.match(
+    html,
+    />5<\/div><p class="mt-1 text-destructive">※ 업체별 투찰횟수는/,
+  );
+  assert.match(
+    html,
+    />20<\/div><p class="mt-1 text-destructive">※ 견적마감일시 10분 전에/,
+  );
+
+  // 0은 유효한 값이므로 안내와 함께 표시한다.
+  const zero = await render({
+    ...detail,
+    etpsMaxBdngNotm: 0,
+    atmtExtsTmmn: 0,
+  });
+  assert.match(
+    zero,
+    />0<\/div><p class="mt-1 text-destructive">※ 업체별 투찰횟수는/,
+  );
+  assert.match(
+    zero,
+    />0<\/div><p class="mt-1 text-destructive">※ 견적마감일시 10분 전에/,
+  );
+
+  // 값이 없는 필드의 안내 문구는 표시하지 않는다.
+  const partial = await render({
+    bidMthdCd: "입180003",
+    minReduRt: 0.2,
+  });
+  assert.match(partial, /※ 업체투찰가능금액=/);
+  assert.doesNotMatch(partial, /※ 업체별 투찰횟수는/);
+  assert.doesNotMatch(partial, /※ 견적마감일시 10분 전에/);
+
+  // 모든 값이 비어 있으면 역경매진행 섹션도 숨긴다.
+  const empty = await render({
+    bidMthdCd: "입180003",
+  });
+  assert.doesNotMatch(empty, /역경매진행/);
+
+  // 역경매가 아닌 공고에는 안내를 표시하지 않는다.
+  const normal = await render({
+    ...detail,
+    bidMthdCd: "",
+  });
+  assert.doesNotMatch(normal, /역경매진행/);
+  assert.doesNotMatch(normal, /※ 업체투찰가능금액=/);
+});
+
 test('민간 첨부의 저장된 코드표가 없어도 누리장터 문서구분을 표시한다', async () => {
   const { getPrivateNoticeAttachmentFiles } = require('../../../src/entities/notice/model/private-notice-display');
   const group = '11e81849-11c5-4dfb-92a9-4d73f48e5a47';

@@ -83,6 +83,8 @@ function hasNoticeContent(value: string | undefined, plainText = false) {
 
 // 섹션 본문 판정과 렌더링에서 함께 사용하는 필드 데이터다.
 type NoticeDetailField = {
+  /** 표시값 아래에 빨간색으로 표시하는 안내 문구다. */
+  guidanceBelow?: string;
   /** 화면에 표시할 필드 이름이다. */
   label?: string;
   /** 단일 표시값 또는 펼침 상세의 요약이다. */
@@ -644,7 +646,7 @@ export async function NoticeDetail({
             <DetailAccordionSection key={sectionValue} value={sectionValue} title={decodeHTMLStrict(title)}>
               <dl className="grid gap-4 text-sm">
                 {/* 라벨과 값은 섹션 판정에 사용한 필드 목록에서만 출력한다. */}
-                {fields.map(async ({ label, value, href: fieldHref, openInNewTab, details, items, accordionTitle, inlineTables, noticeTitle, briefingDateTime, guidance, guidanceLines, bidInvalidityGuide, content, bidWritingProgram }, index) => {
+                {fields.map(async ({ label, value, href: fieldHref, openInNewTab, details, items, accordionTitle, inlineTables, noticeTitle, briefingDateTime, guidance, guidanceBelow, guidanceLines, bidInvalidityGuide, content, bidWritingProgram }, index) => {
                   const priorSpecNumber = label === "사전규격등록번호" ? g2bNumber(value) : undefined;
                   const orderPlanUnavailable = label === "발주계획번호" && notice.orderPlanStatus === orderPlanUnprocessableStatus; 
                   const priorSpecUnavailable = priorSpecNumber !== undefined && notice.priorSpecStatus === priorSpecUnavailableStatus;
@@ -739,6 +741,7 @@ export async function NoticeDetail({
                                   label === "적격성평가(사전자격심사) 서류 제출방법")}
                                 suffix={title === "공고일반" && noticeTitle ? titleSuffix : guidance ? <span className="text-destructive"> {guidance}</span> : undefined} />
                             )}
+                            {guidanceBelow && (<p className="mt-1 text-destructive">{guidanceBelow}</p>)}
                             {priorSpecUnavailable && <p className="text-muted-foreground">{priorSpecUnavailableMessage}</p>}
                           </>
                         ))}

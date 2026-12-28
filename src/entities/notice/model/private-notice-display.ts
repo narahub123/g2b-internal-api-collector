@@ -26,6 +26,8 @@ type Field = Cell & {
   accordionTitle?: string;
   /** 제한 조건을 통과한 유형별 안내 표다. */
   inlineTables?: InlineNoticeTable[];
+  /** 표시값 아래에 빨간색으로 표시하는 안내 문구다. */
+  guidanceBelow?: string;
 };
 type Group = { title: string; fields: Field[]; nestedTable?: Table };
 type Table = {
@@ -226,13 +228,26 @@ export function getPrivateNoticeDisplay(
   // 역경매 여부에 따라 별도 진행 항목과 금액 섹션의 표시 조건이 달라진다.
   const auction = detail.bidMthdCd === "입180003";
   if (auction)
-    sections.push(
-      group("역경매진행", [
-        ["최소인하비율(%)", detail.minReduRt],
-        ["투찰제한횟수", detail.etpsMaxBdngNotm],
-        ["자동연장시각", detail.atmtExtsTmmn],
-      ]),
-    );
+    sections.push({
+      title: "역경매진행",
+      fields: [
+        {
+          label: "최소인하비율(%)",
+          value: value(detail.minReduRt),
+          guidanceBelow: "※ 업체투찰가능금액=최저견적금액*(100-최소인하비율)/100 이하입니다.",
+        },
+        {
+          label: "투찰제한횟수",
+          value: value(detail.etpsMaxBdngNotm),
+          guidanceBelow: "※ 업체별 투찰횟수는 투찰제한횟수만큼 제한됩니다. (투찰제한횟수가 0이면 횟수 제한 없음)",
+        },
+        {
+          label: "자동연장시각",
+          value: value(detail.atmtExtsTmmn),
+          guidanceBelow: "※ 견적마감일시 10분 전에 투찰한 업체가 있으면, 자동연장시각에 표시된 시간(분)만큼 마감시각을 자동연장합니다. (단, 개찰 30분 전부터는 연장하지 않으며, 자동연장시각이 0이면 자동연장하지 않습니다.)",
+        },
+      ],
+    });
   // 민간공고의 업무코드에 맞는 상세내역 표만 구성한다.
   const columns = itemColumns[value(detail.prcmBsneSeCd)];
   if (columns)
