@@ -4,7 +4,7 @@ const { renderMarkup } = require("../../helpers/g2b-test-setup.cjs");
 const { createElement } = require("react");
 const { NoticeTable } = require("../../../src/entities/notice/ui/NoticeTable");
 
-/** 별도 정렬 설정이 없는 표의 헤더와 본문이 가운데 정렬되는지 확인한다. */
+/** 별도 정렬 설정이 없는 표의 기본 가로·세로 정렬을 확인한다. */
 test("공통 공고 표는 기본적으로 가운데 정렬한다", async () => {
   const markup = await renderMarkup(
     createElement(NoticeTable, {
@@ -14,8 +14,9 @@ test("공통 공고 표는 기본적으로 가운데 정렬한다", async () => 
     }),
   );
 
-  // 순번 열을 포함한 표의 기본 정렬과 데이터 열의 정렬을 확인한다.
+  // 순번 열을 포함한 표의 기본 가로·세로 정렬과 데이터 열의 정렬을 확인한다.
   assert.match(markup, /<table[^>]*class="[^"]*text-center[^"]*"/);
+  assert.match(markup, /<tr\b[^>]*class="[^"]*\balign-middle\b[^"]*"/);
   assert.match(
     markup,
     /<th[^>]*class="[^"]*text-center[^"]*"[^>]*>업종코드<\/th>/,

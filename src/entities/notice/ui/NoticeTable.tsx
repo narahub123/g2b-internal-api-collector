@@ -114,7 +114,7 @@ export function NoticeTable({ title, columns, rows, columnAlignments }: {
         <tbody>
           {/* 최종 표시 순서대로 각 표의 순번을 1부터 부여한다. */}
           {rows.map((row, index) => (
-            <tr key={index} className="border-t align-top">
+            <tr key={index} className="border-t align-middle">
               <td className="min-w-20 px-3 py-2">{index + 1}</td>
               {/* 앞 행에 병합된 셀은 생략하고 열별 정렬, 기존 오른쪽 정렬, 기본 가운데 정렬 순으로 적용한다. */}
               {row.map(({ value, href, colSpan, rowSpan, alignRight, content }, column) => rowSpan === 0 ? null : (
