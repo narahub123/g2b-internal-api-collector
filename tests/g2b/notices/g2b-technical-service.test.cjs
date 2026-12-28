@@ -152,6 +152,7 @@ test('기술용역 표시 규칙은 전용 수집 자료에만 적용한다', as
   // 최상위 제목을 원래 순서대로 읽고, 모델에서는 관련공고 변환값을 확인한다.
   const headings = [...markup.matchAll(/<h2\b[^>]*><button\b[^>]*>([^<]+)</g)].map(([, title]) => title);
   assert.deepEqual(headings, ['공고일반', '입찰진행정보', '평가(SOQ)', '가격', '담당자정보 목록', '연관정보']);
+  assert.equal(display.find(({ title }) => title === '평가(SOQ)').fields.find(({ label }) => label === '배점기준(SOQ)').value, '42 %');
   assert.deepEqual(display.find(({ title }) => title === '연관정보').relatedNotices, [{ number: 'R26BK01864837', revision: '001' }]);
   // 이전 자료는 일반 공고 상세를 열 수 있고 전용 섹션은 나오지 않는다.
   const legacy = getNoticeDisplay(payload, undefined, () => undefined);
