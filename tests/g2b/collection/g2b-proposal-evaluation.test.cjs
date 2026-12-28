@@ -49,6 +49,7 @@ test("평가위원 배정요청 조회 실패는 경고로 기록하고 이미 �
   mockFetch(t, (path, options) => {
     if (path === "/") return session();
     if (path.endsWith("/srchWorkPrgs.do")) return success({ dlWorkPrgsL: [] });
+    if (path.endsWith("/selectBidPbacNoCnt.do")) return success({ result: { scsbdMthdCd: "낙030005", scsbdMthdDtlsCrtrNo: "" } });
     if (path.endsWith("/selectNtcPstList.do")) return success({ dlPstL: [] });
     if (path.endsWith("/selectItemAnncMngV.do")) return success({ dmItemMap: {
       bidPbancNo: input.number, bidPbancOrd: input.revision, bidPbancNm: step, prcmBsneSeCd: "03",
