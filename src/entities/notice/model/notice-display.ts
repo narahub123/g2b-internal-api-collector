@@ -327,11 +327,14 @@ const fieldFormats: Readonly<Record<string, G2bDisplayFormat>> = {
   // 공사 화면의 공개 시각, 공종별 금액 및 평가 비율에 동일한 표시 형식을 적용한다.
   bpfaaRlsDt: "dateTime",
   vatAmt: "integer",
-  // 기술용역 원본의 설계공모 금액, 등록 시각, 평가 배점 형식이다.
+  // 기술용역 원본의 설계공모 금액, 등록 시각, 평가 배점, 면적 및 통과기준점수 형식이다.
   dscg: "integer",
   dcct: "integer",
   dpcsPrcpRegDdlnDt: "dateTime",
   tpSoqAlptRt: "decimal",
+  cstrnBldsSqms: "decimal",
+  cstrnGfa: "decimal",
+  gttrCrtrScr1: "decimal",
   gvspAmt: "integer",
   etcAmt: "integer",
   mindCstrnPrnmntAmt: "integer",
@@ -381,7 +384,7 @@ export function fields(source: RecordValue, definitions: readonly Field[]) {
     const value = visible ? displayValue(source[key]) : undefined;
     return value === undefined
       ? []
-        : [{ label, value: key === "stbltCrtrScr" ? `${formatG2bDisplayText(value, fieldFormats[key])} 점`: key === "tpSoqAlptRt" ? `${formatG2bDisplayText(value, fieldFormats[key])} %` : formatG2bDisplayText(value, fieldFormats[key]),
+        : [{ label, value: key === "stbltCrtrScr" || key === "gttrCrtrScr1" ? `${formatG2bDisplayText(value, fieldFormats[key])} 점`: key === "tpSoqAlptRt" ? `${formatG2bDisplayText(value, fieldFormats[key])} %` : key === "cstrnBldsSqms" || key === "cstrnGfa" ? `${formatG2bDisplayText(value, fieldFormats[key])} ㎡` : formatG2bDisplayText(value, fieldFormats[key]),
         ...(key === "bidPbancNm" ? { noticeTitle: true } : {}),
         // 유형마다 라벨이 다르므로 원본 키로 현장설명일시 필드를 식별한다.
         ...(key === "pbancBfssDt" ? { briefingDateTime: true } : {}),

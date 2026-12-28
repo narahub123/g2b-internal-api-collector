@@ -160,6 +160,31 @@ test('기술용역 표시 규칙은 전용 수집 자료에만 적용한다', as
   assert.ok(legacy.every(({ title }) => title !== '평가(SOQ)' && title !== '담당자정보 목록'));
 });
 
+/** 설계공모 기본정보의 면적 포맷과 단위를 검증한다. */
+test('기술용역 설계공모 면적은 소수점 형식과 면적 단위를 표시한다', () => {
+  const payload = {
+    dmItemMap: { prcmBsneSeCd: '05', scsbdMthdCd: '낙030017', stdPbancDocAplcnYn: 'Y' },
+    dmItemSubMap2: { cstrnBldsSqms: 1234.5, cstrnGfa: 5678.9 },
+  };
+  const display = getNoticeDisplay(payload, { technicalService: true }, () => undefined);
+  const fields = display.find(({ title }) => title === '설계공모 기본정보').fields;
+  assert.equal(fields.find(({ label }) => label === '공사규모(대지면적)').value, '1,234.5 ㎡');
+  assert.equal(fields.find(({ label }) => label === '공사규모(건축연면적)').value, '5,678.9 ㎡');
+});
+
+/** 설계공모 면적과 통과기준점수의 포맷 및 단위를 검증한다. */
+test('기술용역 설계공모 면적과 통과기준점수는 소수점 형식과 단위를 표시한다', () => {
+  const payload = {
+    dmItemMap: { prcmBsneSeCd: '05', scsbdMthdCd: '낙030017', stdPbancDocAplcnYn: 'Y', scsbdMthdDtlsCrtrNo: '00115' },
+    dmItemSubMap2: { cstrnBldsSqms: 1234.5, cstrnGfa: 5678.9, gttrCrtrScr1: 85.5 },
+  };
+  const display = getNoticeDisplay(payload, { technicalService: true }, () => undefined);
+  const fields = display.find(({ title }) => title === '설계공모 기본정보').fields;
+  assert.equal(fields.find(({ label }) => label === '공사규모(대지면적)').value, '1,234.5 ㎡');
+  assert.equal(fields.find(({ label }) => label === '공사규모(건축연면적)').value, '5,678.9 ㎡');
+  assert.equal(display.find(({ title }) => title === '설계공모 1단계').fields.find(({ label }) => label === '통과기준점수').value, '85.5 점');
+});
+
 /** 공동수급 구성방식에 따른 지역제한 안내 문구 치환을 검증한다. */
 test('기술용역 지역제한 안내 문구는 공동수급 구성방식에 따라 치환한다', async (t) => {
   // 공동수급 구성방식과 안내 문구에 따른 표시 결과를 검증한다.
