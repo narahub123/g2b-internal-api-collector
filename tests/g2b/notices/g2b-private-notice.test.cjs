@@ -100,7 +100,9 @@ test('민간공고 21~24는 원본 상세 API를 사용하고 응답을 보존�
     assert.match(html, /<button(?=[^>]*aria-expanded="false")(?=[^>]*data-slot="accordion-trigger")[^>]*>상세보기<svg[\s\S]*>연락처<[\s\S]*>02-123-4567</);
     assert.doesNotMatch(html, />담당부서<|>담당자<|>이메일<|>배정예산<|>기준금액</);
     // 데이터가 없는 중첩 표는 숨기고 업종 제한 안내만 유지한다.
-    assert.match(html, /업종명을 클릭시 관련 근거법령/);
+    assert.match(html, /class="text-blue-600 dark:text-blue-400">업종명을 클릭시 관련 근거법령/);
+    assert.match(html, /class="text-blue-600 dark:text-blue-400">\[\]안의 업종제한/);
+    assert.match(html, /class="text-blue-600 dark:text-blue-400">아래는 제한된 업종에 대해/);
     assert.doesNotMatch(html, /aria-label="투찰가능한업종"|데이터가 없음/);
     // 업종 데이터가 있는 관리자 상세에서는 중첩 표에도 공통 순번이 생성된다.
     if (page === admin) {
@@ -109,6 +111,9 @@ test('민간공고 21~24는 원본 상세 API를 사용하고 응답을 보존�
         result: { ...result, dmLcnsLmtPrmsIntpList: [{ lmtIntpNm: '제한업종' }, { bidPrmsIntpNm: '허용업종' }] } } };
       // 중첩 표에 헤더가 한 번만 출력되고 번호가 데이터 순서를 따르는지 확인한다.
       const nestedHtml = await renderMarkup(createElement(body.type, { ...body.props, notice, renderActions: undefined }));
+      assert.match(nestedHtml, /class="text-blue-600 dark:text-blue-400">업종명을 클릭시 관련 근거법령/);
+      assert.match(nestedHtml, /class="text-blue-600 dark:text-blue-400">\[\]안의 업종제한/);
+      assert.match(nestedHtml, /class="text-blue-600 dark:text-blue-400">아래는 제한된 업종에 대해/);
       const table = nestedHtml.match(/<table[^>]*aria-label="투찰가능한업종"[\s\S]*?<\/table>/)?.[0];
       assert.ok(table);
       assert.equal([...table.matchAll(/>No<\/th>/g)].length, 1);
@@ -141,6 +146,145 @@ test('민간공고는 원본 조건에 따라 표시하고 빈 필드와 업무�
   assert.deepEqual(items.rows, []);
   assert.equal(sections.find(({ title }) => title === '공고일반').fields.find(({ label }) => label === '문서번호').value, '');
   assert.ok(!JSON.stringify(sections).includes('숨김 대상'));
+});
+
+test('민간 단지정보의 홈페이지는 새 탭 링크로 표시한다', async () => {
+  const { NoticeDetail } = require('../../../src/entities/notice/ui/NoticeDetail');
+
+  const render = async (homepage, organization = '민010001') =>
+    renderMarkup(await NoticeDetail({
+      notice: {
+        number: 'R26BK01827103',
+        revision: '000',
+        title: '민간 단지 공고',
+        payload: {
+          result: {
+            bidPbancMap: {
+              cvlnOrbySeCd: organization,
+              grpNm: '테스트 단지',
+              hmpgUrl: homepage,
+            },
+          },
+        },
+      },
+      links: {},
+    }));
+
+  // 프로토콜이 없는 주소와 기존 HTTP·HTTPS 주소를 검증한다.
+  for (const [homepage, href] of [
+    ['www.example.com', 'https://www.example.com/'],
+    ['https://example.com', 'https://example.com/'],
+    ['http://example.com', 'http://example.com/'],
+  ]) {
+    const html = await render(homepage);
+    const link = html.match(/<a\b[^>]*>[^<]*example\.com<\/a>/)?.[0];
+
+    assert.ok(link);
+    assert.ok(link.includes(`href="${href}"`));
+    assert.ok(link.includes('target="_blank"'));
+    assert.ok(link.includes('rel="noopener noreferrer"'));
+    assert.ok(link.endsWith(`>${homepage}</a>`));
+  }
+
+  // 빈 홈페이지는 표시하지 않는다.
+  assert.doesNotMatch(await render(''), />홈페이지</);
+
+  // 단지 공고가 아니면 단지정보를 표시하지 않는다.
+  assert.doesNotMatch(
+    await render('www.example.com', '민010005'),
+    />단지정보<|>홈페이지</,
+  );
+
+  // 웹 주소가 아닌 프로토콜은 링크로 연결하지 않는다.
+  assert.doesNotMatch(
+    await render('javascript:alert(1)'),
+    /href="javascript:/,
+  );
+});
+
+test("민간 역경매진행은 값 아래에 빨간색 안내를 표시하고 빈 필드는 숨긴다", async () => {
+  const {
+    NoticeDetail,
+  } = require("../../../src/entities/notice/ui/NoticeDetail");
+
+  const detail = {
+    bidMthdCd: "입180003",
+    minReduRt: 0.2,
+    etpsMaxBdngNotm: 5,
+    atmtExtsTmmn: 20,
+  };
+
+  // 민간 공고의 공통 상세 화면을 렌더링한다.
+  const render = async (bidPbancMap) =>
+    (
+      await renderMarkup(
+        await NoticeDetail({
+          notice: {
+            number: "R26BK01827103",
+            revision: "000",
+            title: "민간 역경매 공고",
+            payload: {
+              result: { bidPbancMap },
+            },
+          },
+          links: {},
+        }),
+      )
+    ).replaceAll("<!-- -->", "");
+
+  const html = await render(detail);
+
+  // 각 표시값 아래에 빨간색 안내 문구가 출력되는지 확인한다.
+  assert.match(
+    html,
+    />0\.2<\/div><p class="mt-1 text-destructive">※ 업체투찰가능금액=/,
+  );
+  assert.match(
+    html,
+    />5<\/div><p class="mt-1 text-destructive">※ 업체별 투찰횟수는/,
+  );
+  assert.match(
+    html,
+    />20<\/div><p class="mt-1 text-destructive">※ 견적마감일시 10분 전에/,
+  );
+
+  // 0은 유효한 값이므로 안내와 함께 표시한다.
+  const zero = await render({
+    ...detail,
+    etpsMaxBdngNotm: 0,
+    atmtExtsTmmn: 0,
+  });
+  assert.match(
+    zero,
+    />0<\/div><p class="mt-1 text-destructive">※ 업체별 투찰횟수는/,
+  );
+  assert.match(
+    zero,
+    />0<\/div><p class="mt-1 text-destructive">※ 견적마감일시 10분 전에/,
+  );
+
+  // 값이 없는 필드의 안내 문구는 표시하지 않는다.
+  const partial = await render({
+    bidMthdCd: "입180003",
+    minReduRt: 0.2,
+  });
+  assert.match(partial, /※ 업체투찰가능금액=/);
+  assert.doesNotMatch(partial, /※ 업체별 투찰횟수는/);
+  assert.doesNotMatch(partial, /※ 견적마감일시 10분 전에/);
+
+  // 모든 값이 비어 있으면 역경매진행 섹션도 숨긴다.
+  const empty = await render({
+    bidMthdCd: "입180003",
+  });
+  assert.doesNotMatch(empty, /역경매진행/);
+
+  // 역경매가 아닌 공고에는 안내를 표시하지 않는다.
+  const normal = await render({
+    ...detail,
+    bidMthdCd: "",
+  });
+  assert.doesNotMatch(normal, /역경매진행/);
+  assert.doesNotMatch(normal, /※ 업체투찰가능금액=/);
 });
 
 test('민간 첨부의 저장된 코드표가 없어도 누리장터 문서구분을 표시한다', async () => {

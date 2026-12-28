@@ -12,7 +12,7 @@ import {
 import { getG2bCommonCodeName } from "@/shared/lib/g2b/common-codes";
 import type { Notice } from "./types";
 import { noticePostRecord as record } from "./notice-posts";
-import { inlineRestrictionFields, type InlineNoticeTable } from "./notice-inline-display";
+import { getAllowedIndustriesGuidance, inlineRestrictionFields, type InlineNoticeTable, type NoticeGuidanceLine, } from "./notice-inline-display";
 
 /** 저장된 상세 응답을 화면에 표시할 때 사용하는 최소 자료 구조. 원본 응답 자체는 변경하지 않는다. */
 type Row = Record<string, unknown>;
@@ -26,6 +26,10 @@ type Field = Cell & {
   accordionTitle?: string;
   /** 제한 조건을 통과한 유형별 안내 표다. */
   inlineTables?: InlineNoticeTable[];
+  /** 표시값 아래에 빨간색으로 표시하는 안내 문구다. */
+  guidanceBelow?: string;
+  /** 외부 홈페이지를 새 탭에서 열도록 지정한다. */
+  openInNewTab?: boolean;
 };
 type Group = { title: string; fields: Field[]; nestedTable?: Table };
 type Table = {
@@ -35,6 +39,8 @@ type Table = {
   /** 기존 순번만 있던 행도 표의 표시 근거로 사용한다. */
   hasSequenceContent?: boolean;
   note?: string;
+  /** 표 앞에 표시할 색상별 안내 문구다. */
+  guidanceLines?: NoticeGuidanceLine[];
 };
 type Section = Group | Table;
 type Column = [
@@ -226,13 +232,26 @@ export function getPrivateNoticeDisplay(
   // 역경매 여부에 따라 별도 진행 항목과 금액 섹션의 표시 조건이 달라진다.
   const auction = detail.bidMthdCd === "입180003";
   if (auction)
-    sections.push(
-      group("역경매진행", [
-        ["최소인하비율(%)", detail.minReduRt],
-        ["투찰제한횟수", detail.etpsMaxBdngNotm],
-        ["자동연장시각", detail.atmtExtsTmmn],
-      ]),
-    );
+    sections.push({
+      title: "역경매진행",
+      fields: [
+        {
+          label: "최소인하비율(%)",
+          value: value(detail.minReduRt),
+          guidanceBelow: "※ 업체투찰가능금액=최저견적금액*(100-최소인하비율)/100 이하입니다.",
+        },
+        {
+          label: "투찰제한횟수",
+          value: value(detail.etpsMaxBdngNotm),
+          guidanceBelow: "※ 업체별 투찰횟수는 투찰제한횟수만큼 제한됩니다. (투찰제한횟수가 0이면 횟수 제한 없음)",
+        },
+        {
+          label: "자동연장시각",
+          value: value(detail.atmtExtsTmmn),
+          guidanceBelow: "※ 견적마감일시 10분 전에 투찰한 업체가 있으면, 자동연장시각에 표시된 시간(분)만큼 마감시각을 자동연장합니다. (단, 개찰 30분 전부터는 연장하지 않으며, 자동연장시각이 0이면 자동연장하지 않습니다.)",
+        },
+      ],
+    });
   // 민간공고의 업무코드에 맞는 상세내역 표만 구성한다.
   const columns = itemColumns[value(detail.prcmBsneSeCd)];
   if (columns)
@@ -341,8 +360,8 @@ export function getPrivateNoticeDisplay(
       ["투찰가능한업종", "lmtIntpNm"],
       ["허용업종", "bidPrmsIntpNm"],
     ], true);
-    license.note =
-      "업종명을 클릭시 관련 근거법령을 조회하실수 있습니다. []안의 업종제한은 시스템상에 입력된 제한사항으로 공고서와 상이할 수도 있습니다. 입찰에 참여하시기 전에 반드시 공고서를 숙지하여 정확한 제한 업종을 확인하시기 바랍니다. 아래는 제한된 업종에 대해 투찰가능한 허용업종 상황을 보여줍니다. 확인하시기 바랍니다.";
+    // 일반공고와 동일한 허용업종 안내 문구와 색상을 사용한다.
+    license.guidanceLines = getAllowedIndustriesGuidance();
     // 데이터가 있는 표는 기존 안내와 함께 업종제한사항의 펼침 항목으로 이동한다.
     generalLimits.fields.push(...inlineRestrictionFields("업종제한사항", value(limits.intpLmtCn), [license]));
     // 빈 표의 안내만 남던 기존 화면에서는 접이식 표 없이 안내를 유지한다.
@@ -368,26 +387,57 @@ export function getPrivateNoticeDisplay(
     // 동수가 있거나 세대수가 있으면 기존 두 값의 위치를 유지한다.
     const buildingCount = amount(detail.hsmpBldgCnt);
     // 단지 공고에는 값이 있는 면적과 규모를 기존 순서로 전달한다.
-    sections.push(
-      group("단지정보", [
-        ["단지명", detail.grpNm],
-        ["단지주소", detail.untyAddr],
-        ["연락처", formatG2bPhone(value(detail.hsmpMngOfceTlphNo))],
-        ["홈페이지", detail.hmpgUrl],
-        // 면적의 기존 표기 형식을 유지하고 값이 있을 때만 단위를 붙인다.
-        ["연면적", value(detail.hsmpSqms).trim() ? value(detail.hsmpSqms) + " ㎡" : ""],
-        ["관리비부과면적", value(detail.hsmpMgcsLevySqms).trim() ? value(detail.hsmpMgcsLevySqms) + " ㎡" : ""],
-        [
-          "세대수/동수",
-          householdCount || buildingCount ? householdCount + " / " + buildingCount : "",
-        ],
-        [
-          "난방방식",
-          code("단08PR000", detail.hsmpHeatMthoCd, detail.hsmpHeatMthoNm),
-        ],
-        ["부대및복리시설", detail.hsmpWefrFcltDtlCn],
-      ]),
-    );
+    const complex = group("단지정보", [
+      ["단지명", detail.grpNm],
+      ["단지주소", detail.untyAddr],
+      ["연락처", formatG2bPhone(value(detail.hsmpMngOfceTlphNo))],
+      ["홈페이지", detail.hmpgUrl],
+      // 면적의 기존 표기 형식을 유지하고 값이 있을 때만 단위를 붙인다.
+      [
+        "연면적",
+        value(detail.hsmpSqms).trim() ? value(detail.hsmpSqms) + " ㎡" : "",
+      ],
+      [
+        "관리비부과면적",
+        value(detail.hsmpMgcsLevySqms).trim()
+          ? value(detail.hsmpMgcsLevySqms) + " ㎡"
+          : "",
+      ],
+      [
+        "세대수/동수",
+        householdCount || buildingCount
+          ? householdCount + " / " + buildingCount
+          : "",
+      ],
+      [
+        "난방방식",
+        code("단08PR000", detail.hsmpHeatMthoCd, detail.hsmpHeatMthoNm),
+      ],
+      ["부대및복리시설", detail.hsmpWefrFcltDtlCn],
+    ]);
+
+    // 홈페이지의 원본 표시값은 유지하고 유효한 웹 주소만 새 탭으로 연결한다.
+    const homepage = complex.fields.find(({ label }) => label === "홈페이지");
+    const homepageUrl = homepage?.value.trim();
+
+    if (homepage && homepageUrl) {
+      try {
+        const url = new URL(
+          /^[a-z][a-z\d+.-]*:/i.test(homepageUrl)
+            ? homepageUrl
+            : `https://${homepageUrl}`,
+        );
+
+        if (url.protocol === "http:" || url.protocol === "https:") {
+          homepage.href = url.href;
+          homepage.openInNewTab = true;
+        }
+      } catch {
+        // 유효하지 않은 주소는 기존 문자열 표시를 유지한다.
+      }
+    }
+
+    sections.push(complex);
   }
   return sections;
 }
