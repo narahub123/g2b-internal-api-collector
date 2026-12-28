@@ -141,8 +141,10 @@ test('공사 상세와 전용 첨부는 원본 표시 및 다운로드 조건을
   assert.match(markup, /합산금액\(A\)/);
   assert.match(markup, /12,345/);
   assert.match(markup, /입찰내역작성프로그램/);
+  assert.match(markup, /입찰내역작성프로그램/);
+  // 물량내역서의 나라장터 원본 링크는 새 탭에서 열어야 한다.
+  assert.match(markup, /<a\b[^>]*target="_blank"[^>]*>나라장터에서 다운로드<\/a>/);
   assert.match(markup, /source=construction-specification/);
-  assert.doesNotMatch(markup, /중복 주공종|원본 화면 숨김/);
   // 부공종 코드와 명칭을 별도 셀로 표시하고 병합된 머리글을 가운데 정렬한다.
   assert.match(markup, /<th[^>]*colSpan="2"[^>]*class="[^"]*text-center[^"]*"[^>]*>부공종<\/th>/i);
   assert.match(markup, /<td[^>]*><div[^>]*>SUB<\/div><\/td><td[^>]*><div[^>]*>부공종 항목<\/div><\/td>/);

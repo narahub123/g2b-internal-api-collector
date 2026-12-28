@@ -190,7 +190,7 @@ export function getConstructionNoticeSections(payload: Notice["payload"], docume
       ...(!failed && detail.prcmMthoSeCd === "조020001" && quantities.some(({ filename }) => /\.bid$/i.test(filename))
         ? [{ label: "입찰내역작성프로그램", value: "나라장터 자료실에서 다운로드",
           href: "https://www.g2b.go.kr/link/PNPE031_01/single/?bbsNo=R23AB00000128&pstNo=5" }] : []),
-      ...(!failed && quantities.length ? [{ label: "물량내역서", value: "나라장터에서 다운로드", href: originalHref }]
+      ...(!failed && quantities.length ? [{ label: "물량내역서", value: "나라장터에서 다운로드", href: originalHref, openInNewTab: true }]
         : quantityStatus ? [{ label: "물량내역서", value: quantityStatus }] : []),
       ...specLinks,
       ...fields(combined, [
