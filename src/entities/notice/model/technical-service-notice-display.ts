@@ -69,7 +69,7 @@ export function getTechnicalServiceSections(payload: Record<string, unknown>, he
     ? (Array.isArray(payload.dmLcnsLmtPrmsIntpList) && payload.dmLcnsLmtPrmsIntpList.length
       ? payload.dmLcnsLmtPrmsIntpList
       : [{ lmtIntpNm: "-", bidPrmsIntpNm: standard ? "해당없음" : "공고서참조" }])
-    : undefined, [["lmtIntpNm", "제한업종"], ["bidPrmsIntpNm", "투찰가능한업종"]]);
+        : undefined, [["lmtIntpNm", "투찰가능한업종"], ["bidPrmsIntpNm", "허용업종"]]);
   // 금액 단위와 전화번호 등은 공용 필드 변환을 사용한다. 누락된 부가세는 원본 화면 규칙으로 계산한다.
   const vatAmt = displayValue(detail.vatAmt) === undefined ? (
     displayValue(detail.alotBgtAmt) !== undefined && displayValue(detail.prspPrce) !== undefined
