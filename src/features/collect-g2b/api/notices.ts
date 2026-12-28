@@ -1,3 +1,4 @@
+import { requestNoticePost, requestNoticePostBody } from "./notice-post-request";
 import { contractRequestKeys } from "@/entities/contract-request/model/contract-request";
 import { contractKeys } from "@/entities/contract/model/contract";
 import { baseAmountAdjustmentFile, noticeBaseAmountRows, type NoticeBaseAmount } from "@/entities/notice/model/base-amount";
@@ -165,8 +166,6 @@ async function collectNoticeContractLinks(key: NoticeKey, rows: Record<string, u
 async function collectNoticePosts(key: NoticeKey, recordFailure?: (error: unknown) => void, baseAmount = false,
   progress?: NoticeAttachmentProgress): Promise<NonNullable<Notice["posts"]>> {
   const prefix = "FIUA027_01_wframe_popupCnts_bidPbancWfrm_";
-  const popupPrefix = prefix + "PNPE031_01_wframe_popupCnts_";
-  const popupMenu = '{"menuNo":"12568","menuCangVal":"PNPE031_01","bsneClsfCd":"%EC%97%85130026","scrnNo":"07883"}';
   const list = await postG2b(
     "/pn/pnp/pnpe/commBidPbac/selectNtcPstList.do",
     (baseAmount ? baseAmountSubmissionPrefix : prefix) + "sbmSrchNtcPstList",
@@ -200,16 +199,8 @@ async function collectNoticePosts(key: NoticeKey, recordFailure?: (error: unknow
     let attachmentReported = false;
     try {
       const session = await request;
-      const detail = await postG2b(
-        "/fm/fma/fmaa/Pst/selectPst.do", popupPrefix + "sbmSrchNtcPst",
-        { dlPstM: {
-          bbsNo, pstNo, pstNm: "", bbsClsfPritmNm: "", inptEdDt: "", inptStDt: "",
-          clsfPritmSqno: "", untyAtchFileNo: "", pstRlsYn: "", tmprStrgYn: "",
-          kbrdrId: "", odn1ColCn: "", odn2ColCn: "", odn3ColCn: "", pstTy: "",
-          ntcBgngDt: "", ntcEndDt: "", popupBgngDt: "", popupEndDt: "", atrzNo: "",
-          atrzSttsCd: "", prslAuthrtUsrTyCd: "", inptDt: "", chgDt: "",
-        } }, session, popupMenu,
-      );
+      // 기존 공지 상세 요청으로 글과 첨부 그룹을 조회한다.
+      const detail = await requestNoticePost(bbsNo, pstNo, session);
       const metadata = noticePostRecord(detail.dlPstM);
       if (metadata.bbsNo !== bbsNo || String(metadata.pstNo) !== pstNo)
         throw collectionValidationError("공지사항 상세 키가 일치하지 않습니다.", "dlPstM",
@@ -217,10 +208,7 @@ async function collectNoticePosts(key: NoticeKey, recordFailure?: (error: unknow
       entry.detail = detail;
       const group = attachmentGroup(metadata.untyAtchFileNo);
       const [body, attachments] = await Promise.allSettled([
-        postG2b(
-          "/fm/fma/fmaa/PstCn/selectPstCn.do", popupPrefix + "sbmSrchNtcPstDtl",
-          { dlPstCnM: { pstNo, bbsNo, bulkPstCn: "" } }, session, popupMenu,
-        ).then((response) => {
+        requestNoticePostBody(bbsNo, pstNo, session).then((response) => {
           const data = noticePostRecord(response.dlPstCnM);
           if (data.bbsNo !== bbsNo || String(data.pstNo) !== pstNo)
             throw collectionValidationError("공지사항 본문 키가 일치하지 않습니다.", "dlPstCnM",

@@ -1,6 +1,6 @@
 import { formatG2bPhone } from "@/shared/lib/g2b-phone";
 import { formatG2bDisplayDateTime, formatG2bDisplayNumber } from "@/shared/lib/g2b/g2b-display-format";
-import { constructionSpecificationFiles } from "./construction-specifications";
+import { canLoadBidWritingProgram, constructionSpecificationFiles } from "./construction-specifications";
 import { originalNoticeHref } from "./notice-detail";
 import { agreementNoticeText, inlineRestrictionFields } from "./notice-inline-display";
 import type { Notice } from "./types";
@@ -187,9 +187,9 @@ export function getConstructionNoticeSections(payload: Notice["payload"], docume
         ["prqdcRcptElctHdwrSeNm", "실적심사신청서"], ["samePrceBidAtmtDrawYnNm", "동가입찰낙찰자 자동추첨프로그램"],
         ["pbancBfssPlacNm", "현장설명장소"], ["pbancBfssDt", "현장설명일시"],
       ]),
-      ...(!failed && detail.prcmMthoSeCd === "조020001" && quantities.some(({ filename }) => /\.bid$/i.test(filename))
-        ? [{ label: "입찰내역작성프로그램", value: "나라장터 자료실에서 다운로드",
-          href: "https://www.g2b.go.kr/link/PNPE031_01/single/?bbsNo=R23AB00000128&pstNo=5" }] : []),
+      // 공용 상세가 현재 위치에 수동 조회 버튼을 렌더링하도록 표시 모델에 표시한다.
+      ...(canLoadBidWritingProgram(payload, documents)
+        ? [{ label: "입찰내역작성프로그램", value: "다운로드", bidWritingProgram: true }] : []),
       ...(!failed && quantities.length ? [{ label: "물량내역서", value: "나라장터에서 다운로드", href: originalHref, openInNewTab: true }]
         : quantityStatus ? [{ label: "물량내역서", value: quantityStatus }] : []),
       ...specLinks,

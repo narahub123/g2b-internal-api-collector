@@ -79,11 +79,13 @@ export function attachmentGroup(value: unknown) {
 export function publicAttachmentFiles(
   group: string | undefined,
   attachments: Record<string, unknown> | undefined,
-  scope: keyof typeof attachmentSources,
+  scope: keyof typeof attachmentSources | "bid-writing-program",
 ) {
   const rows = attachments?.dlUntyAtchFileL;
   if (!group || !Array.isArray(rows)) return [];
-  const requiresExplicitPermission = scope === "notice-post" || scope === "base-amount-adjustment";
+  // 자료실 프로그램은 표시 플래그와 무관하게 목록을 보여주되 명시적 다운로드 허용이 필요하다.
+  const bidWritingProgram = scope === "bid-writing-program";
+  const requiresExplicitPermission = scope === "notice-post" || scope === "base-amount-adjustment" || bidWritingProgram;
   // 원본 화면에서 표시 플래그가 null인 교부 첨부도 공개 목록에 포함한다.
   const finalRfp = scope === "final-rfp";
   return rows.flatMap((row) => {
@@ -92,7 +94,7 @@ export function publicAttachmentFiles(
     // 사전규격 공개 목록은 일부 기존 첨부에서 표시 플래그를 null로 반환한다.
     // 입찰공고에는 이 예외를 적용하지 않는다.
     const visible =
-      row?.scrnIndtYn === "Y" ||
+      bidWritingProgram || row?.scrnIndtYn === "Y" ||
       ((scope === "prior-spec" || finalRfp) && row?.scrnIndtYn === null);
     if (
       row?.untyAtchFileNo !== group ||
@@ -121,7 +123,7 @@ export function publicAttachmentFiles(
             : requiresExplicitPermission ? row.dwnldPrmsYn === "Y" : row.dwnldPrmsYn !== "N") &&
           !/[\x00-\x1f\x7f]/.test(filename),
         businessCode:
-          finalRfp ? "업130026" : typeof row.bsneClsfCd === "string" ? row.bsneClsfCd : scope === "base-amount-adjustment" ? "업130027" : "업130020",
+          finalRfp || bidWritingProgram ? "업130026" : typeof row.bsneClsfCd === "string" ? row.bsneClsfCd : scope === "base-amount-adjustment" ? "업130027" : "업130020",
       },
     ];
   });

@@ -9,6 +9,7 @@ import { Button } from "@/shared/ui/button";
 import { evaluationContent, evaluationFields } from "./NoticeEvaluationFields";
 import { competitiveEvaluationEnabled } from "../model/notice-evaluation";
 import { InlineAccordion } from "@/shared/ui/inline-accordion";
+import { BidWritingProgram } from "@/features/bid-writing-program/BidWritingProgram";
 import { NoticePostsSection } from "./NoticePostsSection";
 import type { AttachmentPreviewLookup } from "@/shared/model/g2b/attachment-extraction";
 import { AttachmentTable } from "@/shared/ui/g2b/AttachmentTable";
@@ -104,6 +105,8 @@ type NoticeDetailField = {
   details?: readonly { label: string; value: string; href?: string }[];
   /** 본문을 펼치는 버튼의 표시명이다. */
   accordionTitle?: string;
+  /** 현재 공사 공고에서 자료실 프로그램을 수동으로 조회하는 필드다. */
+  bidWritingProgram?: boolean;
   /** 공고일반에서 상단 제목과 같은 상태 문구를 표시하는 원본 공고명이다. */
   noticeTitle?: boolean;
   /** 참가조회 버튼을 값 옆에 둘 수 있는 원본 현장설명일시 필드다. */
@@ -641,7 +644,7 @@ export async function NoticeDetail({
             <DetailAccordionSection key={sectionValue} value={sectionValue} title={decodeHTMLStrict(title)}>
               <dl className="grid gap-4 text-sm">
                 {/* 라벨과 값은 섹션 판정에 사용한 필드 목록에서만 출력한다. */}
-                {fields.map(async ({ label, value, href: fieldHref, openInNewTab, details, items, accordionTitle, inlineTables, noticeTitle, briefingDateTime, guidance, guidanceLines, bidInvalidityGuide, content }, index) => {
+                {fields.map(async ({ label, value, href: fieldHref, openInNewTab, details, items, accordionTitle, inlineTables, noticeTitle, briefingDateTime, guidance, guidanceLines, bidInvalidityGuide, content, bidWritingProgram }, index) => {
                   const priorSpecNumber = label === "사전규격등록번호" ? g2bNumber(value) : undefined;
                   const orderPlanUnavailable = label === "발주계획번호" && notice.orderPlanStatus === orderPlanUnprocessableStatus; 
                   const priorSpecUnavailable = priorSpecNumber !== undefined && notice.priorSpecStatus === priorSpecUnavailableStatus;
@@ -663,7 +666,13 @@ export async function NoticeDetail({
                         <dt className="text-muted-foreground">{decodeHTMLStrict(label)}</dt>
                       )}
                       <dd className={content ? "min-w-0" : undefined}>
-                        {content ?? (guidanceLines?.length ? (
+                        {/* 프로그램은 공사 표시 모델에서 지정한 필드 위치에만 렌더링한다. */}
+                        {content ?? (bidWritingProgram ? (
+                          <BidWritingProgram
+                            key={`${number}-${revision}`}
+                            endpoint={`/api/notices/${encodeURIComponent(number)}/${encodeURIComponent(revision)}/bid-writing-program`}
+                          />
+                        ) : guidanceLines?.length ? (
                           <NoticeGuidance lines={guidanceLines} />
                         ) : inlineTables?.length ? (
                           <div className="grid gap-1">
