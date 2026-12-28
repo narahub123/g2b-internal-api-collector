@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { initializeRepository, renderMarkup } = require('../../helpers/g2b-test-setup.cjs');
 const { collectNotice } = require('../../../src/features/collect-g2b/api/notices');
-const { getNoticeDisplay } = require('../../../src/entities/notice/model/notice-display');
+const { getNoticeDisplay, getNoticeProposalFiles } = require('../../../src/entities/notice/model/notice-display');
 const { maintenancePage, success, session, mockFetch } = require('../../helpers/g2b-test-fixtures.cjs');
 initializeRepository();
 
@@ -196,6 +196,34 @@ test('기술용역 제안발표순서 유의사항은 모든 표시 조건을 �
     const modified = { ...payload, [map]: { ...payload[map], [key]: value } };
     const display = getNoticeDisplay(modified, { technicalService: true }, () => undefined);
     assert.equal(display.find(({ title }) => title === '제안발표순서')?.fields.find(({ label }) => label === '유의사항'), undefined);
+  }
+});
+
+/** 제안요청번호에 따른 공개 첨부문서의 표시 제외 조건을 검증한다. */
+test('기술용역 제안요청번호가 T 또는 R로 시작하면 특정 첨부문서를 제외한다', () => {
+  const payload = {
+    dmItemMap: { prcmBsneSeCd: '05', scsbdMthdCd: '낙030005' },
+  };
+  const rows = [
+    { rfpAtchFileKndCd: '첨020066', rfpAtchDocRlsYn: 'Y', orgnlAtchFileNm: '제안요청서.pdf' },
+    { rfpAtchFileKndCd: '첨020195', rfpAtchDocRlsYn: 'Y', orgnlAtchFileNm: '긴급발주사유서.pdf' },
+    { rfpAtchFileKndCd: '첨020197', rfpAtchDocRlsYn: 'Y', orgnlAtchFileNm: '대기업참여제한예외사유서.pdf' },
+  ];
+
+  // 제안요청번호의 접두사에 따른 문서 표시 여부를 검증한다.
+  const cases = [
+    { rfpNo: 'T123', expected: ['제안요청서'] },
+    { rfpNo: 'R123', expected: ['제안요청서'] },
+    { rfpNo: 'A123', expected: ['제안요청서', '긴급발주사유서', '대기업참여제한예외사유서'] },
+    { rfpNo: '', expected: ['제안요청서', '긴급발주사유서', '대기업참여제한예외사유서'] },
+  ];
+  for (const { rfpNo, expected } of cases) {
+    const documents = {
+      technicalService: true,
+      proposal: { dlRfpM: { rfpNo }, dlUntyAtchFileL: rows },
+    };
+    const files = getNoticeProposalFiles(payload, documents);
+    assert.deepEqual(files.map(({ documentType }) => documentType), expected);
   }
 });
 

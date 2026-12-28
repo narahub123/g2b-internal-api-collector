@@ -271,7 +271,7 @@ export function getPublicProposalRows(
 }
 
 /**
- * 일반 공고 화면에 표시할 공개 제안요청 첨부를 고른다.
+ * 일반 공고 및 기술용역 화면에 표시할 공개 제안요청 첨부를 고른다.
  * @param payload 공고 상세 원본.
  * @param documents 제안요청 상세 원본과 공고 유형 정보.
  * @returns 접두사 제한을 적용한 화면용 공개 첨부 행.
@@ -280,7 +280,7 @@ function visibleProposalRows(payload: RecordValue, documents: Notice["documents"
   const rows = getPublicProposalRows(payload, documents);
   // 화면에서만 숨기고 공개 파일의 해석과 기존 다운로드 경로에는 영향을 주지 않는다.
   const rfpNo = proposalRfp(documents?.proposal).rfpNo;
-  return usesGeneralProposalDisplay(documents) && typeof rfpNo === "string" && /^[TR]/.test(rfpNo)
+  return (usesGeneralProposalDisplay(documents) || documents?.technicalService) && typeof rfpNo === "string" && /^[TR]/.test(rfpNo)
     ? rows.filter(({ kind }) => kind !== "긴급발주사유서" && kind !== "대기업참여제한예외사유서")
     : rows;
 }
