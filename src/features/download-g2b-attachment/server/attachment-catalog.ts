@@ -14,8 +14,8 @@ import type { AttachmentRegistrationCandidate } from "@/server/g2b/repository/at
 import { resolvePublicAttachmentDownload } from "./public-attachment-download";
 import { resolveProposalDownload } from "./proposal-download";
 
-// 공고 교부 파일은 상세 다운로드에만 연결하며 추출 작업 후보에는 포함하지 않는다.
-type Scope = Exclude<Parameters<typeof resolvePublicAttachmentDownload>[3], "final-rfp">;
+// 공고 교부 파일과 입찰서 작성 프로그램은 추출 작업 후보에서 제외한다.
+type Scope = Exclude<Parameters<typeof resolvePublicAttachmentDownload>[3], "final-rfp" | "bid-writing-program">;
 /** 기존 큐 식별 정보에 자동 등록 분류와 다운로드 해석을 더한 후보 첨부다. */
 export type ListedFile = AttachmentJobFile & {
   /** 자동 등록에서만 사용하는 원본 문서 코드다. */
