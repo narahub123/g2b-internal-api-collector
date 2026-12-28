@@ -1,4 +1,4 @@
-import { agreementNoticeText, inlineRestrictionFields } from "./notice-inline-display";
+import { agreementNoticeText, getAllowedIndustriesGuidance, inlineRestrictionFields } from "./notice-inline-display";
 
 // 기술용역 원본 화면 순서로 공통 표와 전용 섹션을 배치한다.
 export const technicalServiceSectionOrder = [
@@ -65,11 +65,14 @@ export function getTechnicalServiceSections(payload: Record<string, unknown>, he
     tpSoqText: [evaluation.evlDocSbmsnElctHdwrSeNm, tp ? detail.tpSrngTrgtYnNm : detail.egnrEvlTrgtYnNm].map(displayValue).filter(Boolean).join(" / "),
   };
   // 업종 제한의 별도 상세 그리드는 원본에서 숨기고 입찰자격 안의 허용업종만 표시한다.
-  const allowedLicenses = table("투찰가능한업종", licenseLimited
-    ? (Array.isArray(payload.dmLcnsLmtPrmsIntpList) && payload.dmLcnsLmtPrmsIntpList.length
-      ? payload.dmLcnsLmtPrmsIntpList
-      : [{ lmtIntpNm: "-", bidPrmsIntpNm: standard ? "해당없음" : "공고서참조" }])
-        : undefined, [["lmtIntpNm", "투찰가능한업종"], ["bidPrmsIntpNm", "허용업종"]]);
+  const allowedLicenses = {
+    ...table("투찰가능한업종", licenseLimited
+      ? (Array.isArray(payload.dmLcnsLmtPrmsIntpList) && payload.dmLcnsLmtPrmsIntpList.length
+        ? payload.dmLcnsLmtPrmsIntpList
+        : [{ lmtIntpNm: "-", bidPrmsIntpNm: standard ? "해당없음" : "공고서참조" }])
+      : undefined, [["lmtIntpNm", "투찰가능한업종"], ["bidPrmsIntpNm", "허용업종"]]),
+    guidanceLines: licenseLimited ? getAllowedIndustriesGuidance() : undefined,
+  };
   // 금액 단위와 전화번호 등은 공용 필드 변환을 사용한다. 누락된 부가세는 원본 화면 규칙으로 계산한다.
   const vatAmt = displayValue(detail.vatAmt) === undefined ? (
     displayValue(detail.alotBgtAmt) !== undefined && displayValue(detail.prspPrce) !== undefined
