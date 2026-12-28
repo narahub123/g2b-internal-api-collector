@@ -133,10 +133,10 @@ export function getNoticeTitleHighlights({ payload, documents }: Notice): string
   // 이전 외자 저장본도 업무구분으로 식별하고 기타에는 긴급 표시를 적용하지 않는다.
   const isForeign = Boolean(foreign) || detail.prcmBsneSeCd === "02";
   const urgent = !etc && detail.emrgPbancYn === "Y";
-  // 리스와 비축은 최종 상태가 아니면 표시하고, 외자와 기타는 값이 있는 비최종 상태에 표시한다.
+  // 기타·리스·비축은 최종공고여부가 Y가 아닌 모든 경우 안내를 표시한다.
   const last = detail.lastPbancYn;
-  // 이전 일반 저장본은 명시적인 N을 쓰는 기존 표시 조건을 유지한다.
-  const nonFinal = documents?.lease || documents?.reserve ? last !== "Y" : etc || isForeign
+  // 외자는 값이 있는 경우에만 안내를 표시하고, 일반 공고는 기존 조건을 유지한다.
+  const nonFinal = etc || documents?.lease || documents?.reserve ? last !== "Y" : isForeign
     ? typeof last === "string" && last.trim().length > 0 && last !== "Y"
     : last === "N";
   // 두 상태가 해당하면 긴급공고 문구를 먼저 전달한다.

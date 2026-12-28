@@ -377,11 +377,11 @@ export async function NoticeDetail({
   const proposalPdfBySeq = new Map(proposalFiles.map((file) => [file.seq,
     file.attachmentSeq ? previewLookup?.("proposal", file.attachmentGroup, file.attachmentSeq) : undefined,
   ]));
-  // 상단 제목과 공고일반이 상태 순서와 빨간색 표시를 함께 사용한다.
+  // 상단 제목과 공고일반이 상태 순서와 빨간색 표시를 함께 사용하며, 기타 공고는 굵게 표시한다.
   const titleHighlights = getNoticeTitleHighlights(notice);
   // 상태가 없으면 제목에 보조 요소를 넣지 않고 공고명 본문만 표시한다.
   const titleSuffix = titleHighlights.length ? titleHighlights.map((label) => (
-    <span key={label} className="text-destructive"> {label}</span>
+    <span key={label} className={isEtc ? "text-destructive font-bold" : "text-destructive"}> {label}</span>
   )) : undefined;
   // 민간은 전용 저장 응답을 사용하고 기타공고는 기존처럼 공지 목록을 표시하지 않는다.
   const posts = isEtc || privateResult ? undefined : notice.posts;

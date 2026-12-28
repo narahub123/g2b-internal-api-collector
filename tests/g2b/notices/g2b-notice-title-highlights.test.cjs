@@ -10,7 +10,7 @@ test('공고 상태는 지정된 유형의 공고명과 상단 제목에서만 �
   const urgent = '(긴급공고)';
   const nonFinal = '(최종 공고가 아닙니다.)';
   const original = { bidPbancNm: '공고명 &#40;원본&#41;', emrgPbancYn: 'Y', lastPbancYn: 'N' };
-  // 동일 상태가 있어도 유형에 따라 문구가 달라지고, 빈 상태에서는 최종공고 안내를 숨긴다.
+  // 공고 유형별로 긴급공고와 최종공고 안내의 표시 조건을 검증한다.
   const cases = [
     [{ dmItemMap: original, dlBidBasePgstL: [{ bidPbancNm: '표의 공고명' }] }, undefined, [urgent, nonFinal]],
     [{ dmItemMap: { ...original, lastPbancYn: 'X' } }, undefined, [urgent]],
@@ -26,19 +26,23 @@ test('공고 상태는 지정된 유형의 공고명과 상단 제목에서만 �
     [{ dlUntyBidPbancM: original }, { linkedInstitution: true }, []],
     [{ result: { bidPbancMap: { ...original, emrgPbancYnLtrs: '긴급' } } }, undefined, []],
   ];
-  // 외자·기타 원본에 누락, 빈값, 공백 또는 최종 표시가 있는 사례를 추가한다.
-  for (const last of [undefined, '', ' ', 'Y']) {
+  // 외자는 값이 비어 있으면 안내를 숨기고, 기타는 Y가 아닌 모든 경우 안내를 표시한다.
+  for (const last of [undefined, null, '', ' ', 'Y']) {
     cases.push([{ dlBidPbancM: { ...original, lastPbancYn: last } }, { foreignGoods: true }, [urgent]]);
-    cases.push([{ dlUntyBidPbancM: { ...original, lastPbancYn: last } }, undefined, []]);
+    cases.push([{ dlUntyBidPbancM: { ...original, lastPbancYn: last } }, undefined, last === 'Y' ? [] : [nonFinal]]);
   }
+  // 기타 공고의 명시적인 N과 필드 자체가 누락된 경우도 검증한다.
+  cases.push([{ dlUntyBidPbancM: original }, undefined, [nonFinal]]);
+  cases.push([{ dlUntyBidPbancM: { bidPbancNm: original.bidPbancNm, emrgPbancYn: 'Y' } }, undefined, [nonFinal]]);
   // 원래 공고명과 상단 제목은 각자 엔티티를 해석하고 상태에만 색상을 적용한다.
   for (const [payload, documents, expected] of cases) {
     const html = (await renderMarkup(await NoticeDetail({
       notice: { number: 'R26BK01863588', revision: '000', title: '상단 &#40;원본&#41;', payload, documents },
       links: {},
     }))).replaceAll('<!-- -->', '');
-    // 제목과 공고명 영역 각각에서 빨간색 상태 문구의 순서와 횟수를 검사한다.
-    const suffix = expected.map((label) => `<span class="text-destructive"> ${label}</span>`).join('');
+    // 제목과 공고명 영역의 상태 문구를 검사하며, 기타 공고는 굵은 글씨도 검증한다.
+    const highlightClass = payload.dlUntyBidPbancM && !documents?.linkedInstitution ? 'text-destructive font-bold' : 'text-destructive';
+    const suffix = expected.map((label) => `<span class="${highlightClass}"> ${label}</span>`).join('');
     assert.ok(html.includes(`>상단 (원본)${suffix}</h1>`));
     assert.ok(html.includes(`>공고명 (원본)${suffix}</div>`));
     for (const label of [urgent, nonFinal]) {
