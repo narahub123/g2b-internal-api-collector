@@ -12,7 +12,7 @@ import {
 import { getG2bCommonCodeName } from "@/shared/lib/g2b/common-codes";
 import type { Notice } from "./types";
 import { noticePostRecord as record } from "./notice-posts";
-import { inlineRestrictionFields, type InlineNoticeTable } from "./notice-inline-display";
+import { getAllowedIndustriesGuidance, inlineRestrictionFields, type InlineNoticeTable, type NoticeGuidanceLine, } from "./notice-inline-display";
 
 /** 저장된 상세 응답을 화면에 표시할 때 사용하는 최소 자료 구조. 원본 응답 자체는 변경하지 않는다. */
 type Row = Record<string, unknown>;
@@ -37,6 +37,8 @@ type Table = {
   /** 기존 순번만 있던 행도 표의 표시 근거로 사용한다. */
   hasSequenceContent?: boolean;
   note?: string;
+  /** 표 앞에 표시할 색상별 안내 문구다. */
+  guidanceLines?: NoticeGuidanceLine[];
 };
 type Section = Group | Table;
 type Column = [
@@ -356,8 +358,8 @@ export function getPrivateNoticeDisplay(
       ["투찰가능한업종", "lmtIntpNm"],
       ["허용업종", "bidPrmsIntpNm"],
     ], true);
-    license.note =
-      "업종명을 클릭시 관련 근거법령을 조회하실수 있습니다. []안의 업종제한은 시스템상에 입력된 제한사항으로 공고서와 상이할 수도 있습니다. 입찰에 참여하시기 전에 반드시 공고서를 숙지하여 정확한 제한 업종을 확인하시기 바랍니다. 아래는 제한된 업종에 대해 투찰가능한 허용업종 상황을 보여줍니다. 확인하시기 바랍니다.";
+    // 일반공고와 동일한 허용업종 안내 문구와 색상을 사용한다.
+    license.guidanceLines = getAllowedIndustriesGuidance();
     // 데이터가 있는 표는 기존 안내와 함께 업종제한사항의 펼침 항목으로 이동한다.
     generalLimits.fields.push(...inlineRestrictionFields("업종제한사항", value(limits.intpLmtCn), [license]));
     // 빈 표의 안내만 남던 기존 화면에서는 접이식 표 없이 안내를 유지한다.

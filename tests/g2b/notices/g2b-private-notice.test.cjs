@@ -100,7 +100,9 @@ test('민간공고 21~24는 원본 상세 API를 사용하고 응답을 보존�
     assert.match(html, /<button(?=[^>]*aria-expanded="false")(?=[^>]*data-slot="accordion-trigger")[^>]*>상세보기<svg[\s\S]*>연락처<[\s\S]*>02-123-4567</);
     assert.doesNotMatch(html, />담당부서<|>담당자<|>이메일<|>배정예산<|>기준금액</);
     // 데이터가 없는 중첩 표는 숨기고 업종 제한 안내만 유지한다.
-    assert.match(html, /업종명을 클릭시 관련 근거법령/);
+    assert.match(html, /class="text-blue-600 dark:text-blue-400">업종명을 클릭시 관련 근거법령/);
+    assert.match(html, /class="text-blue-600 dark:text-blue-400">\[\]안의 업종제한/);
+    assert.match(html, /class="text-blue-600 dark:text-blue-400">아래는 제한된 업종에 대해/);
     assert.doesNotMatch(html, /aria-label="투찰가능한업종"|데이터가 없음/);
     // 업종 데이터가 있는 관리자 상세에서는 중첩 표에도 공통 순번이 생성된다.
     if (page === admin) {
@@ -109,6 +111,9 @@ test('민간공고 21~24는 원본 상세 API를 사용하고 응답을 보존�
         result: { ...result, dmLcnsLmtPrmsIntpList: [{ lmtIntpNm: '제한업종' }, { bidPrmsIntpNm: '허용업종' }] } } };
       // 중첩 표에 헤더가 한 번만 출력되고 번호가 데이터 순서를 따르는지 확인한다.
       const nestedHtml = await renderMarkup(createElement(body.type, { ...body.props, notice, renderActions: undefined }));
+      assert.match(nestedHtml, /class="text-blue-600 dark:text-blue-400">업종명을 클릭시 관련 근거법령/);
+      assert.match(nestedHtml, /class="text-blue-600 dark:text-blue-400">\[\]안의 업종제한/);
+      assert.match(nestedHtml, /class="text-blue-600 dark:text-blue-400">아래는 제한된 업종에 대해/);
       const table = nestedHtml.match(/<table[^>]*aria-label="투찰가능한업종"[\s\S]*?<\/table>/)?.[0];
       assert.ok(table);
       assert.equal([...table.matchAll(/>No<\/th>/g)].length, 1);

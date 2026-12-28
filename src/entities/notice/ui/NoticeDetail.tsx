@@ -522,6 +522,7 @@ export async function NoticeDetail({
       // 기존 필드와 병합된 관계 및 중첩 표 중 표시할 내용이 있는지 반환한다.
       return fields.length > 0 || Boolean(supplemental || contracts.length || relatedNotices?.length || privateNotices.length || (nested && (
         ("note" in nested && typeof nested.note === "string" && hasNoticeContent(nested.note, true)) ||
+        ("guidanceLines" in nested && Array.isArray(nested.guidanceLines) && nested.guidanceLines.length > 0) ||
         hasNoticeTableContent(nested)
       )));
     }
@@ -784,16 +785,32 @@ export async function NoticeDetail({
                 )}
               </dl>
               {/* 빈 중첩 표는 별도 안내가 있을 때만 안내를 출력한다. */}
-              {"nestedTable" in section && section.nestedTable && (section.nestedTable.rows.length > 0 ||
-                ("note" in section.nestedTable && typeof section.nestedTable.note === "string" &&
-                  hasNoticeContent(section.nestedTable.note, true))) && (
+              {"nestedTable" in section && section.nestedTable && (
+                section.nestedTable.rows.length > 0 ||
+                ("note" in section.nestedTable &&
+                  typeof section.nestedTable.note === "string" &&
+                  hasNoticeContent(section.nestedTable.note, true)) ||
+                ("guidanceLines" in section.nestedTable &&
+                  Array.isArray(section.nestedTable.guidanceLines) &&
+                  section.nestedTable.guidanceLines.length > 0)
+              ) && (
                 <div className="mt-4 grid gap-2">
-                  {"note" in section.nestedTable && typeof section.nestedTable.note === "string" &&
+                  {"note" in section.nestedTable &&
+                    typeof section.nestedTable.note === "string" &&
                     hasNoticeContent(section.nestedTable.note, true) ? (
-                    <p className="text-sm text-muted-foreground">{decodeHTMLStrict(section.nestedTable.note)}</p>
+                    <p className="text-sm text-muted-foreground">
+                      {decodeHTMLStrict(section.nestedTable.note)}
+                    </p>
                   ) : section.nestedTable.rows.length > 0 && (
-                    <h3 className="text-sm font-semibold">{decodeHTMLStrict(section.nestedTable.title)}</h3>
+                    <h3 className="text-sm font-semibold">
+                      {decodeHTMLStrict(section.nestedTable.title)}
+                    </h3>
                   )}
+                  {"guidanceLines" in section.nestedTable &&
+                    Array.isArray(section.nestedTable.guidanceLines) &&
+                    section.nestedTable.guidanceLines.length > 0 && (
+                      <NoticeGuidance lines={section.nestedTable.guidanceLines} />
+                    )}
                   <NoticeTable {...section.nestedTable} />
                 </div>
               )}
