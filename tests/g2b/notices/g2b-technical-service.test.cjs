@@ -160,18 +160,6 @@ test('기술용역 표시 규칙은 전용 수집 자료에만 적용한다', as
   assert.ok(legacy.every(({ title }) => title !== '평가(SOQ)' && title !== '담당자정보 목록'));
 });
 
-/** 설계공모 기본정보의 면적 포맷과 단위를 검증한다. */
-test('기술용역 설계공모 면적은 소수점 형식과 면적 단위를 표시한다', () => {
-  const payload = {
-    dmItemMap: { prcmBsneSeCd: '05', scsbdMthdCd: '낙030017', stdPbancDocAplcnYn: 'Y' },
-    dmItemSubMap2: { cstrnBldsSqms: 1234.5, cstrnGfa: 5678.9 },
-  };
-  const display = getNoticeDisplay(payload, { technicalService: true }, () => undefined);
-  const fields = display.find(({ title }) => title === '설계공모 기본정보').fields;
-  assert.equal(fields.find(({ label }) => label === '공사규모(대지면적)').value, '1,234.5 ㎡');
-  assert.equal(fields.find(({ label }) => label === '공사규모(건축연면적)').value, '5,678.9 ㎡');
-});
-
 /** 설계공모 면적과 통과기준점수의 포맷 및 단위를 검증한다. */
 test('기술용역 설계공모 면적과 통과기준점수는 소수점 형식과 단위를 표시한다', () => {
   const payload = {
@@ -183,6 +171,32 @@ test('기술용역 설계공모 면적과 통과기준점수는 소수점 형식
   assert.equal(fields.find(({ label }) => label === '공사규모(대지면적)').value, '1,234.5 ㎡');
   assert.equal(fields.find(({ label }) => label === '공사규모(건축연면적)').value, '5,678.9 ㎡');
   assert.equal(display.find(({ title }) => title === '설계공모 1단계').fields.find(({ label }) => label === '통과기준점수').value, '85.5 점');
+});
+
+/** 제안발표순서 유의사항의 표시 조건과 원문 및 색상을 검증한다. */
+test('기술용역 제안발표순서 유의사항은 모든 표시 조건을 충족할 때만 표시한다', () => {
+  const payload = {
+    dmItemMap: { prcmBsneSeCd: '05', scsbdMthdCd: '낙030005', prsntnYn: 'Y' },
+    dmEvlStepMap: { evlDocSbmsnElctHdwrSeCd: '전010001', evlSysUtztnYn: 'Y' },
+  };
+  const display = getNoticeDisplay(payload, { technicalService: true }, () => undefined);
+  const fields = display.find(({ title }) => title === '제안발표순서').fields;
+  assert.deepEqual(fields.find(({ label }) => label === '유의사항').guidanceLines, [[
+    { text: '사업관리자(발표자)는 평가일 이전까지 나라장터 회원 가입을 하여야 하며, 나라장터 회원 가입을 하지 않은 사업관리자(발표자)는 평가에 참여하실 수 없습니다.', color: 'red' },
+  ]]);
+
+  // 표시 조건 중 하나라도 충족하지 않으면 유의사항을 숨긴다.
+  const cases = [
+    ['dmItemMap', 'scsbdMthdCd', '낙030001'],
+    ['dmEvlStepMap', 'evlDocSbmsnElctHdwrSeCd', ''],
+    ['dmEvlStepMap', 'evlSysUtztnYn', 'N'],
+    ['dmItemMap', 'prsntnYn', 'N'],
+  ];
+  for (const [map, key, value] of cases) {
+    const modified = { ...payload, [map]: { ...payload[map], [key]: value } };
+    const display = getNoticeDisplay(modified, { technicalService: true }, () => undefined);
+    assert.equal(display.find(({ title }) => title === '제안발표순서')?.fields.find(({ label }) => label === '유의사항'), undefined);
+  }
 });
 
 /** 공동수급 구성방식에 따른 지역제한 안내 문구 치환을 검증한다. */
