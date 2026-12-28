@@ -400,7 +400,8 @@ export function fields(source: RecordValue, definitions: readonly Field[]) {
  * @param linkForRow 지정된 열에 표시할 링크를 구성하는 함수.
  * @param linkColumn 링크를 붙일 필드.
  * @param sequenceSource 기존 순번 때문에 유지하던 행의 조건. 참이면 모든 원본 행, 문자열이면 해당 원본 필드에 값이 있는 행을 유지한다.
- * @returns 정의 순서로 구성한 표. 값이 없는 열과 행은 제외한다.
+ * @param keepEmptyColumns 호출부가 확정한 열 구성을 값이 비어 있어도 유지할지 결정하는 선택값.
+ * @returns 정의 순서로 구성한 표. 기본적으로 값이 없는 열을 제외하고 기존 순번 조건에 따라 행을 유지한다.
  */
 export function table(
   title: string,
@@ -409,9 +410,11 @@ export function table(
   linkForRow?: (row: RecordValue) => string | undefined,
   linkColumn = "orgnlAtchFileNm",
   sequenceSource?: true | string,
+  keepEmptyColumns = false,
 ) {
   const rows = Array.isArray(source) ? source.map(record) : [];
-  const visible = columns.filter(([key]) =>
+  // 고정 열이 필요한 표만 전달받은 열을 유지하고 나머지는 기존 빈 열 필터를 적용한다.
+  const visible = keepEmptyColumns ? columns : columns.filter(([key]) =>
     rows.some((row) => displayValue(row[key]) !== undefined),
   );
   /**

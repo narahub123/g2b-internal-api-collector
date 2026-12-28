@@ -74,7 +74,7 @@ test('공사 상세와 전용 첨부는 원본 표시 및 다운로드 조건을
   };
   // 규격서 목록은 파일 종류·순번을 제공하고 공개 상태는 다운로드 메타데이터에서도 검증한다.
   const specification = { atchFileSqno: 1, atchFileKndCd: '첨020214', orgnlAtchFileNm: '심사.pdf', untyAtchFileNo: group };
-  const quantity = { ...specification, atchFileSqno: 2, atchFileKndCd: '첨020213', orgnlAtchFileNm: '내역.BID' };
+  const quantity = { ...specification, atchFileSqno: 2, atchFileKndCd: '첨020213', orgnlAtchFileNm: '내역.BiD.zip' };
   const payload = {
     dmItemMap: detail,
     dmItemList2: [{ subIntpNm: '전체 공종', subIntpEvlRt: 100 }],
@@ -91,6 +91,16 @@ test('공사 상세와 전용 첨부는 원본 표시 및 다운로드 조건을
   // 지방계약법 픽스처를 국가계약법의 특례 대상 또는 제외 대상으로도 요청한다.
   let tradeCriteria;
   let tradeCriteriaCalls = 0;
+  // 자료실의 파일 세 건에는 표시 플래그가 없는 PDF와 다운로드 권한이 없는 파일을 포함한다.
+  const postKey = { bbsNo: 'R23AB00000128', pstNo: '5' };
+  const postFiles = [
+    { atchFileSqno: 1, orgnlAtchFileNm: '안내 &amp; 참고.pdf', scrnIndtYn: null, dwnldPrmsYn: 'Y' },
+    { atchFileSqno: 2, orgnlAtchFileNm: '설치.zip', scrnIndtYn: 'Y', dwnldPrmsYn: 'Y' },
+    { atchFileSqno: 3, orgnlAtchFileNm: '제한.zip', scrnIndtYn: 'N', dwnldPrmsYn: 'N' },
+  ];
+  // 최초 페이지 렌더링에서는 게시글을 조회하지 않고 실패한 수동 조회는 다시 실행할 수 있게 한다.
+  let postCalls = 0;
+  let failPostBody = true;
   mockFetch(t, (path, options) => {
     // 목록 업무구분은 다른 차수의 업무진행 결과보다 우선한다.
     if (path === '/') return session();
@@ -109,6 +119,28 @@ test('공사 상세와 전용 첨부는 원본 표시 및 다운로드 조건을
       return success({ result: true });
     }
     if (path.endsWith('/selectNtcPstList.do')) return success({ dlPstL: [] });
+    // 자료실 상세·본문·첨부 요청은 모두 같은 익명 세션을 요구한다.
+    if (path.endsWith('/selectPst.do') || path.endsWith('/selectPstCn.do') ||
+      (path.endsWith('/selectUntyAtchFileList.do') && JSON.parse(options.body).dlUntyAtchFileM.tblNm === 'PBASP_PST')) {
+      if (new Headers(options.headers).get('Cookie') !== 'SESSION=test') {
+        return Response.json({ ErrorCode: -801 }, { status: 403 });
+      }
+      if (path.endsWith('/selectPst.do')) {
+        postCalls++;
+        const { bbsNo, pstNo } = JSON.parse(options.body).dlPstM;
+        assert.deepEqual({ bbsNo, pstNo }, postKey);
+        return success({ dlPstM: { ...postKey, untyAtchFileNo: group } });
+      }
+      if (path.endsWith('/selectPstCn.do')) {
+        return failPostBody ? Response.json({ ErrorCode: 99 }) : success({
+          dlPstCnM: { ...postKey, bulkPstCn: '&lt;p&gt;&lt;font color="red"&gt;빨강&lt;/font&gt;&lt;strong style="color:#0000ff"&gt;파랑&lt;/strong&gt;&lt;script&gt;제거&lt;/script&gt;&lt;/p&gt;' },
+        });
+      }
+      assert.equal(JSON.parse(options.body).dlUntyAtchFileM.untyAtchFileNo, group);
+      return success({ dlUntyAtchFileL: postFiles.map((file) => ({
+        ...file, untyAtchFileNo: group, atchFilePathNm: '/data/Attachfiles/ntcbbs/example',
+      })) });
+    }
     if (path.endsWith('/selectPbancSpecUntyAtchFileList.do')) {
       assert.deepEqual(JSON.parse(options.body).dlSpecUntyAtchFileDwnldM, {
         untyAtchFileNo: group, atchFileKndCds: ['첨020214', '첨020341', '첨020213'],
@@ -141,11 +173,56 @@ test('공사 상세와 전용 첨부는 원본 표시 및 다운로드 조건을
   assert.match(markup, /합산금액\(A\)/);
   assert.match(markup, /12,345/);
   assert.match(markup, /입찰내역작성프로그램/);
+  // 최초 상세는 자료실 링크 없이 버튼만 출력하고 프로그램 조회를 시작하지 않는다.
+  assert.match(markup, /<button[^>]*>다운로드<\/button>/);
+  assert.doesNotMatch(markup, /link\/PNPE031_01\/single/);
+  assert.equal(postCalls, 0);
+  // 인증된 공고 경로에서 실패 후 재시도하면 정제된 본문과 전체 첨부 목록을 받는다.
+  const { GET: getProgram } = require('../../../app/api/notices/[number]/[revision]/bid-writing-program/route');
+  const url = `http://localhost/api/notices/${key.number}/${key.revision}/bid-writing-program`;
+  assert.equal((await getProgram(new Request(url), { params: Promise.resolve(key) })).status, 503);
+  failPostBody = false;
+  const program = await getProgram(new Request(url), { params: Promise.resolve(key) });
+  assert.equal(program.status, 200);
+  const { html, files } = await program.json();
+  assert.match(html, /color:red.*빨강.*color:#0000ff.*파랑/);
+  assert.doesNotMatch(html, /script|제거/);
+  assert.deepEqual(files.map(({ filename, downloadable }) => [filename, downloadable]),
+    postFiles.map((file) => [file.orgnlAtchFileNm, file.dwnldPrmsYn === 'Y']));
+  // 공용 표에서 엔티티가 포함된 한글 파일명이 한 번만 해석되는지 확인한다.
+  const { AttachmentTable } = require('../../../src/shared/ui/g2b/AttachmentTable');
+  const tableMarkup = await renderMarkup(createElement(AttachmentTable, {
+    files,
+    getDownloadHref: () => url,
+  }));
+  assert.match(tableMarkup, /안내 &amp; 참고\.pdf/);
+  // PDF와 ZIP은 공용 링크가 사용할 파일 핸들러 주소를 받고 금지 파일은 직접 요청도 거부한다.
+  const { g2bDownloadUrl } = require('../../../src/shared/api/g2b/g2b-download');
+  for (const seq of [1, 2, 3]) {
+    const response = await getProgram(new Request(`${url}?file=${seq}`), { params: Promise.resolve(key) });
+    assert.equal(response.status, seq === 3 ? 404 : 302);
+    // 주소에 인코딩하는 다운로드 이름에는 실제 한글과 디코딩된 앰퍼샌드를 사용한다.
+    if (seq !== 3) assert.equal(response.headers.get('location'), g2bDownloadUrl({
+      kc: 'c11', k01: '1', k05: '0', k26: '/data/Attachfiles/ntcbbs/example',
+      k31: seq === 1 ? '안내 & 참고.pdf' : '설치.zip', k21: `${group},${seq}`,
+    }).href);
+  }
+  // 두 번째 요소가 BID가 아니거나 중앙조달이 아니면 프로그램 버튼을 표시하지 않는다.
+  const { canLoadBidWritingProgram } = require('../../../src/entities/notice/model/construction-specifications');
+  assert.equal(canLoadBidWritingProgram(payload, { construction: { specifications: {
+    dlSpecUntyAtchFileL: [{ ...quantity, orgnlAtchFileNm: '내역.추가.BID' }],
+  } } }), false);
+  assert.equal(canLoadBidWritingProgram({ ...payload, dmItemMap: { ...detail, prcmMthoSeCd: '조020002' } },
+    saved.documents), false);
+  assert.match(markup, /입찰내역작성프로그램/);
+  // 물량내역서의 나라장터 원본 링크는 새 탭에서 열어야 한다.
+  assert.match(markup, /<a\b[^>]*target="_blank"[^>]*>나라장터에서 다운로드<\/a>/);
   assert.match(markup, /source=construction-specification/);
-  assert.doesNotMatch(markup, /중복 주공종|원본 화면 숨김/);
   // 부공종 코드와 명칭을 별도 셀로 표시하고 병합된 머리글을 가운데 정렬한다.
   assert.match(markup, /<th[^>]*colSpan="2"[^>]*class="[^"]*text-center[^"]*"[^>]*>부공종<\/th>/i);
   assert.match(markup, /<td[^>]*><div[^>]*>SUB<\/div><\/td><td[^>]*><div[^>]*>부공종 항목<\/div><\/td>/);
+  // 주력분야의 고정 열 정책이 부공종의 기존 빈 열 필터에 적용되지 않는지 확인한다.
+  assert.doesNotMatch(markup, />업종평가비율\(%\)<\/th>/);
   // 비공개 A 값과 미첨부 물량내역서의 예정 상태를 확인한다.
   const hidden = getNoticeDisplay({ ...payload, dmAamtMap: { ...payload.dmAamtMap, bpfaaRlsYn: 'N' } },
     { construction: {} }, () => undefined);
@@ -177,28 +254,38 @@ test('공사 상세와 전용 첨부는 원본 표시 및 다운로드 조건을
   assert.equal(tradeCriteriaCalls, 1);
 });
 /**
- * 평가대상 주력분야의 2단 머리글과 계약법별 금액 열 표시를 확인한다.
+ * 계약법별 2단 머리글과 빈 열 표시를 비교하고, 연속 업종 병합과 숫자 표시를 서버 렌더링으로 검증한다.
  */
 test('공사 평가대상 주력분야는 계약법별 표시 열에 맞춰 머리글을 병합한다', async () => {
+  // 공용 표를 실제 공고 표시 모델의 결과로 렌더링한다.
   const { createElement } = require('react');
   const { NoticeTable } = require('../../../src/entities/notice/ui/NoticeTable');
+  // 빈 부가세 열과 같은 이름이 다른 구분 및 비연속 위치에 나타나는 원본 행을 준비한다.
   const payload = {
     dmItemMap: {
       prcmBsneSeCd: '07', intpMfldEvlYn: 'Y',
-      intpMfldEvlYnNm: '예', cbsarSeCd: '건060002',
+      intpMfldEvlYnNm: '예', cbsarSeCd: '건060001', cbsarConmAdncPsbltyYn: 'Y',
     },
     dlEvlMfrcFldL: [{
-      ctknTyNm: '주공종', intpNm: '전문업종 항목',
+      ctknTyNm: '주공종', intpNm: '당해업종', mtmkPrmsIntpNm: '허용업종',
       intpMfldNm: '주력분야 항목', prspAmt: 110000,
-      prspPrce: 100000, vatAmt: 10000, evlRt: 100,
-    }],
+      prspPrce: 100000, evlRt: 12.34,
+    }, {
+      ctknTyNm: '주공종', evlTrgtIntpDisplayNm: '당해업종 - 허용업종', intpMfldNm: '두 번째 주력분야',
+    }, {
+      ctknTyNm: '부공종', evlTrgtIntpDisplayNm: '당해업종 - 허용업종',
+    }, {
+      ctknTyNm: '주공종', evlTrgtIntpDisplayNm: '당해업종 - 허용업종',
+    }, {}, {}],
   };
-  // 국가계약법과 지방계약법의 표시 열 및 머리글 병합 범위를 비교한다.
-  for (const [lcrtTyCd, focusSpan] of [['계040001', 5], ['계040002', 3]]) {
+  // 국가·지방·기타 계약법마다 표시 열과 병합 범위를 확인한다.
+  for (const [lcrtTyCd, focusSpan] of [['계040001', 5], ['계040002', 3], ['계040003', 3]]) {
+    // 계약법만 바꿔 같은 행으로 구성한 평가대상 주력분야 표를 찾는다.
     const section = getNoticeDisplay({
       ...payload, dmItemMap: { ...payload.dmItemMap, lcrtTyCd },
     }, { construction: {} }, () => undefined)
       .find(({ title }) => title === '평가대상 주력분야');
+    // 섹션이 생성되었는지 확인하고 머리글과 본문을 함께 렌더링한다.
     assert.ok(section);
     const markup = await renderMarkup(createElement(NoticeTable, {
       title: section.title, columns: section.columns, rows: section.rows,
@@ -207,13 +294,31 @@ test('공사 평가대상 주력분야는 계약법별 표시 열에 맞춰 머�
     assert.match(markup, /<th[^>]*rowSpan="2"[^>]*>No<\/th>/i);
     assert.match(markup, /<th[^>]*colSpan="2"[^>]*>평가대상 업종<\/th>/i);
     assert.match(markup, new RegExp(`<th[^>]*colSpan="${focusSpan}"[^>]*>평가대상 주력분야</th>`, 'i'));
-    // 국가계약법에서만 추정금액과 부가가치세 열을 표시한다.
+    // 국가계약법에서는 빈 부가가치세 열까지 유지하고 다른 계약법에서는 두 금액 열을 숨긴다.
     if (lcrtTyCd === '계040001') {
       assert.match(markup, />추정금액<\/th>/);
       assert.match(markup, />부가가치세<\/th>/);
     } else {
       assert.doesNotMatch(markup, />추정금액<\/th>|>부가가치세<\/th>/);
     }
+    // 공통 금액 열과 종합공사의 상호시장 허용업종 머리글을 확인한다.
     assert.match(markup, />추정가격<\/th>/);
+    assert.match(markup, />당해업종-상호시장허용업종<\/th>/);
+    // 본문에서 첫 두 행의 구분과 업종만 병합하고 다른 그룹이나 빈 셀은 병합하지 않는다.
+    const body = markup.split('<tbody>')[1];
+    assert.equal(body.match(/rowSpan="2"/gi)?.length, 2);
+    assert.equal(body.match(/>당해업종 - 허용업종<\/div><\/td>/g)?.length, 3);
+    assert.doesNotMatch(body, /rowSpan="0"|rowSpan="[3-9]"/i);
+    // 병합 뒤에도 각 행의 순번과 숫자 표시가 유지되는지 확인한다.
+    assert.match(body, /<td[^>]*>6<\/td>/);
+    assert.match(body, /text-right"><div[^>]*>100,000<\/div><\/td>/);
+    assert.match(body, /text-right"><div[^>]*>12\.3<\/div><\/td>/);
   }
+  // 시설물유지관리는 원본 표시명이 없는 행에서 허용업종만 사용한다.
+  const maintenance = getNoticeDisplay({
+    ...payload, dmItemMap: { ...payload.dmItemMap, cbsarSeCd: '건060003' },
+  }, { construction: {} }, () => undefined).find(({ title }) => title === '평가대상 주력분야');
+  assert.equal(maintenance.columns[1], '전문업종');
+  assert.equal(maintenance.rows[0][1].value, '허용업종');
+  assert.equal(maintenance.rows[1][1].value, '당해업종 - 허용업종');
 });

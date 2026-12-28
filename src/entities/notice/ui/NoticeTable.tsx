@@ -12,6 +12,10 @@ type NoticeTableCell = {
   href?: string;
   /** 순번을 제외한 데이터 열의 병합 범위다. */
   colSpan?: number;
+  /** 첫 셀의 세로 병합 길이. 앞 행에 포함되는 셀은 0으로 표시한다. */
+  rowSpan?: number;
+  /** 금액이나 비율처럼 오른쪽에 정렬하는 표시값인지 나타낸다. */
+  alignRight?: boolean;
   /** 별도 서식이 필요한 셀에 사용할 화면 내용이다. */
   content?: ReactNode;
 };
@@ -91,9 +95,14 @@ export function NoticeTable({ title, columns, rows }: {
           {rows.map((row, index) => (
             <tr key={index} className="border-t align-top">
               <td className="min-w-20 px-3 py-2">{index + 1}</td>
-              {/* 별도 금액 서식과 기존 상세보기 버튼, 링크, 일반 표시값을 출력한다. */}
-              {row.map(({ value, href, colSpan, content }, column) => (
-                <td key={columns[column]} colSpan={colSpan} className="min-w-20 px-3 py-2">
+              {/* 앞 행에 병합된 셀은 생략하고 나머지는 원래 열 위치와 표시 방식을 유지한다. */}
+              {row.map(({ value, href, colSpan, rowSpan, alignRight, content }, column) => rowSpan === 0 ? null : (
+                <td
+                  key={columns[column]}
+                  colSpan={colSpan}
+                  rowSpan={rowSpan}
+                  className={alignRight ? "min-w-20 px-3 py-2 text-right" : "min-w-20 px-3 py-2"}
+                >
                   {content ?? (
                     title === "기초금액공개" && columns[column] === "상세보기" && value === "기초금액조회" ? (
                       <BaseAmountButton />

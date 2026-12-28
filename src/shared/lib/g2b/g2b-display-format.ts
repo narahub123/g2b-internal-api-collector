@@ -3,6 +3,8 @@ import { formatG2bPhone } from "../g2b-phone";
 /** 숫자 표시에 사용하는 자릿수별 포맷터. */
 const numberFormats = {
   0: new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 0 }),
+  // 주력분야 표의 평가비율에는 소수 첫째 자리까지 표시한다.
+  1: new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 1 }),
   2: new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 2 }),
   3: new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 3 }),
 };
@@ -15,7 +17,7 @@ const numberFormats = {
  */
 export function formatG2bDisplayNumber(
   value: string,
-  maximumFractionDigits: 0 | 2 | 3,
+  maximumFractionDigits: keyof typeof numberFormats,
 ): string {
   const amount = value.trim();
   // 큰 금액의 정밀도를 보존하도록 Number로 변환하지 않고 문자열을 전달한다.

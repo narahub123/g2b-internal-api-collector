@@ -1,6 +1,6 @@
 import { formatG2bPhone } from "@/shared/lib/g2b-phone";
-import { formatG2bDisplayDateTime } from "@/shared/lib/g2b/g2b-display-format";
-import { constructionSpecificationFiles } from "./construction-specifications";
+import { formatG2bDisplayDateTime, formatG2bDisplayNumber } from "@/shared/lib/g2b/g2b-display-format";
+import { canLoadBidWritingProgram, constructionSpecificationFiles } from "./construction-specifications";
 import { originalNoticeHref } from "./notice-detail";
 import { agreementNoticeText, inlineRestrictionFields } from "./notice-inline-display";
 import type { Notice } from "./types";
@@ -16,6 +16,51 @@ export const constructionSectionOrder = [
 
 // 공고 상세에서 사용 중인 필드·표 변환을 공사 표시에도 동일하게 적용한다.
 type DisplayHelpers = Pick<typeof import("./notice-display"), "fields" | "table" | "record" | "displayValue">;
+
+/**
+ * 원본 그리드에서 병합할 수 있는 두 업종 열의 연속 행을 찾고 병합 범위를 셀에 기록한다.
+ * @param rows 원본 순서로 정렬된 표시 행. 앞의 두 셀은 구분과 평가대상 업종이다.
+ * @param columns 표시 순서에 맞춘 원본 필드 키와 열 제목.
+ * @returns 기존 표시값에 병합 범위와 숫자 정렬을 더한 행.
+ */
+function getFocusTableRows(
+  rows: ReturnType<DisplayHelpers["table"]>["rows"],
+  columns: readonly (readonly [string, string])[],
+) {
+  // 표시값을 복사해 공용 표의 반환값을 보존하고 금액과 평가비율을 오른쪽에 정렬한다.
+  const displayRows = rows.map((row) => row.map((cell, index) => ({
+    ...cell,
+    rowSpan: undefined as number | undefined,
+    alignRight: ["prspAmt", "prspPrce", "vatAmt", "evlRt"].includes(columns[index][0]),
+  })));
+
+  // 구분과 평가대상 업종만 대상으로 삼고 나머지 열은 각 행의 값을 표시한다.
+  for (const column of [0, 1]) {
+    // 현재 연속 그룹의 첫 행을 기억해 이후 행이 포함될 때 병합 길이를 갱신한다.
+    let start = 0;
+    // 첫 행 이후부터 앞 행과 비교해 연속 그룹의 경계를 찾는다.
+    for (let index = 1; index < displayRows.length; index += 1) {
+      // 병합 후보 셀과 직전 행의 같은 열을 가져온다.
+      const row = displayRows[index];
+      const previous = displayRows[index - 1];
+      const cell = row[column];
+      // 같은 업종명도 구분이 바뀌면 다음 그룹에서 다시 표시한다.
+      const sameGroup = column === 0 || row[0].value === previous[0].value;
+      // 빈 셀이나 다른 값은 독립 셀로 유지하고 이후 병합의 시작점으로 삼는다.
+      if (!sameGroup || cell.value === undefined || cell.value !== previous[column].value) {
+        // 다음 행이 같은 값을 가지면 이 행부터 병합한다.
+        start = index;
+        continue;
+      }
+      // 그룹의 첫 셀이 현재 행까지 차지하도록 늘리고 현재 셀은 렌더링에서 제외한다.
+      displayRows[start][column].rowSpan = index - start + 1;
+      cell.rowSpan = 0;
+    }
+  }
+
+  // 순번과 각 행의 나머지 데이터는 공용 테이블이 기존 순서로 표시한다.
+  return displayRows;
+}
 
 /**
  * 공사 화면에서 일반 공고와 다르게 표시하는 항목을 구성한다.
@@ -88,16 +133,31 @@ export function getConstructionNoticeSections(payload: Notice["payload"], docume
   // 주공종 행을 제외하고 남은 배열의 순서를 유지한다.
   const subTrades = Array.isArray(payload.dmItemList4) ? payload.dmItemList4.map(record)
     .filter((row) => !detail.mindCd || row.subIntpCd !== detail.mindCd) : [];
-  // 원본 주력분야 화면에서 가공하는 전문업종 이름과 국가계약법 전용 열을 복원한다.
+  // 주력분야 평가 대상 공고만 원본 행 순서로 업종명과 평가비율을 준비한다.
   const focus = mainFields && Array.isArray(payload.dlEvlMfrcFldL) ? payload.dlEvlMfrcFldL.map((value) => {
-    // 공사 분류에 따라 상호시장 허용업종을 합치거나 단독으로 표시한다.
+    // 공통 변환으로 원본 행에서 공사 분류별 대체 이름에 필요한 필드를 읽는다.
     const row = record(value);
-    const industry = detail.cbsarSeCd === "건060001" ? [row.intpNm, row.mtmkPrmsIntpNm].filter(Boolean).join(" - ")
+    // 원본 표시명이 비면 종합공사는 두 이름을 연결하고 시설물유지관리는 허용업종을 사용한다.
+    const industry = detail.cbsarSeCd === "건060001" ? [row.intpNm, row.mtmkPrmsIntpNm].map(displayValue).filter(Boolean).join(" - ")
       : detail.cbsarSeCd === "건060003" ? row.mtmkPrmsIntpNm : row.intpNm;
-    // 계약법에 따라 숨긴 금액은 공용 표에서 열을 만들지 않도록 표시값을 제거한다.
-    return { ...row, evlTrgtIntpDisplayNm: row.evlTrgtIntpDisplayNm || industry,
-      prspAmt: national ? row.prspAmt : undefined, vatAmt: national ? row.vatAmt : undefined };
+    // 비율을 원본 그리드에서 사용하는 최대 소수 한 자리의 표시값으로 바꾼다.
+    const rate = displayValue(row.evlRt);
+    // 표시용 복사본에만 대체 이름과 서식을 반영한다.
+    return { ...row, evlTrgtIntpDisplayNm: displayValue(row.evlTrgtIntpDisplayNm) ?? industry,
+      evlRt: rate === undefined ? undefined : formatG2bDisplayNumber(rate, 1) };
   }) : [];
+  // 상호시장 진출이 허용된 종합공사는 원본의 별도 업종 머리글을 사용한다.
+  const industryLabel = detail.cbsarConmAdncPsbltyYn === "Y" && detail.cbsarSeCd === "건060001"
+    ? "당해업종-상호시장허용업종" : "전문업종";
+  // 원본 열 순서를 유지하며 추정금액과 부가가치세는 국가계약법에서만 포함한다.
+  const focusColumns = [
+    ["ctknTyNm", "구분"], ["evlTrgtIntpDisplayNm", industryLabel], ["intpMfldNm", "주력분야"],
+    ["prspAmt", "추정금액"], ["prspPrce", "추정가격"], ["vatAmt", "부가가치세"], ["evlRt", "평가비율"],
+  ] as const;
+  // 계약법에 맞춰 선택한 열은 전체 행에 값이 없어도 머리글과 빈 셀을 표시한다.
+  const visibleFocusColumns = focusColumns.filter(([key]) => national || (key !== "prspAmt" && key !== "vatAmt"));
+  // 공용 표 변환으로 행과 표시값을 구성하고 기존 순번만 있는 행도 유지한다.
+  const focusTable = table("평가대상 주력분야", focus, visibleFocusColumns, undefined, undefined, true, true);
   // 공사 상세의 수요기관 목록은 일반 상세와 다른 배열을 사용한다.
   const contacts = payload.dmItemList3;
   // 공고 담당자 연락처에 기존 전화번호 표시 규칙을 적용한다.
@@ -127,10 +187,10 @@ export function getConstructionNoticeSections(payload: Notice["payload"], docume
         ["prqdcRcptElctHdwrSeNm", "실적심사신청서"], ["samePrceBidAtmtDrawYnNm", "동가입찰낙찰자 자동추첨프로그램"],
         ["pbancBfssPlacNm", "현장설명장소"], ["pbancBfssDt", "현장설명일시"],
       ]),
-      ...(!failed && detail.prcmMthoSeCd === "조020001" && quantities.some(({ filename }) => /\.bid$/i.test(filename))
-        ? [{ label: "입찰내역작성프로그램", value: "나라장터 자료실에서 다운로드",
-          href: "https://www.g2b.go.kr/link/PNPE031_01/single/?bbsNo=R23AB00000128&pstNo=5" }] : []),
-      ...(!failed && quantities.length ? [{ label: "물량내역서", value: "나라장터에서 다운로드", href: originalHref }]
+      // 공용 상세가 현재 위치에 수동 조회 버튼을 렌더링하도록 표시 모델에 표시한다.
+      ...(canLoadBidWritingProgram(payload, documents)
+        ? [{ label: "입찰내역작성프로그램", value: "다운로드", bidWritingProgram: true }] : []),
+      ...(!failed && quantities.length ? [{ label: "물량내역서", value: "나라장터에서 다운로드", href: originalHref, openInNewTab: true }]
         : quantityStatus ? [{ label: "물량내역서", value: quantityStatus }] : []),
       ...specLinks,
       ...fields(combined, [
@@ -186,14 +246,11 @@ export function getConstructionNoticeSections(payload: Notice["payload"], docume
     { title: detail.scsbdMthdCd === "낙030001" ? "적격심사" : "심사", fields: fields(detail, [
       ["mindNm", "주공종"], ["mindCstrnPrnmntAmt", "주공종추정금액"], ["mindPrspPrce", "주공종추정가격(부가가치세불포함)"],
       [showTradeRate ? "intpEvlRt" : "mindVatAmt", showTradeRate ? "주공종 업종평가비율(%)" : "주공종 부가가치세(원)"],
-      ["adtnRgnCn", "가산지역(지역업체참여도)"], ["intpMfldEvlYnNm", "주력분야평가여부"],
+      ["adtnRgnCn", "가산지역(지역업체참여도)"],
     ]) },
     table("부공종", subTrades, [["subIntpCd", "부공종코드"], ["subIntpNm", "부공종"], ["subIntpEvlRt", "업종평가비율(%)"], ["subIntpPrspPrce", "추정가격(원)"]], undefined, undefined, true),
-    table("평가대상 주력분야", focus, [
-      ["ctknTyNm", "구분"],
-      ["evlTrgtIntpDisplayNm", detail.cbsarConmAdncPsbltyYn === "Y" && detail.cbsarSeCd === "건060001" ? "당해업종-상호시장허용업종" : "전문업종"],
-      ["intpMfldNm", "주력분야"], ["prspAmt", "추정금액"], ["prspPrce", "추정가격"], ["vatAmt", "부가가치세"], ["evlRt", "평가비율"],
-    ], undefined, undefined, true),
+    // 해당 표에만 원본의 본문 병합 범위와 숫자 정렬을 전달한다.
+    { ...focusTable, rows: getFocusTableRows(focusTable.rows, visibleFocusColumns) },
     { title: "공고기관 담당자정보", fields: fields({ ...detail, officer }, [
       ["pbancInstUntyGrpNm", "공고기관"], ["officer", "공고담당자"], ["bidBlffNm", "집행관"],
     ]) },
