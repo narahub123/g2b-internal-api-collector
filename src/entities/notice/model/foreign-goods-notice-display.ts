@@ -73,18 +73,48 @@ export function getForeignGoodsNoticeSections(
         ["bidDepoPayYn", "입찰서보증금 면제여부"],
       ]),
     },
-    // 중앙조달 화면의 부속서류 안내는 응답값이 아닌 고정 문구로 표시한다.
-    ...(central ? [{
+    // 원본 JS의 목록 순서와 색상을 유지하고 제출서류는 자체조달에서 숨긴다.
+    {
       title: "입찰부속서류 제출",
       fields: [
-        { label: "필수 서류 제출(미제출시 무효 입찰)", value: "입찰품목의 상세규격서(Specification)" },
-        { label: "부속 제출 서류", value: [
-          "세부견적서", "제조사증명서(해당될 경우)", "A/S계획서(해당될 경우)",
-          "입찰규격 증빙자료(입찰규격 제원이 표시된 카탈로그 등) 또는 기타요구서",
-          "공급자증명서(Supplier's Certificate)",
-        ].join("\n") },
+        {
+          value: "",
+          guidanceLines: [
+            [
+              { text: "· " },
+              {
+                text: "입찰서 제출 시 상세규격서가 첨부되지 않는 경우 입찰서 작성을 하실 수 없으며, 그 외의 부속서류 역시 입찰서 제출 시 입찰서류제출 현황 팝업화면을 통해 제출하실 수 있습니다.",
+                color: "red" as const,
+              },
+            ],
+            ...(!self ? [
+              [
+                { text: "· " },
+                {
+                  text: "필수 서류 제출(미제출시 무효 입찰)",
+                  color: "red" as const,
+                },
+              ],
+              [
+                { text: "   - 입찰품목의 상세규격서(Specification)" },
+              ],
+              [
+                { text: "· " },
+                {
+                  text: "부속 제출 서류",
+                  color: "blue" as const,
+                },
+              ],
+              [{ text: "   - 세부견적서" }],
+              [{ text: "   - 제조사증명서(해당될 경우)" }],
+              [{ text: "   - A/S계획서(해당될 경우)" }],
+              [{ text: "   - 입찰규격 증빙자료(입찰규격 제원이 표시된 카탈로그 등) 또는 기타요구서" }],
+              [{ text: "   - 공급자증명서(Supplier's Certificate)" }],
+            ] : []),
+          ],
+        },
       ],
-    }] : []),
+    },
     table("구매 대상물품", payload.dlBidPbancItemL, [
       ["bidClsfNo", "분류"], ["hskCd", "HSK번호"], ["dtlsPrnmNo", "세부품명번호"],
       ["dtlsPrnmNm", "세부품명"], ["prchsDtlItemQty", "수량"], ["frcpItemUntVal", "단위"],
