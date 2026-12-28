@@ -21,7 +21,18 @@ test('공사 업무진행 행으로 공사 전용 상세를 수집한다', async
       lcrtTyCd: '계040002', aamtInfoYn: 'N', stdCtrtMthdCd: '계030004', pnprDcsnMthoCd: '예050002', lisBidYn: 'N' },
     dmAamtMap: { bidPbancNo: key.number, bidPbancOrd: key.revision, prcmBsneSeCd: '07', aamtinfosumamt: 0 },
     // 빈 행은 제외하고 일정 순번만 있는 행은 유지할 수 있도록 서로 다른 원본 행을 제공한다.
-    dmItemList1: [{}, { ord: 42, subject: '입찰서 제출' }, { ord: 87 }],
+    dmItemList1: [
+      {},
+      {
+        ord: 42,
+        subject: '입찰서 제출',
+        prgNm: '전자입찰',
+        startDt: '2026/12/28 09:00',
+        endDt: '2026/12/29 18:00',
+        placNm: '나라장터',
+      },
+      { ord: 87 },
+    ],
     dmItemList3: [{ dmstUntyGrpNm: '수요기관' }],
     dmEtpsGrpList: [{ etpsUntyGrpNm: '표시 조건 확인용 업체' }],
   };
@@ -56,6 +67,24 @@ test('공사 업무진행 행으로 공사 전용 상세를 수집한다', async
   const scheduleTable = markup.match(/<table[^>]*aria-label="입찰진행정보"[\s\S]*?<\/table>/)?.[0];
   assert.ok(scheduleTable);
   assert.deepEqual([...scheduleTable.matchAll(/<tr[^>]*><td[^>]*>(\d+)<\/td>/g)].map(([, number]) => number), ['1', '2']);
+
+  // 입찰진행정보의 헤더는 가운데 정렬한다.
+  assert.match(scheduleTable, /<table[^>]*class="[^"]*text-center[^"]*"/);
+
+  // 첫 번째 행의 순번과 데이터 열이 원본 정렬 순서를 따르는지 확인한다.
+  const firstRow = scheduleTable.match(/<tbody[^>]*>\s*<tr[^>]*>([\s\S]*?)<\/tr>/)?.[1];
+  assert.ok(firstRow);
+
+  const cellClasses = [...firstRow.matchAll(/<td[^>]*class="([^"]*)"/g)]
+    .map(([, className]) => className);
+
+  assert.equal(cellClasses.length, 6);
+  assert.doesNotMatch(cellClasses[0], /text-left|text-right/);
+  assert.match(cellClasses[1], /text-left/);
+  assert.match(cellClasses[2], /text-left/);
+  assert.match(cellClasses[3], /text-center/);
+  assert.match(cellClasses[4], /text-center/);
+  assert.match(cellClasses[5], /text-left/);
 });
 
 /**
