@@ -271,7 +271,7 @@ export function getPublicProposalRows(
 }
 
 /**
- * 일반 공고 화면에 표시할 공개 제안요청 첨부를 고른다.
+ * 일반 공고 및 기술용역 화면에 표시할 공개 제안요청 첨부를 고른다.
  * @param payload 공고 상세 원본.
  * @param documents 제안요청 상세 원본과 공고 유형 정보.
  * @returns 접두사 제한을 적용한 화면용 공개 첨부 행.
@@ -280,7 +280,7 @@ function visibleProposalRows(payload: RecordValue, documents: Notice["documents"
   const rows = getPublicProposalRows(payload, documents);
   // 화면에서만 숨기고 공개 파일의 해석과 기존 다운로드 경로에는 영향을 주지 않는다.
   const rfpNo = proposalRfp(documents?.proposal).rfpNo;
-  return usesGeneralProposalDisplay(documents) && typeof rfpNo === "string" && /^[TR]/.test(rfpNo)
+  return (usesGeneralProposalDisplay(documents) || documents?.technicalService) && typeof rfpNo === "string" && /^[TR]/.test(rfpNo)
     ? rows.filter(({ kind }) => kind !== "긴급발주사유서" && kind !== "대기업참여제한예외사유서")
     : rows;
 }
@@ -327,11 +327,14 @@ const fieldFormats: Readonly<Record<string, G2bDisplayFormat>> = {
   // 공사 화면의 공개 시각, 공종별 금액 및 평가 비율에 동일한 표시 형식을 적용한다.
   bpfaaRlsDt: "dateTime",
   vatAmt: "integer",
-  // 기술용역 원본의 설계공모 금액, 등록 시각, 평가 배점 형식이다.
+  // 기술용역 원본의 설계공모 금액, 등록 시각, 평가 배점, 면적 및 통과기준점수 형식이다.
   dscg: "integer",
   dcct: "integer",
   dpcsPrcpRegDdlnDt: "dateTime",
   tpSoqAlptRt: "decimal",
+  cstrnBldsSqms: "decimal",
+  cstrnGfa: "decimal",
+  gttrCrtrScr1: "decimal",
   gvspAmt: "integer",
   etcAmt: "integer",
   mindCstrnPrnmntAmt: "integer",
@@ -381,7 +384,7 @@ export function fields(source: RecordValue, definitions: readonly Field[]) {
     const value = visible ? displayValue(source[key]) : undefined;
     return value === undefined
       ? []
-      : [{ label, value: key === "stbltCrtrScr" ? `${formatG2bDisplayText(value, fieldFormats[key])} 점`: formatG2bDisplayText(value, fieldFormats[key]),
+        : [{ label, value: key === "stbltCrtrScr" || key === "gttrCrtrScr1" ? `${formatG2bDisplayText(value, fieldFormats[key])} 점`: key === "tpSoqAlptRt" ? `${formatG2bDisplayText(value, fieldFormats[key])} %` : key === "cstrnBldsSqms" || key === "cstrnGfa" ? `${formatG2bDisplayText(value, fieldFormats[key])} ㎡` : formatG2bDisplayText(value, fieldFormats[key]),
         ...(key === "bidPbancNm" ? { noticeTitle: true } : {}),
         // 유형마다 라벨이 다르므로 원본 키로 현장설명일시 필드를 식별한다.
         ...(key === "pbancBfssDt" ? { briefingDateTime: true } : {}),

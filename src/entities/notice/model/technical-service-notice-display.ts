@@ -1,4 +1,4 @@
-import { agreementNoticeText, inlineRestrictionFields } from "./notice-inline-display";
+import { agreementNoticeText, getAllowedIndustriesGuidance, inlineRestrictionFields } from "./notice-inline-display";
 
 // 기술용역 원본 화면 순서로 공통 표와 전용 섹션을 배치한다.
 export const technicalServiceSectionOrder = [
@@ -65,11 +65,14 @@ export function getTechnicalServiceSections(payload: Record<string, unknown>, he
     tpSoqText: [evaluation.evlDocSbmsnElctHdwrSeNm, tp ? detail.tpSrngTrgtYnNm : detail.egnrEvlTrgtYnNm].map(displayValue).filter(Boolean).join(" / "),
   };
   // 업종 제한의 별도 상세 그리드는 원본에서 숨기고 입찰자격 안의 허용업종만 표시한다.
-  const allowedLicenses = table("투찰가능한업종", licenseLimited
-    ? (Array.isArray(payload.dmLcnsLmtPrmsIntpList) && payload.dmLcnsLmtPrmsIntpList.length
-      ? payload.dmLcnsLmtPrmsIntpList
-      : [{ lmtIntpNm: "-", bidPrmsIntpNm: standard ? "해당없음" : "공고서참조" }])
-    : undefined, [["lmtIntpNm", "제한업종"], ["bidPrmsIntpNm", "투찰가능한업종"]]);
+  const allowedLicenses = {
+    ...table("투찰가능한업종", licenseLimited
+      ? (Array.isArray(payload.dmLcnsLmtPrmsIntpList) && payload.dmLcnsLmtPrmsIntpList.length
+        ? payload.dmLcnsLmtPrmsIntpList
+        : [{ lmtIntpNm: "-", bidPrmsIntpNm: standard ? "해당없음" : "공고서참조" }])
+      : undefined, [["lmtIntpNm", "투찰가능한업종"], ["bidPrmsIntpNm", "허용업종"]]),
+    guidanceLines: licenseLimited ? getAllowedIndustriesGuidance() : undefined,
+  };
   // 금액 단위와 전화번호 등은 공용 필드 변환을 사용한다. 누락된 부가세는 원본 화면 규칙으로 계산한다.
   const vatAmt = displayValue(detail.vatAmt) === undefined ? (
     displayValue(detail.alotBgtAmt) !== undefined && displayValue(detail.prspPrce) !== undefined
@@ -143,11 +146,14 @@ export function getTechnicalServiceSections(payload: Record<string, unknown>, he
     ]) : [] },
     { title: "제안발표순서", fields: negotiated ? [
       ...fields(detail, [["evlMaagSeNm", "제안서평가기관"]]),
-      { label: "발표순서 확인", value: "평가일정 안내 이후 나라장터에서 발표 순서를 확인하거나 입찰 집행관에게 문의하시기 바랍니다." },
+      { label: "발표순서 확인", value: "", items: [
+        "계약담당공무원의 평가일정 안내 이 후 나라장터에서 제안발표 순서를 확인하시기 바랍니다.",
+        "자세한 사항은 입찰 집행관에게 문의하시기 바랍니다.",
+      ] },
       ...fields(detail, [["prplPrsntn", "제안서발표"]]),
-      ...fields({ note: "사업관리자(발표자)는 평가일 전에 나라장터 회원으로 가입해야 평가에 참여할 수 있습니다." }, [
-        ["note", "유의사항", showPresentationNote],
-      ]),
+      ...(showPresentationNote ? [{ label: "유의사항", value: "", guidanceLines: [[
+        { text: "사업관리자(발표자)는 평가일 이전까지 나라장터 회원 가입을 하여야 하며, 나라장터 회원 가입을 하지 않은 사업관리자(발표자)는 평가에 참여하실 수 없습니다.", color: "red" as const },
+      ]] }] : []),
     ] : [] },
     { title: "협상에의한 계약", fields: negotiated ? fields(negotiatedEvaluation, [
       ["evlMaagSeNm", "평가기관"], ["evlSysUtztnYnNm", "평가시스템이용여부"], ["evlPlacNm", "제안서평가장소"],
