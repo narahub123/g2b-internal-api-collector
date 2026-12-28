@@ -456,12 +456,12 @@ export async function collectNotice(
         },
       },
     ) :
-    // 기술용역 기본 상세는 기본 요청 함수와 입찰공고 헤더로 설계공모 평가결과 공개 여부를 받는다.
+    // 기술용역 기본 상세는 익명 세션과 입찰공고 헤더로 설계공모 평가결과 공개 여부를 받는다.
     technicalService ? await postG2b(
       "/pn/pnp/pnpe/TechBidPbac/selectTechAnncMngV.do",
       bidNoticeDetailSubmissionPrefix + "selectTechAnncMngV",
       { dmItemMap: { bidPbancNo: key.number, bidPbancOrd: key.revision } },
-      undefined,
+      await createG2bSession(),
       bidNoticeDetailMenu,
     ) : pagedItems ? await fetchItemNoticePages(key, methodCode, submissionPrefix + "selectItemAnncMngV") : await postG2b(
     // 공사 외의 기본 상세와 전용 제출을 구현하기 전인 하위 유형은 품목 상세를 사용한다.
