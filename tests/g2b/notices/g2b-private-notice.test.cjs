@@ -148,6 +148,60 @@ test('민간공고는 원본 조건에 따라 표시하고 빈 필드와 업무�
   assert.ok(!JSON.stringify(sections).includes('숨김 대상'));
 });
 
+test('민간 단지정보의 홈페이지는 새 탭 링크로 표시한다', async () => {
+  const { NoticeDetail } = require('../../../src/entities/notice/ui/NoticeDetail');
+
+  const render = async (homepage, organization = '민010001') =>
+    renderMarkup(await NoticeDetail({
+      notice: {
+        number: 'R26BK01827103',
+        revision: '000',
+        title: '민간 단지 공고',
+        payload: {
+          result: {
+            bidPbancMap: {
+              cvlnOrbySeCd: organization,
+              grpNm: '테스트 단지',
+              hmpgUrl: homepage,
+            },
+          },
+        },
+      },
+      links: {},
+    }));
+
+  // 프로토콜이 없는 주소와 기존 HTTP·HTTPS 주소를 검증한다.
+  for (const [homepage, href] of [
+    ['www.example.com', 'https://www.example.com/'],
+    ['https://example.com', 'https://example.com/'],
+    ['http://example.com', 'http://example.com/'],
+  ]) {
+    const html = await render(homepage);
+    const link = html.match(/<a\b[^>]*>[^<]*example\.com<\/a>/)?.[0];
+
+    assert.ok(link);
+    assert.ok(link.includes(`href="${href}"`));
+    assert.ok(link.includes('target="_blank"'));
+    assert.ok(link.includes('rel="noopener noreferrer"'));
+    assert.ok(link.endsWith(`>${homepage}</a>`));
+  }
+
+  // 빈 홈페이지는 표시하지 않는다.
+  assert.doesNotMatch(await render(''), />홈페이지</);
+
+  // 단지 공고가 아니면 단지정보를 표시하지 않는다.
+  assert.doesNotMatch(
+    await render('www.example.com', '민010005'),
+    />단지정보<|>홈페이지</,
+  );
+
+  // 웹 주소가 아닌 프로토콜은 링크로 연결하지 않는다.
+  assert.doesNotMatch(
+    await render('javascript:alert(1)'),
+    /href="javascript:/,
+  );
+});
+
 test("민간 역경매진행은 값 아래에 빨간색 안내를 표시하고 빈 필드는 숨긴다", async () => {
   const {
     NoticeDetail,

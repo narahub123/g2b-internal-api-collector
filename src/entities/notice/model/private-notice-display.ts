@@ -28,6 +28,8 @@ type Field = Cell & {
   inlineTables?: InlineNoticeTable[];
   /** 표시값 아래에 빨간색으로 표시하는 안내 문구다. */
   guidanceBelow?: string;
+  /** 외부 홈페이지를 새 탭에서 열도록 지정한다. */
+  openInNewTab?: boolean;
 };
 type Group = { title: string; fields: Field[]; nestedTable?: Table };
 type Table = {
@@ -385,26 +387,57 @@ export function getPrivateNoticeDisplay(
     // 동수가 있거나 세대수가 있으면 기존 두 값의 위치를 유지한다.
     const buildingCount = amount(detail.hsmpBldgCnt);
     // 단지 공고에는 값이 있는 면적과 규모를 기존 순서로 전달한다.
-    sections.push(
-      group("단지정보", [
-        ["단지명", detail.grpNm],
-        ["단지주소", detail.untyAddr],
-        ["연락처", formatG2bPhone(value(detail.hsmpMngOfceTlphNo))],
-        ["홈페이지", detail.hmpgUrl],
-        // 면적의 기존 표기 형식을 유지하고 값이 있을 때만 단위를 붙인다.
-        ["연면적", value(detail.hsmpSqms).trim() ? value(detail.hsmpSqms) + " ㎡" : ""],
-        ["관리비부과면적", value(detail.hsmpMgcsLevySqms).trim() ? value(detail.hsmpMgcsLevySqms) + " ㎡" : ""],
-        [
-          "세대수/동수",
-          householdCount || buildingCount ? householdCount + " / " + buildingCount : "",
-        ],
-        [
-          "난방방식",
-          code("단08PR000", detail.hsmpHeatMthoCd, detail.hsmpHeatMthoNm),
-        ],
-        ["부대및복리시설", detail.hsmpWefrFcltDtlCn],
-      ]),
-    );
+    const complex = group("단지정보", [
+      ["단지명", detail.grpNm],
+      ["단지주소", detail.untyAddr],
+      ["연락처", formatG2bPhone(value(detail.hsmpMngOfceTlphNo))],
+      ["홈페이지", detail.hmpgUrl],
+      // 면적의 기존 표기 형식을 유지하고 값이 있을 때만 단위를 붙인다.
+      [
+        "연면적",
+        value(detail.hsmpSqms).trim() ? value(detail.hsmpSqms) + " ㎡" : "",
+      ],
+      [
+        "관리비부과면적",
+        value(detail.hsmpMgcsLevySqms).trim()
+          ? value(detail.hsmpMgcsLevySqms) + " ㎡"
+          : "",
+      ],
+      [
+        "세대수/동수",
+        householdCount || buildingCount
+          ? householdCount + " / " + buildingCount
+          : "",
+      ],
+      [
+        "난방방식",
+        code("단08PR000", detail.hsmpHeatMthoCd, detail.hsmpHeatMthoNm),
+      ],
+      ["부대및복리시설", detail.hsmpWefrFcltDtlCn],
+    ]);
+
+    // 홈페이지의 원본 표시값은 유지하고 유효한 웹 주소만 새 탭으로 연결한다.
+    const homepage = complex.fields.find(({ label }) => label === "홈페이지");
+    const homepageUrl = homepage?.value.trim();
+
+    if (homepage && homepageUrl) {
+      try {
+        const url = new URL(
+          /^[a-z][a-z\d+.-]*:/i.test(homepageUrl)
+            ? homepageUrl
+            : `https://${homepageUrl}`,
+        );
+
+        if (url.protocol === "http:" || url.protocol === "https:") {
+          homepage.href = url.href;
+          homepage.openInNewTab = true;
+        }
+      } catch {
+        // 유효하지 않은 주소는 기존 문자열 표시를 유지한다.
+      }
+    }
+
+    sections.push(complex);
   }
   return sections;
 }
