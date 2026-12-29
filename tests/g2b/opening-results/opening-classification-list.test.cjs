@@ -169,7 +169,7 @@ async function verifyIncompleteList(t) {
 }
 test("반복 페이지가 오면 목록 갱신 실패를 차수별 상세 오류와 분리한다", verifyIncompleteList);
 
-/** 공고 상세의 기존 입찰진행현황 안에 첫 페이지가 있고 상세 링크가 있는지 확인한다. */
+/** 공고 상세의 초기 접힘과 개별 상세 링크에 쓰는 기존 목록 표를 확인한다. */
 async function verifyInlineList() {
   // 공고 상세의 서버 렌더러와 테스트 HTML 변환을 준비한다.
   const { NoticeDetail } = require("../../../src/entities/notice/ui/NoticeDetail");
@@ -183,7 +183,7 @@ async function verifyInlineList() {
   // 진행현황은 기존 화면 위치를 유지하는 데에만 사용한다.
   const payload = {
     dmItemMap: { ...row, bidPbancNm: "검증 공고" },
-    dlBidBasePgstL: [{ ...row, bidClsfNo: "1", bidPgstNm: "개찰제외", bidClsfYn: "Y" }],
+    dlBidBasePgstL: [{ ...row, bidClsfNo: "1", bidPgstNm: "상세조회", bidClsfYn: "Y" }],
   };
   // 실제로 저장된 한 분류만 링크가 연결되는 공고 상세를 만든다.
   const element = await NoticeDetail({
@@ -195,12 +195,25 @@ async function verifyInlineList() {
       openingResultPath: () => "/opening-results/test",
     },
   });
-  // HTML에서 현재 위치, 전체 건수, 첫 페이지 경계 및 상세 링크를 확인한다.
+  // 첫 진입에는 표 셀의 열기 버튼과 개찰결과 제목만 보인다.
   const html = await renderMarkup(element);
-  assert.match(html, /입찰진행현황[\s\S]*aria-label="개찰결과"/);
-  assert.match(html, /전체 11건/);
-  assert.match(html, /개찰 목록 항목 10번/);
-  assert.doesNotMatch(html, /개찰 목록 항목 11번/);
-  assert.match(html, /href="\/opening-results\/test#opening-000-1"/);
+  assert.match(html, /입찰진행현황[\s\S]*<td[^>]*>[\s\S]*aria-expanded="false"[^>]*>상세조회<\/button>/);
+  assert.match(html, /<button[^>]*aria-expanded="false"[^>]*>개찰결과/);
+  assert.doesNotMatch(html, /전체 11건|개찰 목록 항목 1번/);
+  // 펼친 영역에서 재사용하는 표의 첫 페이지 경계와 개별 링크를 별도로 검증한다.
+  const { createElement } = require("react");
+  const { PaginatedOpeningResultTable } = require("../../../src/entities/opening-result/ui/PaginatedOpeningResultTable");
+  const listHtml = await renderMarkup(createElement(PaginatedOpeningResultTable, {
+    table: {
+      columns: [{ key: "bidPbancNm", label: "공고명" }, { key: "bidPgstCd", label: "진행상태" }],
+      rows: openingList.map(({ raw }) => raw),
+    },
+    totalCount: 11,
+    statusLinks: ["/opening-results/test#opening-000-1"],
+  }));
+  assert.match(listHtml, /전체 11건/);
+  assert.match(listHtml, /개찰 목록 항목 10번/);
+  assert.doesNotMatch(listHtml, /개찰 목록 항목 11번/);
+  assert.match(listHtml, /href="\/opening-results\/test#opening-000-1"/);
 }
-test("공고 상세의 개찰 결과를 팝업 없이 최대 열 행과 상세 링크로 표시한다", verifyInlineList);
+test("공고 상세의 개찰결과는 처음에 접혀 있고 목록과 상세 링크는 공용 표를 유지한다", verifyInlineList);

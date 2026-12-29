@@ -27,6 +27,7 @@ import { attachmentGroup, publicAttachmentFiles } from "@/shared/model/g2b/g2b-a
 import { table } from "../model/notice-display";
 import { getMasItemTables } from "../model/mas-notice-display";
 import { NoticeTable } from "./NoticeTable";
+import { OpeningResultDisclosure, OpeningResultDisclosureButton } from "./OpeningResultDisclosure";
 import { NoticeConditionalGuidance } from "./NoticeConditionalGuidance";
 import { BaseAmountDisclosure, BaseAmountPanel } from "./BaseAmountDisclosure";
 import { BaseAmountDetail } from "./BaseAmountDetail";
@@ -631,8 +632,6 @@ export async function NoticeDetail({
   const openSections = [
     ...(showPosts ? ["공지사항"] : []),
     ...visibleSections.map(({ sectionValue }) => sectionValue),
-    // 입찰진행현황이 없는 공고에서도 저장된 개찰 목록을 처음부터 보여준다.
-    ...(hasOpeningList && !hasOpeningPosition ? ["개찰결과"] : []),
     ...(standaloneRelations ? [relatedNoticeSectionTitle] : []),
   ];
   const methodCode =
@@ -684,6 +683,26 @@ export async function NoticeDetail({
         )}
         {/* 표시가 확정된 섹션만 그리며 관련공고 주소는 기존 방식으로 조회한다. */}
         {visibleSections.map(async ({ section, title, supplemental, contracts, relatedNotices, privateNotices, fileKind, fileFailure, fields, sectionValue }) => {
+          // 진행현황 표와 개찰 목록이 함께 보이는 경우에만 셀의 상세 동작을 아코디언에 연결한다.
+          if (title === "입찰진행현황" && openingListContent && "rows" in section) {
+            // 기존 상세조회 표기가 들어 있는 진행현황 열만 바꾼다.
+            const rows = section.rows.map((row) => row.map((cell, column) => {
+              // 원본에서 상세조회를 안내한 셀인지 표시값을 기준으로 판정한다.
+              const hasDetailAction = /^상세\s*조회$/.test(decodeHTMLStrict(cell.value ?? "").trim());
+              // 진행 상태값과 다른 열의 기존 이동 링크는 그대로 표시한다.
+              if (section.columns[column] !== "진행현황" || !hasDetailAction) return cell;
+              // 이 셀의 상세조회만 같은 화면의 개찰결과를 열도록 연결한다.
+              return { ...cell, href: undefined, content: <OpeningResultDisclosureButton /> };
+            }));
+            // 표와 바로 아래 결과가 같은 열림 상태를 사용하도록 공용 영역에 배치한다.
+            return (
+              <DetailAccordionSection key={sectionValue} value={sectionValue} title={title}>
+                <OpeningResultDisclosure panel={openingListContent}>
+                  <NoticeTable {...section} rows={rows} />
+                </OpeningResultDisclosure>
+              </DetailAccordionSection>
+            );
+          }
           // 교부 파일은 교부내용과 같은 수준의 아코디언 항목에서 독립적으로 펼친다.
           if (title === finalRfpAttachmentSectionTitle && finalRfpGroup) {
             return (
@@ -999,13 +1018,6 @@ export async function NoticeDetail({
                         }))
                       : undefined}
                   />
-                  {/* 기존 입찰진행현황 위치에서 분류별 개찰결과를 펼쳐 보여준다. */}
-                  {title === "입찰진행현황" && openingListContent && (
-                    <section className="mt-4 grid gap-2" aria-label="개찰결과">
-                      <h3 className="font-medium">개찰결과</h3>
-                      {openingListContent}
-                    </section>
-                  )}
                   {/* 대상 공고의 입찰진행정보 표가 표시될 때만 표 바로 아래에 안내를 붙인다. */}
                   {title === "입찰진행정보" && section.rows.length > 0 &&
                     !isEtc && !privateResult && !notice.documents?.linkedInstitution && (
@@ -1023,7 +1035,7 @@ export async function NoticeDetail({
         })}
         {/* 입찰진행현황이 없는 공고도 현재 상세 본문에서 목록을 볼 수 있게 한다. */}
         {openingListContent && !hasOpeningPosition && (
-          <DetailAccordionSection title="개찰결과">{openingListContent}</DetailAccordionSection>
+          <OpeningResultDisclosure panel={openingListContent} />
         )}
         {/* 원본에 연관정보 영역이 없으면 제목과 함께 추가 관계를 표시한다. */}
         {standaloneRelations && (
