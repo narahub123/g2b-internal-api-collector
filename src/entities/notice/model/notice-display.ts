@@ -1045,15 +1045,15 @@ export function getNoticeDisplay(
           ["dmstcOvrsSeNm", "국제입찰구분"],
           ["grnteCrdrNm", "채권자명"],
           ["jintCtrtCmnMthoNm", "공동수급협정서 제출 및 구성방식"],
+          ["wtoBidRsnNm", "국내/국제입찰사유"],
         ]),
-        // 일반 용역 자체조달의 면허 예외 안내는 기존 일반 화면에서 표시한다.
+        // 일반용역 자체조달 및 경쟁적대화의 면허 예외 안내를 표시한다.
         ...fields({ agreementNoticeText }, [[
           "agreementNoticeText", "공동수급협정서 작성시유의사항",
           competitiveDialogue ? Boolean(detail.agrtLcnsLmtExcpYn) && detail.agrtLcnsLmtExcpYn !== "N" : detail.prcmBsneSeCd === "03" && detail.prcmMthoSeCd === "조020002" && detail.agrtLcnsLmtExcpYn === "Y",
           "공동수급협정서 작성시유의사항",
         ]]),
         ...fields(detail, [
-          ["wtoBidRsnNm", "국내/국제입찰사유"],
           ["rbidPrmsYnNm", "재입찰여부"],
           // 경쟁적대화는 동가 자동추첨 정보를 최종제안요청서 교부 후 표시한다.
           ["samePrceBidAtmtDrawYnNm", "동입찰낙찰자 자동추첨프로그램", !competitiveDialogue],
@@ -1064,14 +1064,28 @@ export function getNoticeDisplay(
           ["fctrRspbRmrkCn", "하자담보비고내용", !own && !competitiveDialogue],
           ["pbancBfssPlacNm", "현장설명회장소", showBriefing && !competitiveDialogue],
           ["pbancBfssDt", "현장설명회일시", showBriefingDate && !competitiveDialogue],
-          // 공동면허 항목은 일반용역 경쟁적대화에서만 표시한다.
+        ]),
+        // 일반용역 경쟁적대화의 공동면허 항목을 원본 표시 문구로 변환한다.
+        ...fields({
+          agrtLcnsLmtExcpYn: displayValue(detail.agrtLcnsLmtExcpYn) === undefined
+            ? undefined
+            : detail.agrtLcnsLmtExcpYn === "N"
+              ? "면허보유여부 체크함"
+              : "면허보유여부 체크안함",
+          agrtLcnsIdntTrgtYn: displayValue(detail.agrtLcnsIdntTrgtYn) === undefined
+            ? undefined
+            : detail.agrtLcnsIdntTrgtYn === "Y"
+              ? "사전확인"
+              : "확인안함",
+        }, [
           ["agrtLcnsLmtExcpYn", "공동수급협정서공동면허보유체크여부", competitiveDialogue && services],
           ["agrtLcnsIdntTrgtYn", "공동수급협정서면허사전확인여부", competitiveDialogue && services],
+        ]),
+        ...fields(detail, [
           ["bdngAntcEtpsCnt", "참여적격자수", competitiveDialogue],
           ["wtoItmltNm", "WTO 품목번호", services],
           ["sckrAplcnYnNm", "하도급지킴이 적용 여부", services && !competitiveDialogue],
         ]),
-
         // 원본 grpEtc는 표준공고문일 때만 표시
         ...fields(detail, [["pbancEtcCn", competitiveDialogue ? "공고 기타" : "공고일반기타", standard,
           competitiveDialogue ? "공고 기타" : "공고일반기타"]]),

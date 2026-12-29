@@ -296,3 +296,65 @@ test("경쟁적대화 첨부파일은 화면표시여부가 null인 파일도 �
     assert.deepEqual(getNoticeAttachmentFiles(payload, hiddenDocuments), []);
   }
 });
+
+/** 일반용역 경쟁적대화의 공동면허 항목 값 변환 및 표시 조건을 검증한다. */
+test("경쟁적대화 공동면허 항목은 원본 코드에 따라 표시 문구를 변환한다", function verifyJointLicenseFields() {
+  const cases = [
+    ["N", "Y", "면허보유여부 체크함", "사전확인"],
+    ["Y", "N", "면허보유여부 체크안함", "확인안함"],
+    ["X", "X", "면허보유여부 체크안함", "확인안함"],
+    ["", "", undefined, undefined],
+    [null, null, undefined, undefined],
+    [undefined, undefined, undefined, undefined],
+    ["N", "", "면허보유여부 체크함", undefined],
+    ["", "Y", undefined, "사전확인"],
+  ];
+
+  const licenseLabel = "공동수급협정서공동면허보유체크여부";
+  const confirmationLabel = "공동수급협정서면허사전확인여부";
+
+  // 일반용역 경쟁적대화의 값 변환과 빈 값 숨김을 확인한다.
+  for (const [license, confirmation, expectedLicense, expectedConfirmation] of cases) {
+    const dmItemMap = {
+      ...detail,
+      agrtLcnsLmtExcpYn: license,
+      agrtLcnsIdntTrgtYn: confirmation,
+    };
+
+    const original = { ...dmItemMap };
+    const sections = getNoticeDisplay({ dmItemMap });
+    const fields = sections.find(({ title }) => title === "공고일반").fields;
+
+    assert.equal(
+      fields.find(({ label }) => label === licenseLabel)?.value,
+      expectedLicense,
+    );
+    assert.equal(
+      fields.find(({ label }) => label === confirmationLabel)?.value,
+      expectedConfirmation,
+    );
+
+    // 표시 값 변환이 원본 응답을 변경하지 않는지 확인한다.
+    assert.deepEqual(dmItemMap, original);
+  }
+
+  // 물품 경쟁적대화 및 일반공고에서는 두 항목을 표시하지 않는다.
+  for (const dmItemMap of [
+    { ...detail, prcmBsneSeCd: "01" },
+    { ...detail, scsbdMthdCd: "낙030005" },
+  ]) {
+    const sections = getNoticeDisplay({
+      dmItemMap: {
+        ...dmItemMap,
+        agrtLcnsLmtExcpYn: "N",
+        agrtLcnsIdntTrgtYn: "Y",
+      },
+    });
+
+    const fields = sections.find(({ title }) => title === "공고일반").fields;
+
+    assert.ok(fields.every(({ label }) =>
+      label !== licenseLabel && label !== confirmationLabel,
+    ));
+  }
+});

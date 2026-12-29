@@ -115,6 +115,40 @@ test('공동수급 안내는 유형별 조건에 따라 같은 원문과 줄바�
   }
 });
 
+test("일반공고와 경쟁적대화는 국내/국제입찰사유 다음에 공동수급 안내를 표시한다", async () => {
+  const scenarios = [
+    {
+      prcmBsneSeCd: "03",
+      prcmMthoSeCd: "조020002",
+    },
+    {
+      prcmBsneSeCd: "01",
+      scsbdMthdCd: "낙030008",
+    },
+    {
+      prcmBsneSeCd: "03",
+      scsbdMthdCd: "낙030008",
+    },
+  ];
+
+  for (const detail of scenarios) {
+    const html = await renderNotice({
+      dmItemMap: {
+        ...detail,
+        agrtLcnsLmtExcpYn: "Y",
+        wtoBidRsnNm: "국내입찰",
+      },
+    });
+
+    const reason = html.indexOf("국내/국제입찰사유");
+    const guidance = html.indexOf("공동수급협정서 작성시유의사항");
+
+    assert.ok(reason >= 0);
+    assert.ok(guidance >= 0);
+    assert.ok(reason < guidance);
+  }
+});
+
 /** 제한 유형의 안내와 표를 함께 접되 기존 대체 행 정책을 유지한다. */
 test('업종제한사항에 해당하는 표만 유형별로 묶고 대체 행을 유지한다', async () => {
   // 허용업종 대체 행과 시평액 실데이터가 함께 있는 공사 공고를 구성한다.
