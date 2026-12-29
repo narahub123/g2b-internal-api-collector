@@ -259,8 +259,8 @@ test("경쟁적대화 최종제안요청서 교부내용 기타는 교부 후 �
 test("경쟁적대화 첨부파일은 화면표시여부가 null인 파일도 표시한다", function verifyCompetitiveAttachments() {
   // 화면표시여부와 파일명에 따른 첨부파일 표시 조건을 재현한다.
   const attachmentList = [
-    { atchFileSqno: 1, orgnlAtchFileNm: "공고서.hwp", scrnIndtYn: "Y" },
-    { atchFileSqno: 2, orgnlAtchFileNm: "기본제안요청서.pdf", scrnIndtYn: null },
+    { atchFileSqno: 1, orgnlAtchFileNm: "공고서.hwp", scrnIndtYn: "Y", atchFileKndCd: "첨020297" },
+    { atchFileSqno: 2, orgnlAtchFileNm: "기본제안요청서.pdf", scrnIndtYn: null, atchFileKndCd: "첨020066" },
     { atchFileSqno: 3, orgnlAtchFileNm: "비공개.pdf", scrnIndtYn: "N" },
     { atchFileSqno: 4, orgnlAtchFileNm: "표시여부누락.pdf" },
     { atchFileSqno: 5, orgnlAtchFileNm: "", scrnIndtYn: null },
@@ -270,10 +270,10 @@ test("경쟁적대화 첨부파일은 화면표시여부가 null인 파일도 �
     attachments: { dlUntyAtchFileL: attachmentList },
   };
 
-  // 경쟁적대화와 일반공고의 섹션 제목 및 첨부파일 표시 조건을 비교한다.
-  for (const [method, title, excludedTitle, expected] of [
-    ["낙030008", "경쟁적대화-첨부파일", "파일첨부", ["공고서.hwp", "기본제안요청서.pdf"]],
-    ["낙030005", "파일첨부", "경쟁적대화-첨부파일", ["공고서.hwp"]],
+  // 경쟁적대화와 일반공고의 섹션 제목 및 첨부파일 표시 조건과 문서구분 명칭을 비교한다.
+  for (const [method, title, excludedTitle, expected, expectedTypes] of [
+    ["낙030008", "경쟁적대화-첨부파일", "파일첨부", ["공고서.hwp", "기본제안요청서.pdf"], ["공고서(원본)", "제안요청서"]],
+    ["낙030005", "파일첨부", "경쟁적대화-첨부파일", ["공고서.hwp"], ["공고서(원본)"]],
   ]) {
     const payload = {
       dmItemMap: { ...detail, scsbdMthdCd: method },
@@ -286,6 +286,9 @@ test("경쟁적대화 첨부파일은 화면표시여부가 null인 파일도 �
     assert.ok(sections.every((section) => section.title !== excludedTitle));
     assert.deepEqual(section.rows.map((row) => row[section.columns.indexOf("파일명")].value), expected);
     assert.deepEqual(getNoticeAttachmentFiles(payload, documents).map(({ filename }) => filename), expected);
+
+    // 경쟁적대화와 일반공고에 동일한 공통 문서구분 명칭을 적용하는지 확인한다.
+    assert.deepEqual(getNoticeAttachmentFiles(payload, documents).map(({ documentType }) => documentType), expectedTypes);
 
     // 표시 가능한 첨부파일이 없으면 첨부파일 섹션 전체를 숨긴다.
     const hiddenDocuments = {

@@ -222,13 +222,10 @@ function documentRows(documents: Notice["documents"],competitiveDialogue = false
     .map((row) => ({
       ...row,
 
-      // API의 첨부파일 종류 코드를 문서구분 명칭으로 변환한다.
+      // API의 첨부파일 종류 코드를 통일된 문서구분 명칭으로 변환한다.
       documentType:
         typeof row.atchFileKndCd === "string"
-          ? getNoticeAttachmentKindName(
-              row.atchFileKndCd,
-              Boolean(documents?.reserveAttachmentNotice),
-            )
+          ? getNoticeAttachmentKindName(row.atchFileKndCd)
           : undefined,
 
       // API 원본 fileSz는 보존하고 표시용 문자열만 추가한다.

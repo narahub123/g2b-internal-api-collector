@@ -115,6 +115,11 @@ test("비축 내자·외자를 전용 수집하고 물품·첨부·연관공고�
       assert.deepEqual(getRelatedNoticeKeys(notice.payload), [relatedKey]);
       const [file] = getNoticeAttachmentFiles(notice.payload, notice.documents);
       assert.equal(file.documentType, "공고서(원본)");
+      // 파일첨부 안내가 없어도 동일한 문서구분 명칭을 표시한다.
+      const [fileWithoutNotice] = getNoticeAttachmentFiles(notice.payload, {
+        ...notice.documents, reserveAttachmentNotice: undefined,
+      });
+      assert.equal(fileWithoutNotice.documentType, "공고서(원본)");
       // 공통 다운로드 주소의 경로와 비축 업무코드를 검증한다.
       const download = new URL(file.href);
       assert.match(download.pathname, /\/downloadFile\.do$/);

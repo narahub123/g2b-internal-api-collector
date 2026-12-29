@@ -287,7 +287,7 @@ test("민간 역경매진행은 값 아래에 빨간색 안내를 표시하고 �
   assert.doesNotMatch(normal, /※ 업체투찰가능금액=/);
 });
 
-test('민간 첨부의 저장된 코드표가 없어도 누리장터 문서구분을 표시한다', async () => {
+test('민간 첨부는 적용일 및 저장된 코드표와 관계없이 공통 문서구분을 표시한다', async () => {
   const { getPrivateNoticeAttachmentFiles } = require('../../../src/entities/notice/model/private-notice-display');
   const group = '11e81849-11c5-4dfb-92a9-4d73f48e5a47';
   const notice = {
@@ -296,14 +296,52 @@ test('민간 첨부의 저장된 코드표가 없어도 누리장터 문서구�
       bidPbancMap: { untyAtchFileNo: group },
       bidBsneCndtCrtrCdMap: { bsneCndt1Val: '20000101000000' },
     } },
-    documents: { attachments: { dlUntyAtchFileL: ['첨020297', '첨020417', '첨020033', '첨020109'].map((code, index) => ({
+    documents: { attachments: { dlUntyAtchFileL: ['첨020297', '첨020417', '첨020033', '첨020066', '첨020298', '첨020299', '첨020300', '첨020301', '첨020329', '첨020330', '첨020109'].map((code, index) => ({
       untyAtchFileNo: group, orgnlAtchFileNm: '첨부.pdf', atchFileSqno: index + 1, atchFileKndCd: code, scrnIndtYn: 'Y',
     })) } },
   };
-  assert.deepEqual(getPrivateNoticeAttachmentFiles(notice).map((file) => file.documentType),
-    ['공고서(원본)', '공고서(변환본)', '규격서', '기타문서']);
-  notice.privateCodeNames = { 첨02NN005: { 첨020109: '기타문서' }, '첨02NN005:supplement': { 첨020109: '' } };
-  assert.equal(getPrivateNoticeAttachmentFiles(notice)[3].documentType, '기타문서');
+  const expected = ['공고서(원본)', '공고서(변환본)', '규격서', '제안요청서', '내역서', '영문요약서', '과업지시서', '설계지침서', '최종제안요청서 교부안내서', '최종제안요청서', '기타'];
+  assert.deepEqual(getPrivateNoticeAttachmentFiles(notice).map((file) => file.documentType), expected);
+
+  notice.privateCodeNames = { 첨02NN005: { 첨020297: '공고서', 첨020109: '기타문서' } };
+  assert.deepEqual(getPrivateNoticeAttachmentFiles(notice).map((file) => file.documentType), expected);
+
+  notice.privateCodeNames = { 첨02NN005: { 첨020297: '공고서', 첨020109: '기타문서' }, '첨02NN005:supplement': { 첨020297: '', 첨020109: '' } };
+  assert.deepEqual(getPrivateNoticeAttachmentFiles(notice).map((file) => file.documentType), expected);
+
+  notice.privateCodeNames = { 첨02NN005: { 첨020297: '공고서', 첨020109: '기타문서' }, '첨02NN005:supplement': { 첨020297: '공고서(원본)', 첨020109: '기타' } };
+  assert.deepEqual(getPrivateNoticeAttachmentFiles(notice).map((file) => file.documentType), expected);
+
+  notice.payload.result.bidBsneCndtCrtrCdMap.bsneCndt1Val = '29990101000000';
+  assert.deepEqual(getPrivateNoticeAttachmentFiles(notice).map((file) => file.documentType), expected);
+
+  notice.payload.result.bidBsneCndtCrtrCdMap.bsneCndt1Val = '';
+  assert.deepEqual(getPrivateNoticeAttachmentFiles(notice).map((file) => file.documentType), expected);
+});
+
+test('민간 첨부의 공통 매핑에 없는 문서구분은 기존 코드표의 명칭을 표시한다', async () => {
+  const { getPrivateNoticeAttachmentFiles } = require('../../../src/entities/notice/model/private-notice-display');
+  const group = '11e81849-11c5-4dfb-92a9-4d73f48e5a47';
+  const notice = {
+    number: 'R26BK01830344', revision: '000',
+    payload: { result: {
+      bidPbancMap: { untyAtchFileNo: group },
+      bidBsneCndtCrtrCdMap: { bsneCndt1Val: '20000101000000' },
+    } },
+    documents: { attachments: { dlUntyAtchFileL: [{
+      untyAtchFileNo: group, orgnlAtchFileNm: '첨부.pdf', atchFileSqno: 1, atchFileKndCd: '첨029999', scrnIndtYn: 'Y',
+    }] } },
+  };
+  assert.equal(getPrivateNoticeAttachmentFiles(notice)[0].documentType, undefined);
+
+  notice.privateCodeNames = { 첨02NN005: { 첨029999: '기본명칭' } };
+  assert.equal(getPrivateNoticeAttachmentFiles(notice)[0].documentType, '기본명칭');
+
+  notice.privateCodeNames = { 첨02NN005: { 첨029999: '기본명칭' }, '첨02NN005:supplement': { 첨029999: '보충명칭' } };
+  assert.equal(getPrivateNoticeAttachmentFiles(notice)[0].documentType, '보충명칭');
+
+  notice.payload.result.bidBsneCndtCrtrCdMap.bsneCndt1Val = '29990101000000';
+  assert.equal(getPrivateNoticeAttachmentFiles(notice)[0].documentType, '기본명칭');
 });
 
 /**
