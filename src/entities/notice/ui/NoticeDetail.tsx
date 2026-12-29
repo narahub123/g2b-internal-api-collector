@@ -109,7 +109,7 @@ type NoticeDetailField = {
   accordionTitle?: string;
   /** 현재 공사 공고에서 자료실 프로그램을 수동으로 조회하는 필드다. */
   bidWritingProgram?: boolean;
-  /** 공고일반에서 상단 제목과 같은 상태 문구를 표시하는 원본 공고명이다. */
+  /** 공고일반과 MAS 구매공고에서 상단 제목과 같은 상태 문구를 표시하는 원본 공고명이다. */
   noticeTitle?: boolean;
   /** 참가조회 버튼을 값 옆에 둘 수 있는 원본 현장설명일시 필드다. */
   briefingDateTime?: boolean;
@@ -379,7 +379,7 @@ export async function NoticeDetail({
   const proposalPdfBySeq = new Map(proposalFiles.map((file) => [file.seq,
     file.attachmentSeq ? previewLookup?.("proposal", file.attachmentGroup, file.attachmentSeq) : undefined,
   ]));
-  // 상단 제목과 공고일반이 상태 순서와 빨간색 표시를 함께 사용하며, 기타 공고는 굵게 표시한다.
+  // 상단 제목과 공고일반 및 MAS 구매공고가 상태 순서와 빨간색 표시를 함께 사용하며, 기타 공고는 굵게 표시한다.
   const titleHighlights = getNoticeTitleHighlights(notice);
   // 상태가 없으면 제목에 보조 요소를 넣지 않고 공고명 본문만 표시한다.
   const titleSuffix = titleHighlights.length ? titleHighlights.map((label) => (
@@ -740,7 +740,13 @@ export async function NoticeDetail({
                               <NoticeValue value={value}
                                 masGuidance={notice.documents?.mas && (label === "협상성립" || label === "알림사항" ||
                                   label === "적격성평가(사전자격심사) 서류 제출방법")}
-                                suffix={title === "공고일반" && noticeTitle ? titleSuffix : guidance ? <span className="text-destructive"> {guidance}</span> : undefined} />
+                                suffix={
+                                  (title === "공고일반" || (notice.documents?.mas && title === "구매공고")) && noticeTitle
+                                    ? titleSuffix
+                                    : guidance
+                                      ? <span className="text-destructive"> {guidance}</span>
+                                      : undefined
+                                } />
                             )}
                             {guidanceBelow && (<p className="mt-1 text-destructive">{guidanceBelow}</p>)}
                             {priorSpecUnavailable && <p className="text-muted-foreground">{priorSpecUnavailableMessage}</p>}
