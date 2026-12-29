@@ -31,6 +31,28 @@ test('공고 상태는 지정된 유형의 공고명과 상단 제목에서만 �
     [{ dlUntyBidPbancM: original }, { linkedInstitution: true }, []],
     [{ result: { bidPbancMap: { ...original, emrgPbancYnLtrs: '긴급' } } }, undefined, []],
   ];
+  // 리스 내자·외자·일반용역의 두 공고명 위치에서 상태 강조를 검증한다.
+  for (const code of ['10', '11', '14']) {
+    for (const emergency of ['Y', 'N']) {
+      for (const last of ['Y', 'N', 'X', '', null, undefined]) {
+        cases.push([
+          {
+            dlBidPbancM: {
+              ...original,
+              prcmBsneSeCd: code,
+              emrgPbancYn: emergency,
+              lastPbancYn: last,
+            },
+          },
+          { lease: true },
+          [
+            ...(emergency === 'Y' ? [urgent] : []),
+            ...(last !== 'Y' ? [nonFinal] : []),
+          ],
+        ]);
+      }
+    }
+  }
   // 외자는 값이 비어 있으면 안내를 숨기고, 기타는 Y가 아닌 모든 경우 안내를 표시한다.
   for (const last of [undefined, null, '', ' ', 'Y']) {
     cases.push([{ dlBidPbancM: { ...original, lastPbancYn: last } }, { foreignGoods: true }, [urgent]]);

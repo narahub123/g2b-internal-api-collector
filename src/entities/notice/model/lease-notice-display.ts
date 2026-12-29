@@ -4,7 +4,7 @@ import { formatG2bPhone } from "@/shared/lib/g2b-phone";
 import type { fields, record, table } from "./notice-display";
 
 /**
- * 리스 전용 원본을 공고일반부터 입찰진행현황까지 나라장터 순서대로 구성한다.
+ * 리스 전용 원본을 시설대여(리스)공고상세부터 입찰진행현황까지 나라장터 순서대로 구성한다.
  * @param payload 상세 본문, 품목 및 진행현황을 포함한 원본 응답.
  * @param builders 공용 필드, 표 및 객체 변환 함수.
  * @param openingResultPath 조회할 수 있는 개찰결과의 내부 주소를 찾는 함수.
@@ -64,7 +64,7 @@ export function getLeaseNoticeSections(
   // 원본 화면의 섹션 및 열 순서를 사용하고 빈 표는 공통 상세에서 숨긴다.
   return [
     {
-      title: "공고일반",
+      title: "시설대여(리스)공고상세",
       fields: fields(display, [
         ["kind", "공고종류"], ["pbancPstgDt", "게시일시"],
         ["bidPbancNoOrd", "입찰공고번호"], ["usrDocNoVal", "참조번호"],

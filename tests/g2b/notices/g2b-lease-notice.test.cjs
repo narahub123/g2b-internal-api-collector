@@ -24,7 +24,7 @@ test("리스 낙찰방법은 원본값을 표시하고 세부기준은 R·T 공�
     Object.assign(payload.dlBidPbancM, {
       bidPbancNo: number, scsbdMthdNm: "최저가낙찰제", scsbdMthdDtlsNm: "최저가낙찰자",
     });
-    // 공고일반에 표시할 필드에서 낙찰방법과 세부기준을 찾는다.
+    // 시설대여(리스)공고상세에 표시할 필드에서 낙찰방법과 세부기준을 찾는다.
     const { fields } = getNoticeDisplay(payload, { lease: true }, () => undefined)[0];
     // 낙찰방법 값은 모든 접두어에서 같고 세부기준만 표시 조건을 따른다.
     assert.equal(fields.find(({ label }) => label === "낙찰방법")?.value, "최저가낙찰제");
@@ -106,6 +106,9 @@ test("리스 자체조달 상세와 부가 자료를 기존 수집 경로에서 
     /** @returns 미수집 관련공고를 뜻하는 undefined. */
     noticePath: () => undefined,
   } }));
+  // 리스 전용 상세 섹션명을 표시하고 기존 공고일반 제목은 표시하지 않는다.
+  assert.match(markup, />시설대여\(리스\)공고상세</);
+  assert.doesNotMatch(markup, />공고일반</);
   assert.match(markup, /예가/);
   assert.match(markup, /4\.405%/);
   assert.match(markup, /2026\/11\/03/);
