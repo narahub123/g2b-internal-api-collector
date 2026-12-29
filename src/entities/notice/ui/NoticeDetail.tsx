@@ -693,7 +693,13 @@ export async function NoticeDetail({
                           </div>
                         ) : accordionTitle ? (
                           <InlineAccordion title={decodeHTMLStrict(accordionTitle)}>
-                            <NoticeValue value={value} />
+                            {accordionTitle === "공동수급협정서 작성시유의사항" ? (
+                              <div className="text-destructive">
+                                <NoticeValue value={value} />
+                              </div>
+                            ) : (
+                              <NoticeValue value={value} />
+                            )}
                           </InlineAccordion>
                         ) : details ? (
                           <InlineAccordion title={decodeHTMLStrict(value)}>
