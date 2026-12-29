@@ -49,20 +49,63 @@ function saveCollectedNotice(input: NoticeQueueInput, jobId: number, onPartialFa
     const missingBaseAmount = notice.baseAmount && (notice.baseAmount.unavailable?.length ||
       notice.baseAmount.posts?.entries.some((post) => !post.body ||
         (!post.attachments && attachmentGroup(noticePostRecord(post.detail?.dlPstM).untyAtchFileNo))));
-    // 대상 단계에서 발생한 평가 조회 실패가 있을 때만 이전 평가 원본을 조회한다.
+    // 독립 평가표와 제안요청정보 내부 평가표의 조회 실패를 확인한다.
     const evaluation = documents?.evaluation;
-    // 결과 또는 개별 유형 실패를 다른 부가 자료 복구와 같은 이전 원본 조회로 처리한다.
     const evaluationFailed = evaluation?.resultFailed || evaluation?.stages.some(({ sheets }) => sheets.some(({ failed }) => failed));
-    if (assignmentFailed || evaluationFailed || documents?.masSpecificationFailed || documents?.unavailable?.length || missingPosts || missingBaseAmount || missingPrivatePosts || missingPrivateCodes ||
+
+    const proposalSheets = documents?.proposal?.evaluationSheets;
+    const proposalEvaluationFailed = Array.isArray(proposalSheets) &&
+      proposalSheets.some((sheet) => sheet?.failed === true);
+
+    if (assignmentFailed || evaluationFailed || proposalEvaluationFailed || documents?.masSpecificationFailed || documents?.unavailable?.length || missingPosts || missingBaseAmount || missingPrivatePosts || missingPrivateCodes ||
         notice.contractRequests === undefined || notice.contracts === undefined) {
       // 일시적인 문서 조회 실패 때문에 이전에 저장한 원본 목록을 잃지 않도록 한다.
       const previous = await collectionAsyncStep("저장소 이전 공고 조회", () =>
         repository.findUsableNotice(input));
+
       // 현재 조회 및 공개 조건이 유지된 실패 항목만 동일 공고의 이전 평가 원본으로 보완한다.
       if (evaluation && evaluationFailed) mergeNoticeEvaluation(evaluation, previous?.documents?.evaluation);
+
       if (documents) {
-        // 배정요청만 실패하면 같은 제안요청 번호·차수의 이전 성공 배열을 새 원본에 병합한다.
         const savedProposal = previous?.documents?.proposal;
+
+        // 동일한 제안요청의 조회 실패 평가표만 이전 성공 원본으로 보완한다.
+        const savedProposalSheets = savedProposal?.evaluationSheets;
+
+        if (
+          proposalEvaluationFailed &&
+          Array.isArray(proposalSheets) &&
+          Array.isArray(savedProposalSheets)
+        ) {
+          const current = proposalRfp(documents.proposal);
+          const saved = proposalRfp(savedProposal);
+
+          // 제안요청 번호와 차수가 모두 일치할 때만 이전 평가표를 재사용한다.
+          if (
+            current.rfpNo &&
+            current.rfpNo === saved.rfpNo &&
+            current.rfpOrd != null &&
+            /^\d{1,3}$/.test(String(current.rfpOrd)) &&
+            /^\d{1,3}$/.test(String(saved.rfpOrd)) &&
+            Number(current.rfpOrd) === Number(saved.rfpOrd)
+          ) {
+            for (const sheet of proposalSheets) {
+              if (sheet?.failed !== true) continue;
+
+              const savedSheet = savedProposalSheets.find(
+                (entry) =>
+                  entry?.code === sheet.code &&
+                  Array.isArray(entry?.detail?.dlEvstInfoL),
+              );
+
+              if (savedSheet) {
+                sheet.detail = savedSheet.detail;
+              }
+            }
+          }
+        }
+
+        // 배정요청만 실패하면 같은 제안요청 번호·차수의 이전 성공 배열을 새 원본에 병합한다.
         if (assignmentFailed && documents.proposal && Array.isArray(savedProposal?.[assignmentResultKey])) {
           const current = proposalRfp(documents.proposal);
           const saved = proposalRfp(savedProposal);

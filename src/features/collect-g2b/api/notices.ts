@@ -13,7 +13,7 @@ import { createG2bSession } from "@/shared/api/g2b/g2b-session";
 import { findMaintenance, throwIfMaintenance } from "@/shared/api/g2b/g2b-maintenance";
 import { attachmentGroup } from "@/shared/model/g2b/g2b-attachments";
 import { bidNoticeDetailMenu, bidNoticeDetailSubmissionPrefix, postG2b, G2bAccessDenied } from "./request";
-import { collectNoticeEvaluation } from "./notice-evaluation";
+import { collectNoticeEvaluation, collectEvaluationSheet } from "./notice-evaluation";
 import { collectNoticeGuidance } from "./notice-guidance";
 import { collectDocumentList, collectAttachments } from "./attachments";
 import { fetchWorkProgress } from "./work-progress";
@@ -73,24 +73,28 @@ const leaseEmptyRequestFields = [
 ] as const;
 
 /**
- * 제안요청 상세의 첨부 목록을 세션이 포함된 요청으로 조회한다.
+ * 제안요청 상세와 공개된 평가표 및 평가위원 배정요청을 조회한다.
  *
+ * @param key 공고번호와 공고차수.
  * @param rfpNo 제안요청 번호.
  * @param rfpOrd 제안요청 차수.
  * @param prcmBsneSeCd 조달 업무 구분 코드.
- * @param collectAssignment 일반 공고에서 평가위원 배정요청을 추가 조회할지 나타낸다.
- * @param recordWarning 배정요청 실패 원인을 기존 시도 기록에 전달한다.
+ * @param collectAssignment 평가위원 배정요청을 추가 조회할지 나타낸다.
+ * @param collectEvaluation 일반공고의 제안요청정보 평가표를 추가 조회할지 나타낸다.
+ * @param recordWarning 추가 조회 실패 원인을 기존 시도 기록에 전달한다.
  * @returns 제안요청 원본과 평가위원 배정요청의 실패 여부.
  */
 async function collectProposal(
+  key: NoticeKey,
   rfpNo: string,
   rfpOrd: string | number,
   prcmBsneSeCd: string,
   collectAssignment: boolean,
+  collectEvaluation: boolean,
   recordWarning?: (error: unknown) => void,
 ) {
   const request = await createG2bSession();
-  const proposal = await collectDocumentList(
+  let proposal = await collectDocumentList(
     "/pr/prp/prpc/Rfp/selectRfpDtl.do",
     submissionPrefix + "sbmRfp",
     {
@@ -98,9 +102,57 @@ async function collectProposal(
     },
     request,
   );
-  // 제안요청 첨부 응답을 유지하고 추가 조회의 성공과 실패를 구분한다.
+  // 제안요청 원본의 공개 조건에 따라 평가표와 평가위원 배정요청을 각각 조회한다.
   const rfp = proposalRfp(proposal);
-  if (!collectAssignment || !proposalEvaluationVisibility(rfp).assignment) return { proposal };
+  const visibility = proposalEvaluationVisibility(rfp);
+
+  if (collectEvaluation && visibility.evaluationTable) {
+    // 제안요청 상세 응답의 등록 건수를 사용하며 별도의 건수 조회는 하지 않는다.
+    const kinds = [
+      { code: "평010002", count: proposal.qlteEvstCnt },
+      { code: "평010001", count: proposal.qnfcEvstCnt },
+    ];
+
+    const sheets = await Promise.all(
+      kinds.map(async ({ code, count: rawCount }) => {
+        const count = Number(rawCount);
+
+        // 등록된 평가표가 있는 경우에만 상세를 조회한다.
+        if (!Number.isSafeInteger(count) || count <= 0) {
+          return { code, count: 0 };
+        }
+
+        try {
+          const detail = await collectEvaluationSheet(
+            key,
+            code,
+            "1",
+            submissionPrefix.slice(0, -1),
+            request,
+          );
+
+          return { code, count, detail };
+        } catch (error) {
+          // 개별 평가표 조회 실패가 제안요청 원본과 다른 평가표 수집을 중단하지 않도록 한다.
+          recordWarning?.(
+            collectionError(error, {
+              step: `제안요청정보 평가표 조회 (${code})`,
+            }),
+          );
+
+          return { code, count, failed: true as const };
+        }
+      }),
+    );
+
+    // 기존 독립 평가표와 구분하여 제안요청정보 내부에 저장한다.
+    proposal = {
+      ...proposal,
+      evaluationSheets: sheets,
+    };
+  }
+
+  if (!collectAssignment || !visibility.assignment) return { proposal };
 
   // 팝업 원본과 동일한 submission과 응답의 제안요청 식별자를 사용한다.
   const path = "/pr/prp/prpc/PrpsEvlAlotHopeSpfl/selectPrpsEvlAlotHopeSpflListTab.do";
@@ -564,12 +616,21 @@ export async function collectNotice(
     ? collectAttachments(group, privateSource ? "private-notice" : isEtc ? "etc-notice" : mas ? "mas-notice" : "notice", privateSource?.request)
     : undefined;
   const proposalRequest = !mas && !isEtc && !privateSource && detail.scsbdMthdCd === "낙030005" &&
-    detail.rfpNo?.trim() &&
-    /^\d{1,3}$/.test(String(detail.rfpOrd))
-    ? collectProposal(detail.rfpNo, detail.rfpOrd, detail.prcmBsneSeCd,
+  detail.rfpNo?.trim() &&
+  /^\d{1,3}$/.test(String(detail.rfpOrd))
+  ? collectProposal(
+    key,
+    detail.rfpNo,
+    detail.rfpOrd,
+    detail.prcmBsneSeCd,
+    // 기존 평가위원 배정요청 적용 범위를 유지한다.
+    !catalog && !construction && !technicalService && !foreignGoods && !lease && !reserveCode && !linkedInstitutionKey,
+    // 내부 평가표는 일반공고 물품 내자·일반용역에만 적용한다.
+    ["01", "03"].includes(detail.prcmBsneSeCd) &&
       !catalog && !construction && !technicalService && !foreignGoods && !lease && !reserveCode && !linkedInstitutionKey,
-      recordWarning)
-    : undefined;
+    recordWarning,
+  )
+  : undefined;
   // 교부 첨부는 현재 교부일시와 유효한 그룹이 확인된 경쟁적대화 공고에서만 조회한다.
   const finalRfpGroup = !mas && !catalog && !linkedInstitutionKey ? finalRfpAttachmentGroup(payload) : undefined;
   // 일반·민간 게시글은 각각 해당하는 공고 유형에서만 조회한다.

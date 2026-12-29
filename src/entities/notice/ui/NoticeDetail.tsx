@@ -325,15 +325,48 @@ export async function NoticeDetail({
   const proposalEvaluationRows: { before: number; label: string; content: ReactNode }[] = [];
   if (usesGeneralProposalDisplay(notice.documents)) {
     if (evaluation.evaluationTable) {
-      // TODO: 실제 예시 공고를 확보한 후 평가표 API 조회, 수집, 저장 및 상세 표시를 구현한다.
+      // 제안요청정보에 저장된 평가표 원본을 공통 평가표 표시 모델로 변환한다.
+      const savedSheets = proposal?.evaluationSheets;
+      const sheets = Array.isArray(savedSheets) ? savedSheets : [];
+
+      const content = evaluationContent(
+        {
+          step: "1",
+          publicResult: false,
+          sheets,
+        },
+        undefined,
+      );
+
+      // 제안요청정보의 원본 평가표 제목과 정성·정량 순서를 적용한다.
+      const proposalContent = {
+        ...content,
+        sheets: ["평010002", "평010001"].flatMap((code) => {
+          const sheet = content.sheets.find((item) => item.code === code);
+          if (!sheet) return [];
+
+          const saved = sheets.find((item) => item.code === code);
+          const name = code === "평010002"
+            ? "정성평가표"
+            : "정량평가표 및 BMT 결과";
+
+          return [{
+            ...sheet,
+            title: `${name}(${saved?.count ?? 0})`,
+          }];
+        }),
+      };
+
+      // 독립 평가표와 동일한 표 렌더러를 제안요청정보의 파일명 영역에 사용한다.
+      const field = evaluationFields(proposalContent)[0];
+
       proposalEvaluationRows.push({
         before,
-        label: "평가표",
-        content: (
-          <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="outline" size="sm" disabled>정성평가표</Button>
-            <Button type="button" variant="outline" size="sm" disabled>정량평가표 및 BMT 결과</Button>
-          </div>
+        label: "평가표 (필수제안 포함)",
+        content: field?.content ?? (
+          <span className="text-muted-foreground">
+            수집된 정보가 없습니다.
+          </span>
         ),
       });
     }
