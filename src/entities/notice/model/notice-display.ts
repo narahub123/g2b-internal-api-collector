@@ -384,7 +384,7 @@ export function fields(source: RecordValue, definitions: readonly Field[]) {
     const value = visible ? displayValue(source[key]) : undefined;
     return value === undefined
       ? []
-        : [{ label, value: key === "stbltCrtrScr" || key === "gttrCrtrScr1" ? `${formatG2bDisplayText(value, fieldFormats[key])} 점`: key === "tpSoqAlptRt" ? `${formatG2bDisplayText(value, fieldFormats[key])} %` : key === "cstrnBldsSqms" || key === "cstrnGfa" ? `${formatG2bDisplayText(value, fieldFormats[key])} ㎡` : formatG2bDisplayText(value, fieldFormats[key]),
+        : [{ label, value: key === "stbltCrtrScr" || key === "gttrCrtrScr1" ? `${formatG2bDisplayText(value, fieldFormats[key])} 점`: key === "tpSoqAlptRt" || key === "techAbltEvlRt" || key === "bidPrceEvlRt" ? `${formatG2bDisplayText(value, fieldFormats[key])} %` : key === "cstrnBldsSqms" || key === "cstrnGfa" ? `${formatG2bDisplayText(value, fieldFormats[key])} ㎡` : formatG2bDisplayText(value, fieldFormats[key]),
         ...(key === "bidPbancNm" ? { noticeTitle: true } : {}),
         // 유형마다 라벨이 다르므로 원본 키로 현장설명일시 필드를 식별한다.
         ...(key === "pbancBfssDt" ? { briefingDateTime: true } : {}),
