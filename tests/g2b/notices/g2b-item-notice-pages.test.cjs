@@ -221,6 +221,49 @@ test("별도 내부 물품 배열을 일반 배열과 독립적으로 병합하�
   assert.doesNotMatch(markup, /검증물품-10[12]/);
 });
 
+test("일반용역 자체조달 일반공고는 자체물품 사용 시에만 구매대상물품을 표시한다", () => {
+  const regular = makeRows(101, 1);
+  const internal = [
+    {
+      ...makeRows(1, 1)[0],
+      iritemClsfNm: "자체품목",
+    },
+  ];
+
+  const scenarios = [
+    ["Y", "낙030005", internal, 1],
+    ["N", "낙030005", internal, 0],
+    [undefined, "낙030005", internal, 0],
+    ["Y", "낙030005", [], 0],
+    ["Y", "낙030008", internal, 0],
+  ];
+
+  for (const [useYn, methodCode, items, expectedCount] of scenarios) {
+    const payload = {
+      dmItemMap: {
+        ...detail,
+        prcmBsneSeCd: "03",
+        prcmMthoSeCd: "조020002",
+        scsbdMthdCd: methodCode,
+        iritemClsfNoUseYn: useYn,
+      },
+      dmItemItemList: regular,
+      dmItrlItemItemList: items,
+    };
+
+    const table = getNoticeDisplay(payload).find(
+      ({ title }) => title === "구매대상물품",
+    );
+
+    assert.equal(table?.rows.length ?? 0, expectedCount);
+
+    if (expectedCount > 0) {
+      assert.match(JSON.stringify(table.rows), /자체품목/);
+      assert.doesNotMatch(JSON.stringify(table.rows), /검증물품-101/);
+    }
+  }
+});
+
 /**
  * 후속 응답의 각 식별자 오류가 실제 워커의 저장 호출 이전에 실패하는지 확인한다.
  * @param t 나라장터와 저장소 경계를 대체하는 컨텍스트.

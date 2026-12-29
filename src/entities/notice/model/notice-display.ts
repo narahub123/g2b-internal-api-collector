@@ -1279,8 +1279,8 @@ export function getNoticeDisplay(
     table("입찰진행정보", payload.dmItemList1, schedule, undefined, undefined, construction || technicalService ? "ord" : undefined),
     table(
       "구매대상물품",
-      // 일반용역 자체조달은 품목을 숨기고 경쟁적대화는 원본 품목 배열을 사용한다.
-      services && own ? undefined : internalItems && !competitiveDialogue ? payload.dmItrlItemItemList : payload.dmItemItemList,
+      // 일반용역 자체조달 일반공고는 자체물품 사용 시에만 품목을 표시한다.
+      services && own && (competitiveDialogue || !internalItems) ? undefined : internalItems && !competitiveDialogue ? payload.dmItrlItemItemList : payload.dmItemItemList,
       // 경쟁적대화 순서를 적용하고 일반 화면에는 기존 자체물품 열을 유지한다.
       competitiveDialogue ? competitiveDialogueItemColumns : internalItems
         ? [
