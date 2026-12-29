@@ -331,3 +331,37 @@ test("후속 공고번호·차수·페이지 불일치는 워커 실패로 처�
   assert.equal(save.mock.callCount(), 0);
   assert.deepEqual(await repository.find(key), before);
 });
+
+test("제조 여부는 일반용역 일반공고에 표시하고 경쟁적대화의 기존 조건을 유지한다", () => {
+  const scenarios = [
+    ["01", "낙030005", "제한없음", true],
+    ["03", "낙030005", "제한없음", true],
+    ["01", "낙030008", "제한없음", false],
+    ["03", "낙030008", "제한없음", false],
+    ["03", "낙030005", undefined, false],
+    ["03", "낙030005", "", false],
+  ];
+
+  for (const [businessCode, methodCode, value, expected] of scenarios) {
+    const payload = {
+      dmItemMap: {
+        ...detail,
+        prcmBsneSeCd: businessCode,
+        scsbdMthdCd: methodCode,
+        mnftrItemLmtYnNm: value,
+      },
+    };
+
+    const section = getNoticeDisplay(payload).find(
+      ({ title }) => title === "입찰자격",
+    );
+
+    const field = section?.fields.find(({ label }) => label === "제조 여부");
+
+    assert.equal(Boolean(field), expected);
+
+    if (expected) {
+      assert.equal(field.value, value);
+    }
+  }
+});
