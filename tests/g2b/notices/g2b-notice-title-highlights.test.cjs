@@ -20,6 +20,11 @@ test('공고 상태는 지정된 유형의 공고명과 상단 제목에서만 �
     [{ dmItemMap: { ...original, emrgPbancYn: ' \t' } }, undefined, [nonFinal]],
     [{ dmItemMap: { ...original, prcmBsneSeCd: '07' } }, { construction: {} }, [urgent, nonFinal]],
     [{ dmItemMap: { ...original, prcmBsneSeCd: '05' } }, { technicalService: true }, [urgent, nonFinal]],
+    // MAS 구매공고의 긴급공고 및 최종공고 안내를 검증한다.
+    [{ dmItemMap: original }, { mas: true }, [urgent, nonFinal]],
+    [{ dmItemMap: { ...original, lastPbancYn: 'Y' } }, { mas: true }, [urgent]],
+    [{ dmItemMap: { ...original, emrgPbancYn: 'N' } }, { mas: true }, [nonFinal]],
+    [{ dmItemMap: { ...original, emrgPbancYn: 'N', lastPbancYn: 'Y' } }, { mas: true }, []],
     [{ dlBidPbancM: { ...original, lastPbancYn: 'X' } }, { foreignGoods: true }, [urgent, nonFinal]],
     [{ dmItemMap: { ...original, prcmBsneSeCd: '02', lastPbancYn: 'X' } }, undefined, [urgent, nonFinal]],
     [{ dlUntyBidPbancM: { ...original, lastPbancYn: 'X' } }, undefined, [nonFinal]],
