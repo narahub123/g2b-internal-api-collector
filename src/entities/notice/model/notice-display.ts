@@ -21,10 +21,7 @@ import { proposalKinds } from "@/shared/model/g2b/proposal-attachment-kinds";
 import { formatAttachmentFileSize } from "@/shared/model/g2b/attachment-file-size";
 import { g2bNumber } from "@/shared/model/g2b/g2b-number";
 import type { NumberWithRevision } from "@/shared/lib/g2b/revision-route";
-import {
-  formatG2bDisplayText,
-  type G2bDisplayFormat,
-} from "@/shared/lib/g2b/g2b-display-format";
+import { formatG2bDisplayNumber, formatG2bDisplayText, type G2bDisplayFormat, } from "@/shared/lib/g2b/g2b-display-format";
 
 type RecordValue = Record<string, unknown>;
 type Column = readonly [key: string, label: string];
@@ -984,10 +981,37 @@ export function getNoticeDisplay(
     officerName && officerPhone
       ? `${officerName} ( ☎ ${officerPhone} )`
       : (officerName ?? officerPhone);
+  // 업종별 지분율의 그룹명과 금액·비율 표시를 원본 화면에 맞춘다.
+  const licenseShareRows =
+    licenseLimited && Array.isArray(payload.dmItemLmtList3)
+      ? payload.dmItemLmtList3.map((item) => {
+          const row = record(item);
+          const group = displayValue(row.lmtGupSqno);
+          const amount = displayValue(row.prspAmt);
+          const rate = displayValue(row.prspRt);
+
+          return {
+            ...row,
+            lmtGupSqno:
+              group !== undefined && /^(?:[1-9]|1\d|20)$/.test(group)
+                ? `${String.fromCharCode(64 + Number(group))}그룹`
+                : group,
+            prspAmt:
+              amount === undefined
+                ? undefined
+                : `${formatG2bDisplayNumber(amount, 0)} 원`,
+            prspRt:
+              rate === undefined
+                ? undefined
+                : `${formatG2bDisplayNumber(rate, 2)} %`,
+          };
+        })
+      : undefined;
+
   // 업종별 지분율은 투찰제한-일반 섹션에 포함되는 중첩 표다.
   const licenseShares = table(
     "업종별 지분율",
-    licenseLimited ? payload.dmItemLmtList3 : undefined,
+    licenseShareRows,
     [
       ["lmtGupSqno", "그룹"],
       ["bidLmtUntyNm", "업종"],
