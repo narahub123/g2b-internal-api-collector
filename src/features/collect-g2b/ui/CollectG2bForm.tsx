@@ -115,7 +115,8 @@ export function CollectG2bForm({ section, onCollected, onFailure }: {
       return;
     }
 
-    const body = section === "notices" ? noticeInput : section === "opening-results" ? { methodCode } : undefined;
+    // 개찰 수집 화면은 목록과 상세를 같은 공고 큐 작업에 접수한다.
+    const body = section === "notices" ? noticeInput : section === "opening-results" ? { methodCode, includeList: true } : undefined;
     setError("");
     setPending(true);
     const controller = new AbortController();

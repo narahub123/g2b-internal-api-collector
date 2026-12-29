@@ -35,7 +35,7 @@ function saveCollectedNotice(input: NoticeQueueInput, jobId: number, onPartialFa
   const { number, revision, methodCode } = input;
   return trackCollectionAttempt({ section: "notices", number, revision, methodCode }, async (recordFailure, recordSave, _recordAttachments, recordWarning) => {
     // 첨부 등록을 수집 과정에 연결하고 원본 병합은 전체 조회가 끝난 뒤 수행한다.
-    const { notice, openingReport, assignmentFailed } = await collectNotice({ number, revision }, methodCode, recordFailure, input.lookup, publishAttachments, recordWarning);
+    const { notice, openingReport, assignmentFailed } = await collectNotice({ number, revision }, methodCode, recordFailure, input.lookup, publishAttachments, recordWarning, input.opening);
     const repository = getG2bRepository();
     const documents = notice.documents;
     const isEtc = Boolean(etcNoticeDetail(notice.payload));
@@ -57,7 +57,7 @@ function saveCollectedNotice(input: NoticeQueueInput, jobId: number, onPartialFa
     const proposalEvaluationFailed = Array.isArray(proposalSheets) &&
       proposalSheets.some((sheet) => sheet?.failed === true);
 
-    if (assignmentFailed || evaluationFailed || proposalEvaluationFailed || documents?.masSpecificationFailed || documents?.unavailable?.length || missingPosts || missingBaseAmount || missingPrivatePosts || missingPrivateCodes ||
+    if (assignmentFailed || evaluationFailed || proposalEvaluationFailed || documents?.masSpecificationFailed || documents?.openingListFailed || openingReport.listSkipped || documents?.unavailable?.length || missingPosts || missingBaseAmount || missingPrivatePosts || missingPrivateCodes ||
         notice.contractRequests === undefined || notice.contracts === undefined) {
       // 일시적인 문서 조회 실패 때문에 이전에 저장한 원본 목록을 잃지 않도록 한다.
       const previous = await collectionAsyncStep("저장소 이전 공고 조회", () =>
@@ -67,6 +67,9 @@ function saveCollectedNotice(input: NoticeQueueInput, jobId: number, onPartialFa
       if (evaluation && evaluationFailed) mergeNoticeEvaluation(evaluation, previous?.documents?.evaluation);
 
       if (documents) {
+        // 목록을 조회하지 않았거나 중간에 실패하면 직전 완성본을 보존한다.
+        if (documents.openingListFailed || openingReport.listSkipped)
+          documents.openingList = previous?.documents?.openingList;
         const savedProposal = previous?.documents?.proposal;
 
         // 동일한 제안요청의 조회 실패 평가표만 이전 성공 원본으로 보완한다.
@@ -197,7 +200,8 @@ function saveCollectedNotice(input: NoticeQueueInput, jobId: number, onPartialFa
     });
     // 공고 워커 완료 시 이 시도가 저장한 원본과 대조할 정보를 전달한다.
     if (written) recordSave({ number: notice.number, collectedAt: notice.collectedAt });
-    if (input.opening && !openingReport.targetRevisions.length) {
+    // 정상 빈 목록도 조회 완료이며 목록 조회 대상이 아닌 공고만 기존 상세 없음 오류를 유지한다.
+    if (input.opening && !openingReport.targetRevisions.length && openingReport.list === undefined) {
       recordFailure(new Error("조회할 개찰결과 상세를 찾을 수 없습니다."));
     }
     // 저장 경합 여부를 전달해 첨부를 실제 저장된 원본 기준으로 고른다.
@@ -270,7 +274,8 @@ export async function executeNoticeJob({ id, input, force, executions }: NoticeJ
     };
     const related = await relatedInputs(notice);
     const openingFailure = report?.failures[0]?.error;
-    if (partial || openingFailure || (input.opening && !result.targetRevisions.length)) {
+    // 정상적으로 빈 목록을 저장한 수동 수집은 재시도 대상으로 분류하지 않는다.
+    if (partial || openingFailure || (input.opening && !result.targetRevisions.length && report?.list === undefined)) {
       const error = partial || openingFailure ? describeCollectionError(partial ?? openingFailure).message : "조회할 개찰결과 상세를 찾을 수 없습니다.";
       return { kind: "failure", error, result, related };
     }

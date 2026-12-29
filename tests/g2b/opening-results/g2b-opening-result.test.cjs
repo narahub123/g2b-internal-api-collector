@@ -426,11 +426,25 @@ test("연기공고의 HTTP 200 점검 HTML은 다른 공지 오류보다 우선�
 test("미저장 공고의 전체 수집 결과를 개찰 요청에 공유하고 차수별 성공과 실패를 반환한다", async (t) => {
   const fetchedNotices = [];
   const fetchedOpenings = [];
+  // 제외 분류 판정 뒤 실제 목록 요청을 보낸 공고번호를 추적한다.
+  const listedNotices = new Set();
   let failSecond = true;
   t.mock.method(console, "error", () => {});
   mockFetch(t, async (path, options) => {
     if (path === "/") return session();
     const input = JSON.parse(options.body);
+    // 22번 공고는 진행현황 없이 개찰 목록에서만 유찰 분류를 제공한다.
+    if (path.endsWith("/selectOnbsRsltClsfList.do")) {
+      // 익명 세션이 없는 요청은 접근권한 오류로 거부한다.
+      if (!new Headers(options.headers).get("Cookie")) return Response.json({ ErrorCode: -801 }, { status: 403 });
+      // 첫 페이지의 목록 전용 분류 다음에는 정상 빈 페이지를 반환한다.
+      const { bidPbancNo, bidPbancOrd, firstIndex } = input.dlSrchOnbsRsltClsfListInM;
+      listedNotices.add(bidPbancNo);
+      const onbsRsltClsfList = bidPbancNo === "R26BK00000022" && firstIndex === 1
+        ? [{ bidPbancNo, bidPbancOrd, bidPrgrsOrd: "003", bidClsfNo: "9", bidPgstCd: "유찰", prcmBsneSeCd: "03" }]
+        : [];
+      return success({ result: { onbsRsltClsfList } });
+    }
     if (path.endsWith("/selectItemAnncMngV.do")) {
       const { bidPbancNo, bidPbancOrd, scsbdMthdCd } = input.dmItemMap;
       if (bidPbancNo === "R26BK00000699") {
@@ -449,8 +463,9 @@ test("미저장 공고의 전체 수집 결과를 개찰 요청에 공유하고 
           relaPbancNo: "R26BK00000699-000",
         },
         dlBidBasePgstL:
-          bidPbancNo === "R26BK00000023"
-            ? []
+          ["R26BK00000022", "R26BK00000023"].includes(bidPbancNo)
+            // 제외 분류로 목록 조회를 시작하되 그 행 자체는 목록의 상세 후보에 존재하지 않는다.
+            ? [{ bidPbancNo, bidPbancOrd, bidPrgrsOrd: "000", bidClsfNo: "1", bidClsfYn: "Y" }]
             : ["001", "002"].map((bidPrgrsOrd) => ({
                 bidPbancNo,
                 bidPbancOrd,
@@ -473,7 +488,7 @@ test("미저장 공고의 전체 수집 결과를 개찰 요청에 공유하고 
     if (failSecond && detail.bidPrgrsOrd === "002")
       return new Response(null, { status: 500 });
     return success({ result: { bidPrgrs: detail } });
-  });
+  }, undefined, true);
   const requestOpening = (number, body) =>
     postOpeningResults(
       new Request("http://localhost", { method: "POST", body }),
@@ -510,17 +525,25 @@ test("미저장 공고의 전체 수집 결과를 개찰 요청에 공유하고 
   );
 
   failSecond = false;
-  assert.equal((await requestOpening("R26BK00000021")).status, 200);
+  // 관리자 목록 갱신 요청이 들어와도 저장 공고에 Y가 없으면 기존 직접 상세 경로를 유지한다.
+  assert.equal((await requestOpening("R26BK00000021", JSON.stringify({ includeList: true }))).status, 200);
   assert.equal(fetchedNotices.length, 1);
   assert.deepEqual(fetchedOpenings.slice(2).sort(), ["001", "002"]);
-  assert.equal(
-    (await acceptedJob(await requestOpening("R26BK00000022"))).status,
-    "succeeded",
-  );
+  // 진행현황 없이 목록으로 확인한 유찰 상세가 실제 저장되었는지 확인한다.
+  const fromList = await acceptedJob(await requestOpening("R26BK00000022"));
+  assert.equal(fromList.status, "succeeded");
+  assert.deepEqual(fromList.result.targetRevisions, ["003"]);
+  const savedFromList = await repository.findOpeningResult({ number: "R26BK00000022", revision: "000", openingRevision: "003" });
+  assert.equal(savedFromList?.results[0].query.classification, "9");
 
+  // 정상 빈 목록으로 수집을 마친 공고는 재시도 없이 빈 배열을 저장한다.
   const absent = await acceptedJob(await requestOpening("R26BK00000023"));
-  assert.equal(absent.status, "retry_wait");
+  assert.equal(absent.status, "succeeded");
   assert.equal(absent.result.noticeSaved, true);
+  assert.deepEqual(absent.result.targetRevisions, []);
+  assert.deepEqual((await repository.find({ number: "R26BK00000023", revision: "000" }))?.documents?.openingList, []);
+  // Y가 없던 21번 공고에서는 상세만 조회하고 목록 요청은 생성하지 않는다.
+  assert.deepEqual([...listedNotices].sort(), ["R26BK00000022", "R26BK00000023"]);
   const deferred = await acceptedJob(await requestOpening("R26BK00000024"));
   assert.equal(deferred.status, "pending");
   const result = deferred.result;

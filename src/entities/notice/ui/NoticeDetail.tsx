@@ -1,3 +1,5 @@
+import type { OpeningResult } from "@/entities/opening-result/model/opening-result";
+import { PaginatedOpeningResultTable } from "@/entities/opening-result/ui/PaginatedOpeningResultTable";
 import type { ReactNode } from "react";
 import { decodeHTMLStrict } from "entities";
 import Link from "next/link";
@@ -225,8 +227,11 @@ export async function NoticeDetail({
   renderActions,
   briefingParticipationAction,
   supplementalRelations,
+  loadOpeningResults,
 }: {
   notice: Notice;
+  // 현재 공고에서 실제로 저장한 상세 분류를 한 번에 확인하는 조회 함수다.
+  loadOpeningResults?: () => Promise<OpeningResult[]>;
   previewLookup?: AttachmentPreviewLookup;
   orderPlanNumber?: string;
   links: {
@@ -570,9 +575,64 @@ export async function NoticeDetail({
     !(notice.documents?.mas && failure.kind === "attachments") &&
     !visibleSections.some(({ fileFailure }) => fileFailure === failure));
   // 렌더링에 사용하는 항목과 같은 순서로 기본 펼침 대상을 지정한다.
+  // 완성 목록의 상태와 상세 분류를 각각 기존 공고 상세 안에서 표시한다.
+  const openingList = notice.documents?.openingList;
+  // 기존 공고와 제외 유형에는 새로운 목록 영역을 추가하지 않는다.
+  const hasOpeningList = Boolean(openingList?.length) || notice.documents?.openingListFailed === true;
+  // 입찰진행현황이 보이면 그 위치에 목록을 배치하고 해당 섹션이 없을 때만 별도 항목을 사용한다.
+  const hasOpeningPosition = visibleSections.some(({ title }) => title === "입찰진행현황");
+  // 공개 표시 열로 한정해 목록 원본 전체를 브라우저에 전달하지 않는다.
+  const openingColumns = [
+    { key: "rowNum", label: "No" },
+    { key: "bidPbancNoPbancOrd", label: "공고번호" },
+    { key: "bidPrgrsOrd", label: "재입찰번호" },
+    { key: "bidClsfNo", label: "입찰분류" },
+    { key: "bidPbancNm", label: "공고명" },
+    { key: "dmstGrpNm", label: "수요기관" },
+    { key: "onbsPrnmntDt", label: "개찰예정일시" },
+    { key: "bidPgstCd", label: "진행상태" },
+  ];
+  // 목록 행이 있는 공고에만 상세 분류 조회를 수행한다.
+  const saved = openingList?.length ? await loadOpeningResults?.() ?? [] : [];
+  // 기존 상세 레이아웃을 유지하며 결과별 주소를 만들 수 있도록 저장 키를 색인화한다.
+  const savedClassifications = new Set(saved.flatMap((result) => result.results.map(({ query }) =>
+    `${result.openingRevision}/${query.classification}`)));
+  // 공고 상세의 기존 링크 정책에 따라 이 공고의 개찰결과 주소를 구한다.
+  const openingHref = saved.length ? await links.openingResultPath(notice) : undefined;
+  // 보정이 끝난 상세 키와 실제 저장된 결과가 일치하는 목록 행에만 링크를 만든다.
+  const openingStatusLinks = openingList?.map(({ raw, detailClassification, detailUnavailable }) => {
+    // 목록의 원본 분류를 유지하면서 상세로 이동할 때만 보정 값을 사용한다.
+    const classification = detailClassification ?? String(raw.bidClsfNo);
+    // 원본 차수의 숫자 표현을 상세 저장 키와 동일하게 맞춘다.
+    const openingRevision = String(raw.bidPrgrsOrd).padStart(3, "0");
+    // 저장된 개찰 상세의 해당 차수와 분류 시작점으로 연결한다.
+    return openingHref && !detailUnavailable && savedClassifications.has(`${openingRevision}/${classification}`)
+      ? `${openingHref}#opening-${openingRevision}-${classification}` : undefined;
+  });
+  // 목록 갱신 오류가 있더라도 이전에 수집한 완성본으로 페이지 이동할 수 있게 한다.
+  const openingListContent = hasOpeningList && (
+    <div className="grid gap-2">
+      {/* 목록 갱신 실패를 정상 0건 및 이전 완성본과 구분한다. */}
+      {notice.documents?.openingListFailed && (
+        <p className="text-sm text-muted-foreground">
+          {openingList ? "개찰결과 목록을 갱신하지 못해 이전 목록을 표시합니다." : "개찰결과 목록을 가져오지 못했습니다."}
+        </p>
+      )}
+      {/* 공용 목록의 페이지 상태는 저장된 행만 이동한다. */}
+      {openingList && (
+        <PaginatedOpeningResultTable key={notice.collectedAt}
+          table={{ columns: openingColumns, rows: openingList.map(({ raw }) => Object.fromEntries(
+            openingColumns.map(({ key }) => [key, displayValue(raw[key]) ?? ""]),
+          )) }}
+          totalCount={openingList.length} statusLinks={openingStatusLinks} />
+      )}
+    </div>
+  );
   const openSections = [
     ...(showPosts ? ["공지사항"] : []),
     ...visibleSections.map(({ sectionValue }) => sectionValue),
+    // 입찰진행현황이 없는 공고에서도 저장된 개찰 목록을 처음부터 보여준다.
+    ...(hasOpeningList && !hasOpeningPosition ? ["개찰결과"] : []),
     ...(standaloneRelations ? [relatedNoticeSectionTitle] : []),
   ];
   const methodCode =
@@ -939,6 +999,13 @@ export async function NoticeDetail({
                         }))
                       : undefined}
                   />
+                  {/* 기존 입찰진행현황 위치에서 분류별 개찰결과를 펼쳐 보여준다. */}
+                  {title === "입찰진행현황" && openingListContent && (
+                    <section className="mt-4 grid gap-2" aria-label="개찰결과">
+                      <h3 className="font-medium">개찰결과</h3>
+                      {openingListContent}
+                    </section>
+                  )}
                   {/* 대상 공고의 입찰진행정보 표가 표시될 때만 표 바로 아래에 안내를 붙인다. */}
                   {title === "입찰진행정보" && section.rows.length > 0 &&
                     !isEtc && !privateResult && !notice.documents?.linkedInstitution && (
@@ -954,11 +1021,19 @@ export async function NoticeDetail({
             </DetailAccordionSection>
           );
         })}
+        {/* 입찰진행현황이 없는 공고도 현재 상세 본문에서 목록을 볼 수 있게 한다. */}
+        {openingListContent && !hasOpeningPosition && (
+          <DetailAccordionSection title="개찰결과">{openingListContent}</DetailAccordionSection>
+        )}
         {/* 원본에 연관정보 영역이 없으면 제목과 함께 추가 관계를 표시한다. */}
         {standaloneRelations && (
           <DetailAccordionSection title={relatedNoticeSectionTitle}>{standaloneRelations}</DetailAccordionSection>
         )}
       </Accordion>
+      {/* 정상 빈 목록은 빈 표를 만들지 않고 조회 완료 상태를 안내한다. */}
+      {openingList?.length === 0 && !notice.documents?.openingListFailed && (
+        <p className="text-sm text-muted-foreground">조회된 개찰결과가 없습니다.</p>
+      )}
     </article>
   );
 }

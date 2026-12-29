@@ -155,6 +155,8 @@ async function loadDetail(section: CollectionSection, { number, revision = "" }:
       // 공용 공고 상세가 공고 유형에 맞는 위치에 원본 정보와 추가 목록을 표시한다.
       return <NoticeDetail
         notice={notice}
+        // 분류 목록의 링크는 현재 공고에서 저장된 상세에만 부여한다.
+        loadOpeningResults={() => repository.listOpeningResults(key)}
         briefingParticipationAction={briefingParticipationAction}
         orderPlanNumber={orderPlanNumber}
         supplementalRelations={await supplementalRelationsFor(existingPaths)}

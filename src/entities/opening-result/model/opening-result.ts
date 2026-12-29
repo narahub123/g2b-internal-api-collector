@@ -2,6 +2,16 @@ import { g2bNumber } from "@/shared/model/g2b/g2b-number";
 import { isLeaseBusinessCode, privateNoticeBusinessCodes } from "@/shared/lib/g2b/g2b-business";
 import type { NoticeKey } from "@/entities/notice/model/types";
 
+// 목록에 저장할 공고별 한 행의 원본과 상세 조회용 분류번호다.
+export type OpeningListEntry = {
+  // 나라장터 목록 행을 수정 없이 보존한다.
+  raw: Record<string, unknown>;
+  // 원본과 다른 분류번호로 상세를 수집할 때만 지정한다.
+  detailClassification?: string;
+  // 강원랜드 보정 실패로 이 행의 상세 조회를 보류했는지 표시한다.
+  detailUnavailable?: true;
+};
+
 export type OpeningResultKey = {
   number: string;
   revision: string;
@@ -182,13 +192,13 @@ export function openingResultQuery(
 }
 
 /**
- * 공고의 진행현황 행에서 업무별 상세 맵을 사용해 개찰 조회 조건을 구성한다.
- * @param payload 공고의 식별자와 상세 진행현황을 담은 원본.
- * @param workProgress 상세 진행현황 대신 재사용할 업무진행 행. 빈 배열은 조회 대상이 없음을 뜻한다.
- * @param linkedIdentity 전용 상세 검증을 통과한 연계기관 자체번호·원본 차수와 현재 공고의 저장 키.
- * @returns 개찰차수와 분류 기준으로 중복을 제거한 조회 조건.
+ * 상세 응답 유형에 맞는 공고 맵과 진행현황 배열을 선택한다.
+ * @param payload 검증된 공고 상세 응답.
+ * @param workProgress 상세 대신 사용할 업무진행 행. 빈 배열도 우선한다.
+ * @param linkedIdentity 연계기관의 원본 및 저장 식별자.
+ * @returns 공고 식별 정보와 공통 검사에 사용할 진행현황.
  */
-export function openingResultQueries(
+function openingProgress(
   payload: Record<string, unknown>,
   workProgress?: readonly unknown[],
   linkedIdentity?: LinkedOpeningIdentity,
@@ -198,10 +208,60 @@ export function openingResultQueries(
   // 리스 전용 응답은 외자와 달리 dlBidPgstL에 개찰대상 진행현황을 제공한다.
   const rows = workProgress ?? (!payload.dmItemMap && isLeaseBusinessCode(notice?.prcmBsneSeCd)
     ? payload.dlBidPgstL : payload.dlBidBasePgstL);
+  // 누락되거나 형식이 다른 진행현황은 조회 후보가 없는 배열로 반환한다.
+  return { notice, rows: Array.isArray(rows) ? rows : [] };
+}
+
+/**
+ * 현재 공고에서 제외 표시된 유효한 개찰분류가 있는지 검사한다.
+ * @param payload 업무별 공고 원본.
+ * @param workProgress 상세 대신 사용할 업무진행 원본 행.
+ * @param linkedIdentity 연계기관의 조회 및 저장 식별자.
+ * @returns 현재 공고 소속의 유효한 Y 분류가 한 건이라도 있으면 참.
+ */
+export function hasExcludedOpeningClassification(
+  payload: Record<string, unknown>,
+  workProgress?: readonly unknown[],
+  linkedIdentity?: LinkedOpeningIdentity,
+): boolean {
+  // 기존 상세 수집과 동일한 공고 및 진행현황 출처를 확인한다.
+  const { notice, rows } = openingProgress(payload, workProgress, linkedIdentity);
+  // 공고 식별을 검증할 수 없으면 목록을 요청하지 않는다.
+  if (!notice) return false;
+  // 유효한 대상 하나가 확인되면 이후 행은 확인할 필요가 없다.
+  for (const row of rows) {
+    // 형식이 잘못된 행과 개찰제외 표시가 없는 행은 건너뛴다.
+    if (!row || typeof row !== "object" || Array.isArray(row) || row.bidClsfYn !== "Y") continue;
+    // 업무진행에는 다른 업무의 행이 섞일 수 있어 현재 공고 업무와 비교한다.
+    if (workProgress && row.prcmBsneSeCd !== notice.prcmBsneSeCd) continue;
+    // 실제 결과 상태는 목록에서 판단하므로 유찰 코드로 공통 식별자 검사만 실행한다.
+    if (openingResultQuery({ ...row, bidClsfYn: "N", bidPgstCd: "입160005" }, notice, linkedIdentity))
+      return true;
+  }
+  // 현재 공고의 제외 분류가 없으므로 기존 상세 조회 경로를 사용한다.
+  return false;
+}
+
+/**
+ * 공고의 진행현황 행에서 업무별 상세 맵을 사용해 개찰 조회 조건을 구성한다.
+ * @param payload 공고의 식별자와 상세 진행현황을 담은 원본.
+ * @param workProgress 상세 진행현황 대신 재사용할 업무진행 행. 빈 배열은 조회 대상이 없음을 뜻한다.
+ * @param linkedIdentity 전용 상세 검증을 통과한 연계기관 자체번호·원본 차수와 현재 공고의 저장 키.
+ * @param listed 공통 목록에서 검증한 행. 진행현황에서 조회 조건을 만들지 못한 분류를 보완한다.
+ * @returns 개찰차수와 분류 기준으로 중복을 제거한 조회 조건.
+ */
+export function openingResultQueries(
+  payload: Record<string, unknown>,
+  workProgress?: readonly unknown[],
+  linkedIdentity?: LinkedOpeningIdentity,
+  listed?: ReadonlyMap<string, OpeningListEntry>,
+) {
+  // 업무별 원본에서 공고 식별 정보와 진행행을 같은 기준으로 읽는다.
+  const { notice, rows } = openingProgress(payload, workProgress, linkedIdentity);
   // 같은 개찰차수와 분류가 반복될 때 한 번만 조회할 수 있게 조건을 모은다.
   const queries = new Map<string, OpeningResultQuery>();
-  // 비교할 공고 정보나 진행 목록을 받지 못한 경우 대상이 없다.
-  if (!notice || !Array.isArray(rows)) return [];
+  // 비교할 공고 정보가 없으면 진행현황과 목록의 공고 일치를 검증할 수 없다.
+  if (!notice) return [];
   // 진행 목록의 각 행에서 현재 공고에 속한 유효한 개찰 조회 조건만 수집한다.
   for (const row of rows) {
     // 진행 행 형식이 잘못된 자료는 필드 검증에 넘기지 않는다.
@@ -211,10 +271,27 @@ export function openingResultQueries(
     if (workProgress && (progress.prcmBsneSeCd !== notice.prcmBsneSeCd ||
         typeof progress.bidPgst !== "string" || !/^입160\d{3}$/.test(progress.bidPgst))) continue;
     // 원본을 보존하면서 상태 필드 이름만 기존 상세 진행현황 형식에 맞춘다.
-    const query = openingResultQuery(workProgress ? { ...progress, bidPgstCd: progress.bidPgst } : progress, notice, linkedIdentity);
-    // 검증된 조회 조건만 차수·분류별로 보존한다.
+    const normalized = workProgress ? { ...progress, bidPgstCd: progress.bidPgst } : progress;
+    // 검증된 기존 조회 조건을 차수와 분류별로 먼저 보존한다.
+    const query = openingResultQuery(normalized, notice, linkedIdentity);
     if (query)
       queries.set(`${query.openingRevision}/${query.classification}`, query);
+  }
+  // 제외된 행과 진행현황에 아예 없던 분류를 검증된 개찰 목록에서 보완한다.
+  for (const { raw } of listed?.values() ?? []) {
+    // 다른 업무구분의 목록 행은 현재 공고의 상세에 연결하지 않는다.
+    if (raw.prcmBsneSeCd !== notice.prcmBsneSeCd) continue;
+    // 목록의 상태명을 상세 조회가 지원하는 상태 코드로 변환한다.
+    const code = Object.keys(statusByCode).find((key) => statusByCode[key] === raw.bidPgstCd);
+    // 지원하지 않는 상태는 목록에만 보존한다.
+    if (!code) continue;
+    // 목록 원본을 보존하면서 공통 함수로 공고·개찰차수와 분류를 다시 검증한다.
+    const query = openingResultQuery({ ...raw, bidClsfYn: "N", bidPgstCd: code }, notice, linkedIdentity);
+    // 유효한 공고와 분류만 기존 조회 조건에 합친다.
+    if (!query) continue;
+    // 이미 상세 조회가 예정된 차수·분류에는 기존 진행현황 조건을 사용한다.
+    const id = `${query.openingRevision}/${query.classification}`;
+    if (!queries.has(id)) queries.set(id, query);
   }
   // 차수별 개찰 조회를 시작할 수 있도록 중복 제거가 끝난 조건을 반환한다.
   return [...queries.values()];

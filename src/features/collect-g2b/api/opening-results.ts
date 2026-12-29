@@ -3,6 +3,7 @@ import { getG2bRepository, waitForNoticeLookupConnection } from "@/server/g2b/re
 import {
   groupOpeningResultQueries,
   openingResultQueries,
+  hasExcludedOpeningClassification,
   resolveOpeningResultEndpoint,
   type LinkedOpeningIdentity,
   type OpeningResultEntry,
@@ -21,6 +22,9 @@ import {
   openingResultPriceFromResponse,
   selectOpeningResultNotice,
 } from "@/entities/opening-result/model/opening-result-api";
+import { fetchOpeningResultList, resolveGangwonOpeningClassifications } from "./opening-result-list";
+import type { NoticeKey } from "@/entities/notice/model/types";
+import type { OpeningListEntry } from "@/entities/opening-result/model/opening-result";
 import { createG2bSession } from "@/shared/api/g2b/g2b-session";
 import { findMaintenance, throwIfMaintenance } from "@/shared/api/g2b/g2b-maintenance";
 import { postG2b, type G2bRequest } from "./request";
@@ -119,6 +123,7 @@ async function collectOpeningNotice(
  * @param key 공고번호·공고차수·개찰차수.
  * @param queries 개찰차수에 속한 분류별 조회 조건.
  * @param force 저장 여부와 무관하게 다시 조회할지 여부.
+ * @param sharedRequest 분류 목록에서 이미 발급한 익명 세션.
  * @throws 점검 확인 시 G2bMaintenanceError, 일반 부가 조회 실패 시 AggregateError.
  * 세션 발급이나 저장소 접근이 실패하면 해당 오류를 전달한다.
  */
@@ -126,6 +131,7 @@ export async function collectOpeningResult(
   key: OpeningResultKey,
   queries: OpeningResultQuery[],
   force = false,
+  sharedRequest?: G2bRequest,
 ) {
   const repository = getG2bRepository();
   return collectOnce(
@@ -173,7 +179,8 @@ export async function collectOpeningResult(
         Boolean(priceQuery) && (force || saved?.price === undefined);
       if (!missing.length && !savedReviewTargets.length && !needsNotice && !needsPrice) return;
       return trackCollectionAttempt({ section: "opening-results", ...key, queries }, async (recordFailure, recordSave) => {
-        const request = await createG2bSession();
+        // 공고 목록을 먼저 조회한 경우 동일한 익명 세션으로 상세를 요청한다.
+        const request = sharedRequest ?? await createG2bSession();
         // 모든 대상 분류의 조회 결과를 모아 기존 부분 저장 정책에 전달한다.
         const resultPromise = Promise.allSettled(missing.map(
           /**
@@ -378,21 +385,33 @@ export type OpeningCollectionReport = {
   targetRevisions: string[];
   succeededRevisions: string[];
   failures: { revision: string; error: unknown }[];
+  // 전 페이지가 완료된 경우에만 보관할 원본 목록이다.
+  list?: OpeningListEntry[];
+  // 현재 공고에 제외된 분류가 없어 목록을 조회하지 않은 경우다.
+  listSkipped?: true;
+  // 실패 시 이전에 저장한 목록을 유지하는 데 사용한다.
+  listFailed?: true;
+  // 개찰차수와 무관한 공고 단위 목록 조회 오류다.
+  listError?: unknown;
 };
 
 /**
  * 개찰차수별 작업을 병렬 실행하고 성공과 실패를 차수 단위로 반환한다.
+ * @param groups 같은 개찰차수끼리 묶은 상세 요청 조건.
  * @param force true이면 저장된 결과도 다시 조회한다.
+ * @param request 목록과 후속 상세에 공유할 익명 세션.
+ * @returns 요청한 차수와 성공·실패 결과.
  */
 export async function collectOpeningGroups(
   groups: Map<string, OpeningResultQuery[]>,
   force = false,
+  request?: G2bRequest,
 ): Promise<OpeningCollectionReport> {
   const entries = [...groups];
   const settled = await Promise.allSettled(
     entries.map(([openingRevision, queries]) => {
       const { number, revision } = queries[0];
-      return collectOpeningResult({ number, revision, openingRevision }, queries, force);
+      return collectOpeningResult({ number, revision, openingRevision }, queries, force, request);
     }),
   );
   const targetRevisions = entries.map(([revision]) => revision);
@@ -407,17 +426,75 @@ export async function collectOpeningGroups(
 }
 
 /**
- * 공고 원본에서 개찰 조회 조건을 생성하고 아직 필요한 결과를 수집한다.
+ * 제외된 진행행이 있는 공고에서만 전체 분류 목록을 확보하여 상세 후보를 보완한다.
  * @param payload 공고 식별과 기본 진행현황을 읽을 상세 응답.
- * @param workProgress 기존 업무진행 요청으로 확보한 행. 재사용 유형에서 조회 실패 시 빈 배열을 전달한다.
+ * @param key 목록을 조회할 검증된 공고번호와 차수.
+ * @param workProgress 기존 업무진행 요청으로 확보한 선택 행.
  * @param linkedIdentity 연계기관의 검증된 조회 키와 저장 키.
- * @returns 개찰차수별 결과. 공고 저장 여부는 호출자가 결정한다.
+ * @param force 기존 상세가 있어도 다시 요청하는 수동 개찰 수집 여부.
+ * @returns 저장 가능한 목록 원본과 개찰차수별 성공 및 오류.
  */
-export function collectNoticeOpeningResults(
+export async function collectNoticeOpeningResults(
   payload: Record<string, unknown>,
+  key: NoticeKey,
   workProgress?: readonly unknown[],
   linkedIdentity?: LinkedOpeningIdentity,
-) {
-  // 기존 조회 조건과 차수별 중복 방지 흐름에 상세 또는 업무진행 행을 넘긴다.
-  return collectOpeningGroups(groupOpeningResultQueries(openingResultQueries(payload, workProgress, linkedIdentity)));
+  force = false,
+): Promise<OpeningCollectionReport> {
+  // 현재 공고의 제외 분류가 없으면 목록용 세션을 발급하지 않고 기존 상세를 바로 조회한다.
+  if (!hasExcludedOpeningClassification(payload, workProgress, linkedIdentity)) {
+    // 기존 진행현황의 상세 조회 조건과 강제 갱신 여부를 그대로 전달한다.
+    const report = await collectOpeningGroups(groupOpeningResultQueries(openingResultQueries(payload, workProgress, linkedIdentity)), force);
+    // 저장 단계에 이전 목록을 유지할 수 있도록 이번 요청의 생략을 알린다.
+    return { ...report, listSkipped: true };
+  }
+  // 목록 조회 이후에도 같은 세션을 사용할 수 있도록 참조를 유지한다.
+  let request: G2bRequest | undefined;
+  // 완료된 페이지 전체만 호출자에게 전달한다.
+  let list: OpeningListEntry[];
+  try {
+    // 공고 식별 검증 이후에 목록과 상세가 공유할 세션을 발급한다.
+    request = await createG2bSession();
+    // 연계기관은 외부 API에 자체번호와 원본 차수를 전달한다.
+    list = await fetchOpeningResultList(linkedIdentity?.source ?? key, request);
+  } catch (error) {
+    // 목록 조회 중 점검이 확인되면 후속 외부 요청을 시작하지 않는다.
+    if (findMaintenance(error)) return { targetRevisions: [], succeededRevisions: [], failures: [], listFailed: true, listError: error };
+    // 목록 오류와 독립적인 기존 상세 수집은 계속 진행한다.
+    const fallback = await collectOpeningGroups(groupOpeningResultQueries(openingResultQueries(payload, workProgress, linkedIdentity)), force, request);
+    // 이전 목록을 유지하고 실패 원인을 기록할 수 있도록 호출자에게 전달한다.
+    return { ...fallback, listFailed: true, listError: error };
+  }
+  // 진행현황과 목록의 개찰차수·분류를 대조할 색인이다.
+  const listed = new Map(list.map((entry) => [
+    `${String(entry.raw.bidPrgrsOrd).padStart(3, "0")}/${entry.raw.bidClsfNo}`, entry,
+  ]));
+  // 목록에서 확인한 제외 행과 진행현황에 없던 분류를 상세 대상에 포함한다.
+  const queries = openingResultQueries(payload, workProgress, linkedIdentity, listed);
+  // 실제 상세 조회 후보로 확인된 목록 행만 강원랜드 예외 판정에 전달한다.
+  const matchingEntries = queries.flatMap(({ openingRevision, classification }) => {
+    // 상세 요청과 동일한 개찰차수 및 분류가 있는 목록 행을 찾는다.
+    const entry = listed.get(`${openingRevision}/${classification}`);
+    // 목록에서 확인된 행만 원본 보존 방식의 분류 보정에 사용한다.
+    return entry ? [entry] : [];
+  });
+  // 상세 요청용 보정과 보류 상태만 원본 목록과 별도로 기록한다.
+  const failures = await resolveGangwonOpeningClassifications(matchingEntries, request);
+  // 예외 조회에서 점검이 확인되면 상세 작업의 추가 요청을 중단한다.
+  if (failures.some(({ error }) => findMaintenance(error))) return { targetRevisions: [], succeededRevisions: [], failures, list };
+  // 강원랜드 보정 오류가 난 상세만 보류하고 제목과 목록은 저장한다.
+  const targets = new Map<string, OpeningResultQuery>();
+  for (const query of queries) {
+    // 보정은 같은 개찰차수와 원본 분류에서만 가져온다.
+    const entry = listed.get(`${query.openingRevision}/${query.classification}`);
+    // 보정 실패 요청은 잘못된 분류의 상세로 연결될 수 있어 보류한다.
+    if (entry?.detailUnavailable) continue;
+    // 보정 후 같은 분류를 가리키는 요청은 한 번만 실행한다.
+    const classification = entry?.detailClassification ?? query.classification;
+    targets.set(`${query.openingRevision}/${classification}`, { ...query, classification });
+  }
+  // 기존 상세 수집 규칙으로 차수별 결과를 저장한다.
+  const report = await collectOpeningGroups(groupOpeningResultQueries([...targets.values()]), force, request);
+  // 목록은 상세의 부분 실패와 관계없이 별도 완성본으로 전달한다.
+  return { ...report, list, failures: [...failures, ...report.failures] };
 }

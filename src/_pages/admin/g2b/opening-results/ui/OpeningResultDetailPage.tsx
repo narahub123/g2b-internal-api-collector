@@ -7,6 +7,7 @@ import { CollectionDetailActions } from "@/_pages/admin/g2b/ui/CollectionDetailA
 import { noticePath } from "@/_pages/admin/config/routes";
 import { openingResultApiPath } from "@/features/collect-g2b/api/routes";
 import { notFound } from "next/navigation";
+import { etcNoticeDetail } from "@/entities/notice/model/notice-detail";
 import type { NoticeKey } from "@/entities/notice/model/types";
 import { getG2bRepository } from "@/server/g2b/repository";
 import { openingResultQueries } from "@/entities/opening-result/model/opening-result";
@@ -49,10 +50,13 @@ export async function OpeningResultDetailPage({
   // 현재 입찰공고에 대응하는 저장된 개찰차수별 결과를 조회한다.
   const results = await repository.listOpeningResults(key);
 
-  // 저장된 개찰결과가 없고 개찰결과를 조회할 수 있는 공고도 없으면 상세 페이지를 제공하지 않는다.
+  // 제외 유형을 판단할 때도 통합 상세의 기존 연계기관 예외를 유지한다.
+  const listApplies = notice && !notice.documents?.mas &&
+    (!etcNoticeDetail(notice.payload) || notice.documents?.linkedInstitution);
+  // 저장된 결과가 없어도 공통 목록 수집 대상 공고는 최초 수집 화면을 제공한다.
   if (
     !results.length &&
-    (!notice || !openingResultQueries(notice.payload).length)
+    (!notice || (!listApplies && !openingResultQueries(notice.payload).length))
   )
     notFound();
 
@@ -92,7 +96,7 @@ export async function OpeningResultDetailPage({
               section="opening-results"
               records={results}
             >
-              <RecollectButton endpoint={openingResultApiPath(key)} compact />
+              <RecollectButton endpoint={openingResultApiPath(key)} requestBody={{ includeList: "true" }} refreshOnError compact />
             </CollectionDetailActions>
           }
           results={results}
@@ -104,10 +108,10 @@ export async function OpeningResultDetailPage({
           {/* 현재 개찰결과의 업무구분과 미수집 상태를 표시한다. */}
           <p className="wrap-anywhere">
             개찰결과 <BusinessBadge business={header.business} />{" "}
-            <UncollectedBadge /> 이 공고의 유찰 상세를 아직 수집하지 않았습니다.
+            <UncollectedBadge /> 이 공고의 개찰결과 상세를 아직 수집하지 않았습니다.
           </p>
           {/* 해당 입찰공고 식별자를 대상으로 기존 최초 수집 동작을 제공한다. */}
-          <RecollectButton endpoint={openingResultApiPath(key)} initial />
+          <RecollectButton endpoint={openingResultApiPath(key)} requestBody={{ includeList: "true" }} refreshOnError initial />
         </div>
       )}
     </div>

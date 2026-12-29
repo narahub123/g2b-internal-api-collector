@@ -163,6 +163,8 @@ export function OpeningResultDetail({
         (section, index) => ({
           // 개찰차수·업무 분류·섹션 순서로 서로 다른 조회 결과의 렌더링 키를 구분한다.
           key: `${result.openingRevision}/${query.classification}/${index}`,
+          // 공고 내 목록에서 해당 분류의 첫 상세 섹션으로 바로 이동하는 주소다.
+          anchor: index === 0 ? `opening-${result.openingRevision}-${query.classification}` : undefined,
           // 원본 표시 데이터에서 변환한 개별 상세 섹션을 보존한다.
           section,
           // 동일 개찰차수의 가격 정보는 공고정보 필드에만 연결한다.
@@ -252,9 +254,10 @@ export function OpeningResultDetail({
       <div className="grid min-w-0 gap-3">
         {/* 개찰결과 섹션을 기존 순서대로 표시하고 각 영역을 독립적으로 펼치거나 접을 수 있도록 구성한다. */}
         {sections.map(
-          ({ key, section, priceSections, qualificationReview }) => (
+          ({ key, anchor, section, priceSections, qualificationReview }) => (
             <Accordion
               key={key}
+              id={anchor}
               type="multiple"
               defaultValue={[section.title]}
               className="min-w-0 border-t"
