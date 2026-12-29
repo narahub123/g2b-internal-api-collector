@@ -51,8 +51,8 @@ export async function collectNoticeEvaluation(
   const candidates = (competitive || (kind === "technical" && ["00115", "00119"].includes(String(detail.scsbdMthdDtlsCrtrNo))))
     ? (["1", "2"] as const) : (["1"] as const);
   // 현재 응답에서 평가시스템을 사용하는 단계만 요청 대상으로 확정한다.
-  const steps = candidates.filter((step) => competitive ? competitiveEvaluationEnabled(step, evaluation, finalRequest) : kind === "technical"
-    ? evaluation[`evlSysUtztnYn${step}`] === "Y"
+  const steps = candidates.filter((step) => competitive ? competitiveEvaluationEnabled(step, evaluation, finalRequest) : kind === "technical" ? evaluation[`evlSysUtztnYn${step}`] === "Y" : kind === "general"
+    ? evaluation.evlSysUtztnYn === "Y"
     : (evaluation.evlSysUtztnYn ?? detail.evlSysUtztnYn) === "Y");
   // 비대상 단계의 이전 평가표나 결과가 재수집에 복원되지 않게 한다.
   if (!steps.length) return undefined;
