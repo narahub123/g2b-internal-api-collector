@@ -173,6 +173,7 @@ test("첨부파일 미리보기는 다음 페이지 조회가 성공할 때까�
     const view = result.props.children[1].props;
 
     assert.equal(view.fillHeight, true);
+    assert.equal(view.scrollResetKey, page);
 
     return view;
   };
@@ -253,6 +254,8 @@ test("목록은 높이 채우기 옵션이 설정된 경우에만 본문 내부 
 
   t.mock.method(React, "useId", () => "list-view");
   t.mock.method(React, "useState", () => [0, () => {}]);
+  t.mock.method(React, "useRef", () => ({ current: null }));
+  t.mock.method(React, "useLayoutEffect", () => {});  
 
   const props = {
     pagination: {
@@ -276,4 +279,72 @@ test("목록은 높이 채우기 옵션이 설정된 경우에만 본문 내부 
   assert.ok(filledView.props.className.includes("grid-rows-[minmax(0,1fr)_auto]"));
   assert.match(filledView.props.children[1].props.className, /\boverflow-auto\b/);
   assert.match(filledView.props.children[1].props.className, /\bmin-h-0\b/);
+});
+
+test("목록은 스크롤 초기화 기준값이 변경된 경우에만 본문을 최상단으로 이동한다", (t) => {
+  const { ListView } = require("../../src/shared/ui/list-controls/ListView");
+  const scrollCalls = [];
+  let previousDependencies;
+
+  const contentRef = {
+    current: {
+      scrollTo: (options) => {
+        scrollCalls.push(options);
+      },
+    },
+  };
+
+  t.mock.method(React, "useId", () => "list-view");
+  t.mock.method(React, "useState", () => [0, () => {}]);
+  t.mock.method(React, "useRef", () => contentRef);
+
+  // 의존성 배열이 변경된 경우에만 Effect를 실행한다.
+  t.mock.method(React, "useLayoutEffect", (effect, dependencies) => {
+    const changed =
+      !previousDependencies ||
+      dependencies.some(
+        (value, index) => !Object.is(value, previousDependencies[index]),
+      );
+
+    previousDependencies = dependencies;
+
+    if (changed) effect();
+  });
+
+  const props = {
+    children: "본문",
+  };
+
+  // 기본 목록에서는 스크롤을 초기화하지 않는다.
+  ListView(props);
+
+  assert.equal(scrollCalls.length, 0);
+
+  // 높이 채우기 옵션만 설정해도 스크롤을 초기화하지 않는다.
+  ListView({ ...props, fillHeight: true });
+
+  assert.equal(scrollCalls.length, 0);
+
+  // 최초 미리보기는 본문 최상단에서 시작한다.
+  const view = ListView({ ...props, fillHeight: true, scrollResetKey: 1 });
+
+  assert.equal(view.props.children[1].props.ref, contentRef);
+  assert.equal(scrollCalls.length, 1);
+  assert.deepEqual(scrollCalls[0], { top: 0, behavior: "instant" });
+
+  // 표시 페이지가 유지되면 스크롤을 초기화하지 않는다.
+  ListView({ ...props, fillHeight: true, scrollResetKey: 1 });
+
+  assert.equal(scrollCalls.length, 1);
+
+  // 표시 페이지가 변경되면 본문 스크롤을 초기화한다.
+  ListView({ ...props, fillHeight: true, scrollResetKey: 2 });
+
+  assert.equal(scrollCalls.length, 2);
+  assert.deepEqual(scrollCalls[1], { top: 0, behavior: "instant" });
+
+  // 높이 채우기 옵션이 없으면 기준값이 변경되어도 초기화하지 않는다.
+  ListView({ ...props, scrollResetKey: 3 });
+
+  assert.equal(scrollCalls.length, 2);
 });

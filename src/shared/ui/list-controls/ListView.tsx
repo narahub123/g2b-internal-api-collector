@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState, type ComponentProps, type ReactNode } from "react";
+import { useId, useState, useRef, useLayoutEffect, type ComponentProps, type ReactNode } from "react";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/shared/ui/accordion";
 import { Button } from "@/shared/ui/button";
 import { ListFilters } from "./ListFilters";
@@ -16,6 +16,7 @@ type ListViewProps = {
   controlsLabel?: string;
   onReset?: () => void;
   fillHeight?: boolean;
+  scrollResetKey?: number;
   children: ReactNode;
 };
 
@@ -27,11 +28,19 @@ type ListViewProps = {
  * @param props.controlsLabel 지정하면 검색·필터·정렬을 처음에는 닫힌 아코디언에 표시한다.
  * @param props.onReset 전체 조회 조건을 기본값으로 되돌리는 콜백. 편집 중인 입력도 함께 지운다.
  */
-export function ListView({ search, filters, sort, pagination, controlsLabel, onReset, fillHeight, children }: ListViewProps) {
+export function ListView({ search, filters, sort, pagination, controlsLabel, onReset, fillHeight, scrollResetKey, children }: ListViewProps) {
   const [resetVersion, setResetVersion] = useState(0);
   const filterFormId = useId();
   const showSearch = search && search.fields.length > 0;
   const showSort = sort && sort.options.length > 0;
+  const contentRef = useRef<HTMLDivElement>(null);
+
+  // 표시 페이지가 변경되면 본문 내부 스크롤을 초기화한다.
+  useLayoutEffect(() => {
+    if (!fillHeight || scrollResetKey === undefined) return;
+
+    contentRef.current?.scrollTo({ top: 0, behavior: "instant" });
+  }, [fillHeight, scrollResetKey]);
   const showFilters = filters && filters.filters.length > 0;
 
   const controls = (showSearch || showSort || showFilters || onReset) && (
@@ -84,7 +93,7 @@ export function ListView({ search, filters, sort, pagination, controlsLabel, onR
         ) : (
           controls
         ))}
-      <div className={`min-w-0${fillHeight ? " min-h-0 overflow-auto" : ""}`}>{children}</div>
+      <div ref={contentRef} className={`min-w-0${fillHeight ? " min-h-0 overflow-auto" : ""}`}>{children}</div>
       {pagination && ("mode" in pagination
         ? <ListCursorPagination {...pagination} />
         : <ListPagination {...pagination} />)}

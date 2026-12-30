@@ -211,7 +211,7 @@ function TextUnitPreview({ id, file, page, onPageChange, onClose }: {
         <h4 id={`${id}-title`} className="min-w-0 wrap-anywhere font-medium">{file.filename}</h4>
         <Button type="button" size="sm" variant="ghost" onClick={onClose}>닫기</Button>
       </div>
-      <ListView fillHeight pagination={{ page, totalPages: file.unitCount, onPageChange: changePage, }}>
+      <ListView fillHeight scrollResetKey={page} pagination={{ page, totalPages: file.unitCount, onPageChange: changePage, }}>
         {pendingPage !== undefined && ( <p role="status" className="text-sm text-muted-foreground">다음 내용을 불러오는 중입니다.</p>)}
         {failedPage !== undefined && (
           <div className="flex flex-wrap items-center gap-2">
