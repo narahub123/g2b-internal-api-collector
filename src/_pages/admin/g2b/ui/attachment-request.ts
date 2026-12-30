@@ -32,7 +32,7 @@ export async function requestAttachment(owner: AttachmentOwner, id: string, _pre
     if (!files.some((candidate) => candidate.id === id)) return "현재 다운로드 가능한 첨부를 찾을 수 없습니다.";
     // 비교 쌍이 있을 때만 설정을 읽고 화면과 같은 정책으로 수동 요청을 확인한다.
     const db = getG2bDatabase();
-    const selections = await attachmentSelections(files, async () => (await readAttachmentExtractionSettings(db)).noticeFilePreference);
+    const selections = await attachmentSelections(files, () => readAttachmentExtractionSettings(db));
     const selected = selections.find(({ file }) => file.id === id);
     if (!selected) return "현재 다운로드 가능한 첨부를 찾을 수 없습니다.";
     const { file, alternatives, preference, pairUnavailable } = selected;
@@ -48,7 +48,9 @@ export async function requestAttachment(owner: AttachmentOwner, id: string, _pre
     const result = await openAttachmentQueue(db).enqueue(preference
       ? { ...jobInput, noticePreferenceResolved: true } : jobInput, true);
     const job = result?.job;
-    if (job?.resultId != null) return job.characterCount === 0 ? "텍스트 없음" : "추출 완료";
+    // 원본 보관 결과는 문서 추출과 별도의 완료 상태로 알려준다.
+    if (job?.resultId != null) return job.format === "html" ? "HTML 원본 저장 완료"
+      : job.characterCount === 0 ? "텍스트 없음" : "추출 완료";
     if (job?.status === "succeeded") return `다운로드·해시 확인 완료 ${job.hash}`;
     if (job?.status === "running") return job.mode === "extract" ? "추출 요청 반영 · 처리 중" : "다운로드 처리 중";
     if (result?.shouldDispatch && process.env.ATTACHMENT_WORKER_MODE === "github-actions") {

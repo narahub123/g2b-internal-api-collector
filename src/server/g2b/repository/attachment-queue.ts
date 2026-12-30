@@ -5,9 +5,10 @@ import {
   ATTACHMENT_MAX_ATTEMPTS,
   ATTACHMENT_RETRY_BASE_SECONDS,
 } from "@/shared/config/g2b-attachment-worker";
-import { findAttachmentExtractor, type AttachmentExtraction, type AttachmentExtractor } from "@/shared/model/g2b/attachment-extraction";
+import { findAttachmentExtractor, htmlAttachment, isHtmlAttachment, type AttachmentExtraction, type AttachmentExtractor } from "@/shared/model/g2b/attachment-extraction";
 import { countDocumentCharacters } from "@/shared/model/g2b/attachment-document";
 import type { G2bDatabase } from "./database";
+import { readAttachmentExtractionSettings } from "./attachment-extraction-settings";
 
 /** 수집 자료를 다시 읽을 때 사용하는 업무별 식별자다. */
 export type AttachmentOwner = { section: "notices" | "order-plans" | "prior-specs"; number: string; revision: string };
@@ -32,7 +33,8 @@ export type AttachmentJobFile = {
   download?: AttachmentDownload;
 };
 
-type Mode = "hash_only" | "extract";
+// 해시 확인, 구조화 문서 추출과 HTML 원본 보관을 구분한다.
+type Mode = "hash_only" | "extract" | "store_original";
 type Claim = { file: AttachmentJobFile; token: string; attempts: number; mode: Mode };
 /** 신규 문서 또는 재사용할 결과 ID와 함께 추출 결과의 캐시 키를 전달한다. */
 type ExtractionOutcome = {
@@ -42,9 +44,11 @@ type ExtractionOutcome = {
   version: string;
 } & (
   // 기존 결과를 그대로 연결할 때는 정밀도 손실 없이 DB 식별자를 전달한다.
-  { resultId: string; result?: never } |
+  { resultId: string; result?: never; original?: never } |
   // 저장된 결과가 없을 때는 새로 추출한 문서를 전달한다.
-  { result: AttachmentExtraction; resultId?: never }
+  { result: AttachmentExtraction; resultId?: never; original?: never } |
+  // 다운로드 원본과 응답에 명시된 문자 인코딩을 보관한다.
+  { original: { body: Buffer; charset?: string }; resultId?: never; result?: never }
 );
 /** 다운로드 성공의 해시와 선택 추출 결과, 또는 실패의 오류와 재시도 여부다. */
 type Outcome = { hash: string; extraction?: ExtractionOutcome } | { error: string; retry: boolean };
@@ -139,22 +143,29 @@ export function openAttachmentQueue(db: G2bDatabase, workerToken?: string, resol
     enqueue(file: AttachmentJobFile, manual: boolean) {
       return db.transaction(async () => {
         const extractor = resolveExtractor(file.filename);
-        const inserted = await insert.run(file.id, JSON.stringify(file), Number(manual), extractor ? "extract" : "hash_only");
+        // 수동 HTML 요청도 관리자가 HTML 보관을 선택했을 때만 원본을 저장한다.
+        const original = manual && postgres && isHtmlAttachment(file.filename)
+          && (await readAttachmentExtractionSettings(db)).fileFormats.includes(htmlAttachment.format);
+        // 원본 보관과 문서 추출에서 결과 조회 키를 같은 방식으로 사용한다.
+        const handler = original ? htmlAttachment : extractor;
+        // 지원 대상이 아니면 기존 해시 확인 작업으로 접수한다.
+        const mode: Mode = original ? "store_original" : extractor ? "extract" : "hash_only";
+        const inserted = await insert.run(file.id, JSON.stringify(file), Number(manual), mode);
         let changed = Boolean(inserted.rowsAffected);
-        if (manual && extractor) {
+        if (manual && handler) {
           const current = await read.get(file.id);
           if (!current) return;
           if (current.resultId != null) return { job: current, shouldDispatch: false };
           const cached = typeof current.hash === "string" && current.status !== "running"
-            ? await findResult.get(current.hash, extractor.format, extractor.version) : undefined;
+            ? await findResult.get(current.hash, handler.format, handler.version) : undefined;
           // 이미 수동 추출 대기 중인 작업은 다시 제출해도 새 실행을 예약하지 않는다.
-          const alreadyPending = current.status === "pending" && Number(current.priority) === 1 && current.mode === "extract";
+          const alreadyPending = current.status === "pending" && Number(current.priority) === 1 && current.mode === mode;
           if (alreadyPending && !cached) return { job: current, shouldDispatch: changed };
-          await db.prepare(`UPDATE g2b_attachment_jobs SET priority = 1, mode = 'extract',
+          await db.prepare(`UPDATE g2b_attachment_jobs SET priority = 1, mode = ?,
             status = CASE WHEN status = 'running' THEN status WHEN CAST(? AS BIGINT) IS NOT NULL THEN 'succeeded' ELSE 'pending' END,
             result_id = ?, available_at = 0,
             attempts = CASE WHEN mode = 'hash_only' OR status IN ('failed','succeeded') THEN 0 ELSE attempts END,
-            error = NULL WHERE id = ?`).run(cached?.id ?? null, cached?.id ?? null, file.id);
+            error = NULL WHERE id = ?`).run(mode, cached?.id ?? null, cached?.id ?? null, file.id);
           changed = true;
         } else if (manual) {
           const updated = await db.prepare(`UPDATE g2b_attachment_jobs SET priority = 1, status = 'pending', available_at = 0,
@@ -200,7 +211,10 @@ export function openAttachmentQueue(db: G2bDatabase, workerToken?: string, resol
           .run(event.id, event.failures, event.generation);
         if (!deleted.rowsAffected) return false;
         for (const file of files) {
-          await insert.run(file.id, JSON.stringify(file), 0, resolveExtractor(file.filename) ? "extract" : "hash_only");
+          // 이벤트로 확정된 HTML도 자동 등록과 같은 저장 모드로 접수한다.
+          const mode: Mode = postgres && isHtmlAttachment(file.filename) ? "store_original"
+            : resolveExtractor(file.filename) ? "extract" : "hash_only";
+          await insert.run(file.id, JSON.stringify(file), 0, mode);
         }
         return true;
       }, true);
@@ -299,9 +313,10 @@ export function openAttachmentQueue(db: G2bDatabase, workerToken?: string, resol
         const key = [claim.file.id, claim.token] as const;
         const job = await db.prepare(`SELECT mode FROM g2b_attachment_jobs WHERE ${ownsJob}`).get(...key);
         if (!job) return false;
-        const promoted = claim.mode === "hash_only" && job.mode === "extract";
+        // 해시 확인 실행 중 저장 작업으로 승격되었으면 다음 선점에서 저장한다.
+        const promoted = claim.mode === "hash_only" && job.mode !== "hash_only";
         const success = "hash" in outcome;
-        if (success && claim.mode === "extract" && !outcome.extraction) {
+        if (success && claim.mode !== "hash_only" && !outcome.extraction) {
           throw new Error("첨부 추출 작업에 완료 결과가 없습니다.");
         }
         const retry = !success && outcome.retry && claim.attempts < ATTACHMENT_MAX_ATTEMPTS;
@@ -309,10 +324,23 @@ export function openAttachmentQueue(db: G2bDatabase, workerToken?: string, resol
         const cached = success && outcome.extraction?.resultId !== undefined ? outcome.extraction : undefined;
         // 작업에 연결할 신규 또는 재사용 결과 ID를 준비한다.
         let resultId = cached?.resultId ?? null;
-        // 신규 문서만 결과 저장 경로에 진입한다.
+        // 새 결과는 원본 바이트 또는 구조화 문서 중 작업에 해당하는 본문을 저장한다.
         if (success && outcome.extraction && !cached) {
-          const { format, version, result } = outcome.extraction;
+          const { format, version, result, original } = outcome.extraction;
           let saved = await findResult.get(outcome.hash, format, version);
+          // HTML에는 문서 단위가 없으므로 단위 수는 0으로 기록하고 원본을 별도 테이블에 연결한다.
+          if (!saved && original) {
+            // 고유 해시·형식·버전의 결과를 확보한 뒤 원본 바이트를 같은 완료 트랜잭션에서 삽입한다.
+            saved = await db.prepare(`WITH saved_result AS (
+              INSERT INTO g2b_attachment_results(hash,format,extractor_version,unit_count,character_count)
+              VALUES (?,?,?,0,0) ON CONFLICT(hash,format,extractor_version) DO NOTHING RETURNING id
+            )
+            INSERT INTO g2b_attachment_html_originals(result_id,body,charset)
+            SELECT id, decode(?, 'base64'), ? FROM saved_result RETURNING result_id AS id`)
+              .get(outcome.hash, format, version, original.body.toString("base64"), original.charset ?? null);
+            // 동시 저장이 먼저 끝났으면 해당 결과를 재사용한다.
+            saved ??= await findResult.get(outcome.hash, format, version);
+          }
           if (!saved && result) {
             // 검증된 문서 단위의 블록에서 결과 요약에 사용할 전체 글자 수를 계산한다.
             const { document } = result;

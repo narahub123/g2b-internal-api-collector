@@ -1,5 +1,5 @@
 import { NOTICE_ATTACHMENT_KIND_CODES } from "./attachment-kind-codes";
-import { supportedFormats } from "./attachment-extraction";
+import { htmlAttachment, supportedFormats } from "./attachment-extraction";
 import { proposalKinds } from "./proposal-attachment-kinds";
 
 // 공고와 제안요청 문서의 원본 코드를 중복 없이 제공한다.
@@ -8,8 +8,8 @@ export const attachmentDocumentKinds = new Map<string, string>([
   ...NOTICE_ATTACHMENT_KIND_CODES.map(({ code, name }) => [code, name] as const),
 ]);
 
-// 기존 추출기가 지원하는 확장자만 설정에 제공한다.
-export const attachmentFileFormats: readonly string[] = supportedFormats;
+// 문서 추출 형식과 원본 보관 형식을 설정에서 함께 선택할 수 있다.
+export const attachmentFileFormats: readonly string[] = [...supportedFormats, htmlAttachment.format];
 
 // 공용 설정에서 첨부파일 정책을 식별하는 키다.
 export const attachmentExtractionKey = "attachment-extraction";

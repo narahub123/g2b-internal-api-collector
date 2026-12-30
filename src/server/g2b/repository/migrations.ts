@@ -3,8 +3,9 @@ import { businessInformationSchema } from "./business-information-schema";
 import { interestSchema } from "./interest-schema";
 import type { Client, Transaction } from "@libsql/client";
 import {
-  attachmentDocumentKinds, attachmentExtractionKey, attachmentFileFormats,
+  attachmentDocumentKinds, attachmentExtractionKey,
 } from "@/shared/model/g2b/attachment-extraction-settings";
+import { supportedFormats } from "@/shared/model/g2b/attachment-extraction";
 import { orderPlanListSchema } from "./order-plan-list-schema";
 import { nameSearchSections, numberSearchSections, type NumberSearchSection } from "./number-search-config";
 import { nameSearchSectionSql, numberSearchSchema, numberSearchSectionSql } from "./number-search-schema";
@@ -958,7 +959,7 @@ async function addAttachmentExtractionSettings(transaction: Transaction) {
   // 앞으로 추가할 설정값을 JSON으로 확장할 수 있도록 기본 객체 열을 추가한다.
   await transaction.execute("ALTER TABLE collection_schedule_settings ADD COLUMN options_json TEXT NOT NULL DEFAULT '{}'");
   // 승인된 초기 정책으로 모든 기존 문서 종류와 지원 형식을 선택한다.
-  const options = JSON.stringify({ documentKinds: [...attachmentDocumentKinds.keys()], fileFormats: attachmentFileFormats });
+  const options = JSON.stringify({ documentKinds: [...attachmentDocumentKinds.keys()], fileFormats: supportedFormats });
   await transaction.execute({
     sql: `INSERT INTO collection_schedule_settings (key, enabled, interval_seconds, start_minute, options_json)
       VALUES (?, 1, NULL, NULL, ?)`,

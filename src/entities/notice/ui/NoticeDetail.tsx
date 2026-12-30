@@ -472,6 +472,15 @@ export async function NoticeDetail({
       previewLookup?.("notice", mainAttachmentGroup, file.seq),
     ]),
   );
+  // MAS 규격서는 수집된 HTML 원본이 있을 때 기존 첨부 표에서 미리보기를 제공한다.
+  const masSpecificationGroup = attachmentGroup(detail?.pbancSpecUntyAtchFileNo);
+  // 파일 순번별 HTML 결과를 규격서 그룹에서 찾아 공고서의 같은 순번과 구분한다.
+  const masSpecificationHtml = new Map<string, NonNullable<ReturnType<AttachmentPreviewLookup>>>();
+  for (const file of masFiles?.["규격서"] ?? []) {
+    // 규격서에 연결된 HTML 결과만 새 미리보기 대상으로 삼는다.
+    const result = previewLookup?.("mas-specification", masSpecificationGroup, file.seq);
+    if (result?.format === "html") masSpecificationHtml.set(file.seq, result);
+  }
   // 현재 공고 차수에 저장된 평가 원본을 단계별 표시값으로 변환한다.
   const noticeEvaluation = notice.documents?.evaluation;
   // 기술용역의 평가 섹션은 일반·외자와 다른 단계 제목을 기준으로 배치한다.
@@ -973,7 +982,9 @@ export async function NoticeDetail({
                       files={masFiles[title]}
                       getAttachmentPreview={title === "공고서" && previewLookup
                           ? (seq) => masNoticePdfBySeq.get(seq)
-                          : undefined
+                          : title === "규격서" && masSpecificationHtml.size
+                            ? (seq) => masSpecificationHtml.get(seq)
+                            : undefined
                       }
                       getDownloadHref={(file) => file.downloadable
                         ? `/api/notices/${encodeURIComponent(number)}/${encodeURIComponent(revision)}/attachments/${file.seq}?source=${title === "규격서" ? "mas-specification" : "mas-notice"}`

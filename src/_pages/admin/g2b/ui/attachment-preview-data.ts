@@ -15,7 +15,7 @@ export const loadAttachmentJobs = cache(async (section: AttachmentOwner["section
   if (!files.length) return [];
   // 한 요청에서 받은 선택 결과를 모든 첨부의 기존 큐 상태와 연결한다.
   const db = getG2bDatabase();
-  const selections = await attachmentSelections(files, async () => (await readAttachmentExtractionSettings(db)).noticeFilePreference);
+  const selections = await attachmentSelections(files, () => readAttachmentExtractionSettings(db));
   const queue = openAttachmentQueue(db);
   return Promise.all(selections.map(async (selection) => ({
     ...selection, status: await queue.status(selection.file.id),
@@ -31,7 +31,8 @@ export async function loadAttachmentPreviewLookup(owner: AttachmentOwner): Promi
   try {
     for (const { file, status } of await loadAttachmentJobs(owner.section, owner.number, owner.revision)) {
       const unitCount = Number(status?.unitCount);
-      if (status?.resultId != null && unitCount > 0) {
+      // HTML 원본은 문서 단위 없이 완료 결과 ID로 미리보기를 연다.
+      if (status?.resultId != null && (unitCount > 0 || status.format === "html")) {
         const resultId = Number(status.resultId);
         const signature = signAttachmentResult(resultId);
         if (signature) byFile.set(JSON.stringify([file.source, file.group, file.seq]), {
