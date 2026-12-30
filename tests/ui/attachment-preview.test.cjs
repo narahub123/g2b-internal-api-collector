@@ -99,3 +99,104 @@ test("첨부파일 미리보기는 선택된 행에서 보기와 닫기를 전�
   assert.equal(selection, undefined);
   assert.equal(renderButton(html).children, "보기");
 });
+
+test("첨부파일 미리보기는 다음 페이지 조회가 성공할 때까지 기존 본문을 유지한다", async (t) => {
+  const query = require("@tanstack/react-query");
+  const states = [];
+  let stateIndex = 0;
+  let page = 1;
+  let resolvePage;
+  let rejectPage;
+
+  const file = {
+    rowKey: "pdf-1",
+    filename: "공고문.pdf",
+    format: "pdf",
+    resultId: 1,
+    signature: "pdf-signature",
+    unitCount: 3,
+  };
+
+  // 미리보기 패널의 상태를 모킹한다.
+  t.mock.method(React, "useId", () => "attachment-preview");
+  t.mock.method(React, "useState", () => [{ file, page }, () => {}]);
+
+  const panel = AttachmentPreviewPanel({ children: null });
+  const preview = panel.props.children.props.children[1];
+
+  // 페이지 조회 상태를 렌더링 사이에 유지한다.
+  t.mock.method(React, "useState", () => {
+    const index = stateIndex++;
+
+    return [
+      states[index],
+      (value) => {
+        states[index] = value;
+      },
+    ];
+  });
+
+  t.mock.method(query, "useQuery", () => ({
+    isPending: false,
+    isError: false,
+    data: {
+      pageNumber: page,
+      document: {
+        blocks: [],
+      },
+    },
+  }));
+
+  t.mock.method(query, "useQueryClient", () => ({
+    fetchQuery: () =>
+      new Promise((resolve, reject) => {
+        resolvePage = resolve;
+        rejectPage = reject;
+      }),
+  }));
+
+  // 현재 페이지와 조회 상태를 반영해 미리보기를 다시 생성한다.
+  const renderPreview = () => {
+    stateIndex = 0;
+
+    const result = preview.type({
+      ...preview.props,
+      page,
+      onPageChange: (value) => {
+        page = value;
+      },
+    });
+
+    return result.props.children[1].props;
+  };
+
+  // 다음 페이지를 요청해도 기존 페이지와 본문을 유지한다.
+  let view = renderPreview();
+  const request = view.pagination.onPageChange(2);
+
+  view = renderPreview();
+
+  assert.equal(view.pagination.page, 1);
+  assert.match(view.children.at(-1).props.className, /opacity-50/);
+
+  // 조회가 성공하면 다음 페이지로 변경하고 흐림 효과를 해제한다.
+  resolvePage({ pageNumber: 2, document: { blocks: [] } });
+  await request;
+
+  view = renderPreview();
+
+  assert.equal(view.pagination.page, 2);
+  assert.match(view.children.at(-1).props.className, /opacity-100/);
+
+  // 조회에 실패하면 기존 페이지를 유지하고 오류를 표시한다.
+  const failedRequest = view.pagination.onPageChange(3);
+
+  rejectPage(new Error("조회 실패"));
+  await failedRequest;
+
+  view = renderPreview();
+
+  assert.equal(view.pagination.page, 2);
+  assert.equal(view.children[2].props.children[0].props.role, "alert");
+  assert.match(view.children.at(-1).props.className, /opacity-100/);
+});

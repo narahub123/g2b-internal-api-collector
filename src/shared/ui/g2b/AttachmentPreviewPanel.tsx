@@ -2,7 +2,7 @@
 
 import { businessFetch } from "@/features/service-auth/business-client";
 import { createContext, useContext, useId, useState, type ReactNode } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AttachmentPreview } from "@/shared/model/g2b/attachment-extraction";
 import type { DocumentUnit } from "@/shared/model/g2b/attachment-document";
 import { AttachmentDocumentBlocks } from "./AttachmentDocumentBlocks";
@@ -52,10 +52,13 @@ export function AttachmentPreviewPanel({ children }: { children: ReactNode }) {
           />
         ) : selection && (
           <TextUnitPreview
+            key={selection.file.rowKey}
             id={panelId}
             file={selection.file}
             page={selection.page}
-            onPageChange={(page) => setSelection({ file: selection.file, page })}
+            onPageChange={(page) => setSelection((current) =>
+              current === selection ? { file: selection.file, page } : current
+            )}
             onClose={close}
           />
         )}
@@ -161,19 +164,47 @@ function TextUnitPreview({ id, file, page, onPageChange, onClose }: {
   onPageChange: (page: number) => void;
   onClose: () => void;
 }) {
-  const query = useQuery({
-    queryKey: ["attachment-result-unit", file.resultId, page],
+  const queryClient = useQueryClient();
+  const [pendingPage, setPendingPage] = useState<number>();
+  const [failedPage, setFailedPage] = useState<number>();
+
+  // 현재 페이지 조회와 다음 페이지 사전 조회에서 동일한 설정을 사용한다.
+  const getQueryOptions = (targetPage: number) => ({
+    queryKey: ["attachment-result-unit", file.resultId, targetPage],
     staleTime: Infinity,
     gcTime: Infinity,
-    retry: false,
+    retry: false as const,
     queryFn: async (): Promise<UnitResponse> => {
-      const response = await businessFetch(`/api/g2b/attachment-results/${file.resultId}/pages/${page}`, {
-        headers: { "X-Attachment-Pdf-Signature": file.signature },
-      });
+      const response = await businessFetch(
+        `/api/g2b/attachment-results/${file.resultId}/pages/${targetPage}`,
+        {
+          headers: { "X-Attachment-Pdf-Signature": file.signature },
+        }
+      );
+
       if (!response.ok) throw new Error("추출 내용을 조회하지 못했습니다.");
       return response.json();
     },
   });
+
+  const query = useQuery(getQueryOptions(page));
+
+  // 다음 페이지 조회가 완료된 이후에만 표시 페이지를 변경한다.
+  const changePage = async (targetPage: number) => {
+    if (targetPage === page || pendingPage !== undefined) return;
+
+    setPendingPage(targetPage);
+    setFailedPage(undefined);
+
+    try {
+      await queryClient.fetchQuery(getQueryOptions(targetPage));
+      onPageChange(targetPage);
+    } catch {
+      setFailedPage(targetPage);
+    } finally {
+      setPendingPage(undefined);
+    }
+  };
 
   return (
     <section id={id} aria-labelledby={`${id}-title`} className="grid min-w-0 gap-3 rounded-md border p-3">
@@ -181,8 +212,22 @@ function TextUnitPreview({ id, file, page, onPageChange, onClose }: {
         <h4 id={`${id}-title`} className="min-w-0 wrap-anywhere font-medium">{file.filename}</h4>
         <Button type="button" size="sm" variant="ghost" onClick={onClose}>닫기</Button>
       </div>
-      <ListView pagination={{ page, totalPages: file.unitCount, onPageChange }}>
-        <p className="mb-2 text-sm text-muted-foreground" aria-live="polite">{page} / {file.unitCount} {file.format === "pdf" ? "페이지" : "단위"}</p>
+      <ListView pagination={{ page, totalPages: file.unitCount, onPageChange: changePage, }}>
+        <p className="mb-2 text-sm text-muted-foreground" aria-live="polite"> {page} / {file.unitCount} {file.format === "pdf" ? "페이지" : "단위"} </p>
+        {pendingPage !== undefined && ( <p role="status" className="text-sm text-muted-foreground">다음 내용을 불러오는 중입니다.</p>)}
+        {failedPage !== undefined && (
+          <div className="flex flex-wrap items-center gap-2">
+            <p role="alert">다음 내용을 조회하지 못했습니다.</p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => void changePage(failedPage)}
+            >
+              다시 시도
+            </Button>
+          </div>
+        )}
         {query.isPending ? <p role="status">추출 내용을 불러오는 중입니다.</p>
           : query.isError ? (
             <div className="flex flex-wrap items-center gap-2">
@@ -192,7 +237,7 @@ function TextUnitPreview({ id, file, page, onPageChange, onClose }: {
             </div>
           ) : (
             // 조회가 성공하면 단위의 구조화 본문과 위치·경고를 표시한다.
-            <div className="grid min-w-0 gap-2">
+            <div className={`grid min-w-0 gap-2 transition-opacity ${pendingPage !== undefined ? "opacity-50" : "opacity-100"}`}>
               {query.data.document.location && <p className="text-sm text-muted-foreground">
                 {locationLabels[query.data.document.location.kind]} {query.data.document.location.number}
               </p>}
