@@ -1480,7 +1480,7 @@ export function getNoticeDisplay(
   // 비축 전용 본문과 별도로 관련공고를 연관정보 후보에 전달한다.
   if (relationType === "reserve") {
     return [
-      ...getReserveNoticeSections(payload, { fields, table, record }, openingResultPath, tables, documents?.reserveAttachmentNotice),
+      ...getReserveNoticeSections(payload, { fields, table, record }, openingResultPath, tables),
       movedNoticeRelationSection(relatedNotices),
     ];
   }

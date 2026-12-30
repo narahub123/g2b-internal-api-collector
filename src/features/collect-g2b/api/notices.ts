@@ -25,7 +25,7 @@ import { collectPriorSpec } from "./prior-specs";
 import { fetchEtcNotice, fetchLinkedInstitutionNotice } from "./etc-notice";
 import { fetchMasNotice } from "./mas-notice";
 import { classifyMainNoticeDetail, fetchNoticeClassificationInfo } from "./notice-detail-route";
-import { fetchReserveAttachmentNotice, fetchReserveNotice } from "./reserve-notice";
+import { fetchReserveNotice } from "./reserve-notice";
 import { fetchCatalogNotice } from "./catalog-notice";
 import { fetchItemNoticePages } from "./item-notice-pages";
 import { assignmentResultKey, proposalEvaluationVisibility, proposalRfp } from "@/entities/notice/model/proposal-evaluation";
@@ -709,8 +709,6 @@ export async function collectNotice(
       submissionPrefix + "selectRelaPbancList",
       { dmParamMap: { bidPbancNo: key.number, bidPbancOrd: key.revision, relaPbancList: "" } },
     ) : undefined,
-    // 비축의 첨부 표시 기준과 안내 조회는 파일 목록과 독립적으로 진행한다.
-    reserveCode ? fetchReserveAttachmentNotice(key) : undefined,
     // MAS 규격 그룹이 있을 때만 공고규격 첨부 목록을 조회한다.
     masSpecificationGroup ? collectAttachments(masSpecificationGroup, "mas-specification") : undefined,
     // 평가 API가 종료되기 전까지 전체 저장 시점을 기다린다.
@@ -721,7 +719,7 @@ export async function collectNotice(
   // 모든 분기가 종료되면 시작된 등록을 마쳐 실행권 밖에 쓰기를 남기지 않는다.
   await progress?.flush();
   // 부가 조회별 결과를 분리해 기존 저장 항목과 규격서 목록에 반영한다.
-  const [attachments, proposal, contractLinks, openingResults, posts, orderPlan, priorSpec, privatePosts, privateCodeNames, baseAmount, specifications, mainTradeRate, guidance, related, reserveAttachmentNotice, masSpecifications, evaluation, finalRfpAttachments] = outcomes;
+  const [attachments, proposal, contractLinks, openingResults, posts, orderPlan, priorSpec, privatePosts, privateCodeNames, baseAmount, specifications, mainTradeRate, guidance, related, masSpecifications, evaluation, finalRfpAttachments] = outcomes;
   const collectedOrderPlan = orderPlan.status === "fulfilled" ? orderPlan.value : undefined;
   if (recordFailure) {
     if (collectedOrderPlan?.attachmentFailure) recordFailure(collectedOrderPlan.attachmentFailure.reason);
@@ -774,8 +772,6 @@ export async function collectNotice(
     masSpecificationFailed: masSpecifications.status === "rejected" ? true : undefined,
     // 이전 일반 상세 저장본과 구분해 비축 전용 표시 모델을 선택한다.
     reserve: reserveCode ? true : undefined,
-    // 적용일 이후 비축 공고에서만 파일첨부 안내 원본과 치환 날짜를 보관한다.
-    reserveAttachmentNotice: reserveAttachmentNotice.status === "fulfilled" ? reserveAttachmentNotice.value : undefined,
     // 같은 통합 맵을 쓰는 이전 상세와 구분하고 연계기관 별칭의 원본 차수를 검증용으로 저장한다.
     linkedInstitution: linkedInstitutionKey ? true : undefined,
     linkedInstitutionSourceRevision: linkedInstitutionKey ? unified?.rawRevision : undefined,

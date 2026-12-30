@@ -46,6 +46,8 @@ const migrations = [
   { version: 18, files: ["018-notice-currency-options.sql"] },
   // 지역·업종 사전 수집이 종료된 뒤 전용 테이블과 일정 설정을 제거한다.
   { version: 19, files: ["019-drop-dictionary-collection.sql"] },
+  // 비축 안내문은 원본 첨부의 NUL 이스케이프를 보존하며 DB 내부에서 제거한다.
+  { version: 20, files: ["020-remove-reserve-attachment-notice.sql"] },
 ];
 
 /** 비밀값 없이 운영자가 확인할 수 있는 접속 대상 검증 오류다. */
@@ -149,6 +151,7 @@ async function main() {
           const schema = await readFile(join(directory, file), "utf8");
           await db.execute(schema);
         }
+        // 버전 기록과 스키마 및 데이터 변경을 함께 커밋한다.
         await db.execute("INSERT INTO g2b_schema_migrations (version) VALUES ($1)", [version]);
       });
     }
