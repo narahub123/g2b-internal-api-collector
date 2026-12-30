@@ -1,7 +1,4 @@
-import {
-  attachmentGroup,
-  publicAttachmentFiles,
-} from "@/shared/model/g2b/g2b-attachments";
+import { publicAttachmentFiles } from "@/shared/model/g2b/g2b-attachments";
 import { noticeAttachmentGroup, privateNoticeKind } from "./notice-detail";
 import { formatG2bPhone } from "@/shared/lib/g2b-phone";
 import {
@@ -10,6 +7,7 @@ import {
   formatG2bDisplayNumber,
 } from "@/shared/lib/g2b/g2b-display-format";
 import { getG2bCommonCodeName } from "@/shared/lib/g2b/common-codes";
+import { NOTICE_ATTACHMENT_KIND_CODES, getNoticeAttachmentKindName, } from "@/shared/model/g2b/attachment-kind-codes";
 import type { Notice } from "./types";
 import { noticePostRecord as record } from "./notice-posts";
 import { getAllowedIndustriesGuidance, inlineRestrictionFields, type InlineNoticeTable, type NoticeGuidanceLine, } from "./notice-inline-display";
@@ -442,16 +440,10 @@ export function getPrivateNoticeDisplay(
   return sections;
 }
 
-/**
- * 나라장터 민간공고 첨02NN005 조회에서 확인한 문서구분의 표시명이다.
- * 재수집 없이도 공통코드 조회가 누락된 저장 공고를 표시할 수 있다.
- */
-const privateAttachmentKindNames = new Map([
-  ["첨020297", "공고서"],
-  ["첨020417", "공고서(변환본)"],
-  ["첨020033", "규격서"],
-  ["첨020109", "기타문서"],
-]);
+/** 공통 문서구분 명칭 매핑에 등록된 코드 목록이다. */
+const noticeAttachmentKindCodeSet = new Set<string>(
+  NOTICE_ATTACHMENT_KIND_CODES.map((item) => item.code),
+);
 
 /**
  * 민간공고 공개 첨부를 공통 첨부파일 표에서 사용하는 표시 형식으로 변환한다.
@@ -485,7 +477,7 @@ export function getPrivateNoticeAttachmentFiles(notice: Notice) {
   })
     .format(new Date())
     .replace(/\D/g, "");
-  // 문서구분 기준 시각이 지난 경우 보충 코드명과 원본 공고서명을 우선 적용한다.
+  // 공통 매핑에 없는 문서구분은 기존 기준 시각에 따른 명칭 선택 방식을 유지한다.
   const changedCodes = rule && rule < now;
   const names = notice.privateCodeNames?.["첨02NN005"];
   const supplementalNames = notice.privateCodeNames?.["첨02NN005:supplement"];
@@ -493,13 +485,11 @@ export function getPrivateNoticeAttachmentFiles(notice: Notice) {
     const row = metadata.get(file.seq) ?? {};
     const href = attachmentHref(notice.number, notice.revision, file.seq);
     const type = value(row.atchFileKndCd);
-    const originalName =
-      changedCodes && type === "첨020297" ? "공고서(원본)" : undefined;
-    const typeName =
-      (changedCodes && value(supplementalNames?.[type]).trim()) ||
-      originalName ||
-      value(names?.[type]).trim() ||
-      privateAttachmentKindNames.get(type);
+
+    // 공통 매핑에 등록된 문서구분은 통일된 명칭을 우선 적용한다.
+    const typeName = noticeAttachmentKindCodeSet.has(type)
+      ? getNoticeAttachmentKindName(type)
+      : (changedCodes && value(supplementalNames?.[type]).trim()) || value(names?.[type]).trim() || undefined;
     return {
       ...file,
       documentType: typeName,

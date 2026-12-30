@@ -1,3 +1,5 @@
+import type { OpeningResult } from "@/entities/opening-result/model/opening-result";
+import { PaginatedOpeningResultTable } from "@/entities/opening-result/ui/PaginatedOpeningResultTable";
 import type { ReactNode } from "react";
 import { decodeHTMLStrict } from "entities";
 import Link from "next/link";
@@ -25,6 +27,7 @@ import { attachmentGroup, publicAttachmentFiles } from "@/shared/model/g2b/g2b-a
 import { table } from "../model/notice-display";
 import { getMasItemTables } from "../model/mas-notice-display";
 import { NoticeTable } from "./NoticeTable";
+import { OpeningResultDisclosure, OpeningResultDisclosureButton } from "./OpeningResultDisclosure";
 import { NoticeConditionalGuidance } from "./NoticeConditionalGuidance";
 import { BaseAmountDisclosure, BaseAmountPanel } from "./BaseAmountDisclosure";
 import { BaseAmountDetail } from "./BaseAmountDetail";
@@ -225,8 +228,11 @@ export async function NoticeDetail({
   renderActions,
   briefingParticipationAction,
   supplementalRelations,
+  loadOpeningResults,
 }: {
   notice: Notice;
+  // 현재 공고에서 실제로 저장한 상세 분류를 한 번에 확인하는 조회 함수다.
+  loadOpeningResults?: () => Promise<OpeningResult[]>;
   previewLookup?: AttachmentPreviewLookup;
   orderPlanNumber?: string;
   links: {
@@ -325,15 +331,48 @@ export async function NoticeDetail({
   const proposalEvaluationRows: { before: number; label: string; content: ReactNode }[] = [];
   if (usesGeneralProposalDisplay(notice.documents)) {
     if (evaluation.evaluationTable) {
-      // TODO: 실제 예시 공고를 확보한 후 평가표 API 조회, 수집, 저장 및 상세 표시를 구현한다.
+      // 제안요청정보에 저장된 평가표 원본을 공통 평가표 표시 모델로 변환한다.
+      const savedSheets = proposal?.evaluationSheets;
+      const sheets = Array.isArray(savedSheets) ? savedSheets : [];
+
+      const content = evaluationContent(
+        {
+          step: "1",
+          publicResult: false,
+          sheets,
+        },
+        undefined,
+      );
+
+      // 제안요청정보의 원본 평가표 제목과 정성·정량 순서를 적용한다.
+      const proposalContent = {
+        ...content,
+        sheets: ["평010002", "평010001"].flatMap((code) => {
+          const sheet = content.sheets.find((item) => item.code === code);
+          if (!sheet) return [];
+
+          const saved = sheets.find((item) => item.code === code);
+          const name = code === "평010002"
+            ? "정성평가표"
+            : "정량평가표 및 BMT 결과";
+
+          return [{
+            ...sheet,
+            title: `${name}(${saved?.count ?? 0})`,
+          }];
+        }),
+      };
+
+      // 독립 평가표와 동일한 표 렌더러를 제안요청정보의 파일명 영역에 사용한다.
+      const field = evaluationFields(proposalContent)[0];
+
       proposalEvaluationRows.push({
         before,
-        label: "평가표",
-        content: (
-          <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="outline" size="sm" disabled>정성평가표</Button>
-            <Button type="button" variant="outline" size="sm" disabled>정량평가표 및 BMT 결과</Button>
-          </div>
+        label: "평가표 (필수제안 포함)",
+        content: field?.content ?? (
+          <span className="text-muted-foreground">
+            수집된 정보가 없습니다.
+          </span>
         ),
       });
     }
@@ -537,6 +576,59 @@ export async function NoticeDetail({
     !(notice.documents?.mas && failure.kind === "attachments") &&
     !visibleSections.some(({ fileFailure }) => fileFailure === failure));
   // 렌더링에 사용하는 항목과 같은 순서로 기본 펼침 대상을 지정한다.
+  // 완성 목록의 상태와 상세 분류를 각각 기존 공고 상세 안에서 표시한다.
+  const openingList = notice.documents?.openingList;
+  // 기존 공고와 제외 유형에는 새로운 목록 영역을 추가하지 않는다.
+  const hasOpeningList = Boolean(openingList?.length) || notice.documents?.openingListFailed === true;
+  // 입찰진행현황이 보이면 그 위치에 목록을 배치하고 해당 섹션이 없을 때만 별도 항목을 사용한다.
+  const hasOpeningPosition = visibleSections.some(({ title }) => title === "입찰진행현황");
+  // 공개 표시 열로 한정해 목록 원본 전체를 브라우저에 전달하지 않는다.
+  const openingColumns = [
+    { key: "rowNum", label: "No" },
+    { key: "bidPbancNoPbancOrd", label: "공고번호" },
+    { key: "bidPrgrsOrd", label: "재입찰번호" },
+    { key: "bidClsfNo", label: "입찰분류" },
+    { key: "bidPbancNm", label: "공고명" },
+    { key: "dmstGrpNm", label: "수요기관" },
+    { key: "onbsPrnmntDt", label: "개찰예정일시" },
+    { key: "bidPgstCd", label: "진행상태" },
+  ];
+  // 목록 행이 있는 공고에만 상세 분류 조회를 수행한다.
+  const saved = openingList?.length ? await loadOpeningResults?.() ?? [] : [];
+  // 기존 상세 레이아웃을 유지하며 결과별 주소를 만들 수 있도록 저장 키를 색인화한다.
+  const savedClassifications = new Set(saved.flatMap((result) => result.results.map(({ query }) =>
+    `${result.openingRevision}/${query.classification}`)));
+  // 공고 상세의 기존 링크 정책에 따라 이 공고의 개찰결과 주소를 구한다.
+  const openingHref = saved.length ? await links.openingResultPath(notice) : undefined;
+  // 보정이 끝난 상세 키와 실제 저장된 결과가 일치하는 목록 행에만 링크를 만든다.
+  const openingStatusLinks = openingList?.map(({ raw, detailClassification, detailUnavailable }) => {
+    // 목록의 원본 분류를 유지하면서 상세로 이동할 때만 보정 값을 사용한다.
+    const classification = detailClassification ?? String(raw.bidClsfNo);
+    // 원본 차수의 숫자 표현을 상세 저장 키와 동일하게 맞춘다.
+    const openingRevision = String(raw.bidPrgrsOrd).padStart(3, "0");
+    // 저장된 개찰 상세의 해당 차수와 분류 시작점으로 연결한다.
+    return openingHref && !detailUnavailable && savedClassifications.has(`${openingRevision}/${classification}`)
+      ? `${openingHref}#opening-${openingRevision}-${classification}` : undefined;
+  });
+  // 목록 갱신 오류가 있더라도 이전에 수집한 완성본으로 페이지 이동할 수 있게 한다.
+  const openingListContent = hasOpeningList && (
+    <div className="grid gap-2">
+      {/* 목록 갱신 실패를 정상 0건 및 이전 완성본과 구분한다. */}
+      {notice.documents?.openingListFailed && (
+        <p className="text-sm text-muted-foreground">
+          {openingList ? "개찰결과 목록을 갱신하지 못해 이전 목록을 표시합니다." : "개찰결과 목록을 가져오지 못했습니다."}
+        </p>
+      )}
+      {/* 공용 목록의 페이지 상태는 저장된 행만 이동한다. */}
+      {openingList && (
+        <PaginatedOpeningResultTable key={notice.collectedAt}
+          table={{ columns: openingColumns, rows: openingList.map(({ raw }) => Object.fromEntries(
+            openingColumns.map(({ key }) => [key, displayValue(raw[key]) ?? ""]),
+          )) }}
+          totalCount={openingList.length} statusLinks={openingStatusLinks} />
+      )}
+    </div>
+  );
   const openSections = [
     ...(showPosts ? ["공지사항"] : []),
     ...visibleSections.map(({ sectionValue }) => sectionValue),
@@ -591,6 +683,26 @@ export async function NoticeDetail({
         )}
         {/* 표시가 확정된 섹션만 그리며 관련공고 주소는 기존 방식으로 조회한다. */}
         {visibleSections.map(async ({ section, title, supplemental, contracts, relatedNotices, privateNotices, fileKind, fileFailure, fields, sectionValue }) => {
+          // 진행현황 표와 개찰 목록이 함께 보이는 경우에만 셀의 상세 동작을 아코디언에 연결한다.
+          if (title === "입찰진행현황" && openingListContent && "rows" in section) {
+            // 기존 상세조회 표기가 들어 있는 진행현황 열만 바꾼다.
+            const rows = section.rows.map((row) => row.map((cell, column) => {
+              // 원본에서 상세조회를 안내한 셀인지 표시값을 기준으로 판정한다.
+              const hasDetailAction = /^상세\s*조회$/.test(decodeHTMLStrict(cell.value ?? "").trim());
+              // 진행 상태값과 다른 열의 기존 이동 링크는 그대로 표시한다.
+              if (section.columns[column] !== "진행현황" || !hasDetailAction) return cell;
+              // 이 셀의 상세조회만 같은 화면의 개찰결과를 열도록 연결한다.
+              return { ...cell, href: undefined, content: <OpeningResultDisclosureButton /> };
+            }));
+            // 표와 바로 아래 결과가 같은 열림 상태를 사용하도록 공용 영역에 배치한다.
+            return (
+              <DetailAccordionSection key={sectionValue} value={sectionValue} title={title}>
+                <OpeningResultDisclosure panel={openingListContent}>
+                  <NoticeTable {...section} rows={rows} />
+                </OpeningResultDisclosure>
+              </DetailAccordionSection>
+            );
+          }
           // 교부 파일은 교부내용과 같은 수준의 아코디언 항목에서 독립적으로 펼친다.
           if (title === finalRfpAttachmentSectionTitle && finalRfpGroup) {
             return (
@@ -693,7 +805,13 @@ export async function NoticeDetail({
                           </div>
                         ) : accordionTitle ? (
                           <InlineAccordion title={decodeHTMLStrict(accordionTitle)}>
-                            <NoticeValue value={value} />
+                            {accordionTitle === "공동수급협정서 작성시유의사항" ? (
+                              <div className="text-destructive">
+                                <NoticeValue value={value} />
+                              </div>
+                            ) : (
+                              <NoticeValue value={value} />
+                            )}
                           </InlineAccordion>
                         ) : details ? (
                           <InlineAccordion title={decodeHTMLStrict(value)}>
@@ -915,11 +1033,19 @@ export async function NoticeDetail({
             </DetailAccordionSection>
           );
         })}
+        {/* 입찰진행현황이 없는 공고도 현재 상세 본문에서 목록을 볼 수 있게 한다. */}
+        {openingListContent && !hasOpeningPosition && (
+          <OpeningResultDisclosure panel={openingListContent} />
+        )}
         {/* 원본에 연관정보 영역이 없으면 제목과 함께 추가 관계를 표시한다. */}
         {standaloneRelations && (
           <DetailAccordionSection title={relatedNoticeSectionTitle}>{standaloneRelations}</DetailAccordionSection>
         )}
       </Accordion>
+      {/* 정상 빈 목록은 빈 표를 만들지 않고 조회 완료 상태를 안내한다. */}
+      {openingList?.length === 0 && !notice.documents?.openingListFailed && (
+        <p className="text-sm text-muted-foreground">조회된 개찰결과가 없습니다.</p>
+      )}
     </article>
   );
 }

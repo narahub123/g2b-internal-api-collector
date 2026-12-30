@@ -86,12 +86,13 @@ test('공고 안내는 기존 조건을 적용한 후 짧은 내용과 HTML을 �
   assert.deepEqual(inlineTitles(etc), ['입찰자격', '비고']);
 });
 
-/** 네 공고 유형의 공동수급 안내는 문구를 공유하고 조건은 각각 적용한다. */
-test('공동수급 안내는 유형별 조건에 따라 같은 원문과 줄바꿈을 표시한다', async () => {
-  // 표시 모델과 독립적인 원문 기대값으로 문구와 줄바꿈을 확인한다.
-  const original = '※ 본 건은 나라장터에 등록하지 않은 면허로도 공동이행 방식의 협정이 가능하나, 해당 협정서에 대한 유효성 여부는 공고 담당자가 직접 판정하므로\n협정서 작성 시 협정 면허에 대해서 공고 담당자에게 반드시 확인하여 입찰에 불이익을 당하지 않도록 유의하시기 바랍니다.';
+/** 네 공고 유형의 공동수급 안내는 문구와 색상을 공유하고 조건은 각각 적용한다. */
+test('공동수급 안내는 유형별 조건에 따라 같은 원문을 빨간색으로 표시한다', async () => {
+  // 표시 모델과 독립적인 원문 기대값으로 문구와 색상을 확인한다.
+  const original = '※ 본 건은 나라장터에 등록하지 않은 면허로도 공동이행 방식의 협정이 가능하나, 해당 협정서에 대한 유효성 여부는 공고 담당자가 직접 판정하므로 협정서 작성 시 협정 면허에 대해서 공고 담당자에게 반드시 확인하여 입찰에 불이익을 당하지 않도록 유의하시기 바랍니다.';
   const general = { prcmBsneSeCd: '03', prcmMthoSeCd: '조020002', agrtLcnsLmtExcpYn: 'Y' };
   const competitive = { prcmBsneSeCd: '01', scsbdMthdCd: '낙030008', agrtLcnsLmtExcpYn: 'Y' };
+
   // 일반·경쟁적대화·공사·기술용역의 유형별 면허 예외 안내 조건을 확인한다.
   for (const [detail, documents, visible] of [
     [general, undefined, true],
@@ -99,6 +100,7 @@ test('공동수급 안내는 유형별 조건에 따라 같은 원문과 줄바�
     [{ ...general, prcmMthoSeCd: '조020001' }, undefined, false],
     [{ ...general, agrtLcnsLmtExcpYn: 'N' }, undefined, false],
     [competitive, undefined, true],
+    [{ ...competitive, prcmBsneSeCd: '03' }, undefined, true],
     [{ ...competitive, agrtLcnsLmtExcpYn: 'N' }, undefined, false],
     [{ ...competitive, agrtLcnsLmtExcpYn: '' }, undefined, false],
     [{ ...competitive, agrtLcnsLmtExcpYn: undefined }, undefined, false],
@@ -108,10 +110,52 @@ test('공동수급 안내는 유형별 조건에 따라 같은 원문과 줄바�
     [{ prcmBsneSeCd: '05', agrtLcnsLmtExcpYn: 'Y' }, { technicalService: true }, true],
     [{ prcmBsneSeCd: '05', agrtLcnsLmtExcpYn: 'N' }, { technicalService: true }, false],
   ]) {
-    // 네 유형에서 화면 본문에 같은 원문이 정확히 한 번 표시되는지 확인한다.
     const html = await renderNotice({ dmItemMap: detail }, documents);
+
+    // 기존 아코디언 표시 조건과 원문 중복 여부를 확인한다.
     assert.equal(inlineTitles(html).includes('공동수급협정서 작성시유의사항'), visible);
     assert.equal(html.split(original).length - 1, Number(visible));
+
+    // 강제 줄바꿈이 제거된 원문 전체가 빨간색 영역에 포함되는지 확인한다.
+    const redGuidance = [...html.matchAll(
+      /<div class="text-destructive"><div[^>]*>([^<]*)<\/div><\/div>/g,
+    )].filter(([, value]) => value === original);
+
+    assert.equal(redGuidance.length, Number(visible));
+  }
+});
+
+test("일반공고와 경쟁적대화는 국내/국제입찰사유 다음에 공동수급 안내를 표시한다", async () => {
+  const scenarios = [
+    {
+      prcmBsneSeCd: "03",
+      prcmMthoSeCd: "조020002",
+    },
+    {
+      prcmBsneSeCd: "01",
+      scsbdMthdCd: "낙030008",
+    },
+    {
+      prcmBsneSeCd: "03",
+      scsbdMthdCd: "낙030008",
+    },
+  ];
+
+  for (const detail of scenarios) {
+    const html = await renderNotice({
+      dmItemMap: {
+        ...detail,
+        agrtLcnsLmtExcpYn: "Y",
+        wtoBidRsnNm: "국내입찰",
+      },
+    });
+
+    const reason = html.indexOf("국내/국제입찰사유");
+    const guidance = html.indexOf("공동수급협정서 작성시유의사항");
+
+    assert.ok(reason >= 0);
+    assert.ok(guidance >= 0);
+    assert.ok(reason < guidance);
   }
 });
 

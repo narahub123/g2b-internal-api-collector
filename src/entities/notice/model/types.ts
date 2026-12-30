@@ -1,3 +1,4 @@
+import type { OpeningListEntry } from "@/entities/opening-result/model/opening-result";
 import type { ContractRequestKey } from '@/entities/contract-request/model/contract-request';
 import type { ContractKey } from '@/entities/contract/model/contract';
 import type { NoticeEvaluation } from './notice-evaluation';
@@ -34,6 +35,10 @@ export type Notice = NoticeSummary & {
   contractRequests?: ContractRequestKey[];
   contracts?: ContractKey[];
   documents?: {
+    // 전 페이지를 검증한 분류별 개찰 목록이다. 빈 배열은 정상 조회 결과다.
+    openingList?: OpeningListEntry[];
+    // 미수집과 최근 목록 조회 실패를 구분하며 이전 완성본과 함께 존재할 수 있다.
+    openingListFailed?: true;
     // 대상 단계의 평가표와 공개 평가결과를 담는 선택 원본이다.
     evaluation?: NoticeEvaluation;
     // 기술용역 전용 상세 API에서 수집한 공고에만 저장하는 표시 출처다.

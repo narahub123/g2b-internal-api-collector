@@ -1,8 +1,10 @@
 import { withBusinessAccess } from "@/server/auth/business-access";
 import { getG2bRepository } from "@/server/g2b/repository";
+import { etcNoticeDetail, privateNoticeResult } from "@/entities/notice/model/notice-detail";
 import type { NoticeKey } from "@/entities/notice/model/types";
 import {
   groupOpeningResultQueries,
+  hasExcludedOpeningClassification,
   openingResultQueries,
   type OpeningResultQuery,
 } from "@/entities/opening-result/model/opening-result";
@@ -49,7 +51,7 @@ function responseDetails(report: OpeningCollectionReport | undefined, noticeSave
 }
 
 /**
- * 저장된 공고가 있으면 개찰결과를 다시 조회하고, 없으면 공고 수집을 큐에 접수한다.
+ * 선택적으로 큐에서 목록까지 갱신하며 저장된 상세만 요청한 호출은 직접 재수집한다.
  * @param request 선택적으로 낙찰방법 코드를 JSON 본문에 전달한다. 기존 상세 버튼은 본문을 생략한다.
  * @param params 차세대 BK 공고번호와 세 자리 공고차수.
  * @returns 직접 조회 성공 시 공고 식별자와 차수별 결과, 공고 수집 접수 시 202와 작업 ID. 입력 오류는 400, 개찰 대상 없음은 404,
@@ -68,9 +70,13 @@ async function handlePOST(
 
   const body = await request.text();
   let input: ReturnType<typeof parseCollectNoticeInput> = null;
+  // 기존 상세만 수집하는 호출과 목록까지 갱신하는 관리자 화면 요청을 구분한다.
+  let includeList = false;
   try {
     const options = body.trim() ? JSON.parse(body) : {};
     if (options && typeof options === "object" && !Array.isArray(options)) {
+      // 목록을 요청한 화면만 전체 공고 수집 작업으로 접수한다.
+      includeList = options.includeList === true || options.includeList === "true";
       input = parseCollectNoticeInput({
         ...key,
         methodCode: Object.hasOwn(options, "methodCode") ? options.methodCode : "",
@@ -85,15 +91,26 @@ async function handlePOST(
 
   const repository = getG2bRepository();
   const notice = await repository.find(key);
-  let report: OpeningCollectionReport;
-  if (notice) {
-    await checkNoticeQueueMaintenance();
-    const groups = groupOpeningResultQueries(openingResultQueries(notice.payload));
-    mergeSavedQueries(groups, await repository.listOpeningResults(key));
-    report = await collectOpeningGroups(groups, true);
-  } else {
+  // 카탈로그·민간·연계기관의 개찰 후보는 별도로 받은 업무진행에서 판정한다.
+  const needsWorkProgress = notice && (notice.documents?.catalog || privateNoticeResult(notice.payload) ||
+    notice.documents?.linkedInstitution);
+  // 저장된 일반 상세에 Y 후보가 없으면 기존 개찰 상세 API를 바로 사용한다.
+  const needsListCheck = notice && includeList && !notice.documents?.mas &&
+    (!etcNoticeDetail(notice.payload) || notice.documents?.linkedInstitution) &&
+    (needsWorkProgress || hasExcludedOpeningClassification(notice.payload));
+  // 목록이 필요하거나 최신 업무진행 판정이 필요한 공고만 목록과 상세를 같은 큐에서 처리한다.
+  if (!notice || needsListCheck) {
+    // 기존 저장 공고도 수동 수집으로 접수하며 작업 결과는 기존 큐 응답 형식으로 반환한다.
     return acceptNoticeJob({ ...input, opening: true });
   }
+  // 공통 목록 적용 대상이 아닌 공고는 저장된 상세 재수집 경로를 유지한다.
+  await checkNoticeQueueMaintenance();
+  // 현재 원본과 이전에 저장한 개찰 조회 조건을 합친다.
+  const groups = groupOpeningResultQueries(openingResultQueries(notice.payload));
+  // 이전 결과에서 복구할 분류를 현재 조건 뒤에 보충한다.
+  mergeSavedQueries(groups, await repository.listOpeningResults(key));
+  // 기존 상세 경로의 강제 갱신 결과를 곧바로 반환한다.
+  const report = await collectOpeningGroups(groups, true);
 
   const details = responseDetails(report, true);
   if (!report.targetRevisions.length) {

@@ -87,6 +87,23 @@ test("일반과 외자 평가 등록 건수 요청의 원본 차이를 유지한
   });
   // 두 낙찰방법 코드를 각 유형의 평가구분으로 변환한다.
   await collectNoticeEvaluation(key, "general", { scsbdMthdCd: "낙030003" }, { evlSysUtztnYn: "Y" });
+
+  // 일반공고는 기본 상세 맵의 평가시스템 이용 여부로 대체하지 않는다.
+  for (const methodCode of ["낙030002", "낙030003"]) {
+    for (const evaluation of [{}, { evlSysUtztnYn: "N" }]) {
+      assert.equal(
+        await collectNoticeEvaluation(
+          key,
+          "general",
+          { scsbdMthdCd: methodCode, evlSysUtztnYn: "Y" },
+          evaluation,
+        ),
+        undefined,
+      );
+    }
+  }
+
+  // 외자의 기존 대체 조건은 유지한다.
   await collectNoticeEvaluation(key, "foreign", { scsbdMthdCd: "낙030002", evlSysUtztnYn: "Y" }, {});
   await collectNoticeEvaluation(key, "foreign", { scsbdMthdCd: "낙030002", evlSysUtztnYn: "N" }, {});
   // 평가시스템을 사용하지 않는 공고에서는 세션을 발급하지 않는다.

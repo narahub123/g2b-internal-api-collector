@@ -100,6 +100,8 @@ export async function NoticeDetailPage({ params }: { params: Promise<NoticeKey> 
       <NoticeDetail
         previewLookup={previewLookup}
         notice={notice}
+        // 분류 목록의 링크는 현재 공고에서 저장된 상세에만 부여한다.
+        loadOpeningResults={() => repository.listOpeningResults(key)}
         briefingParticipationAction={briefingParticipationAction}
         orderPlanNumber={orderPlanNumber}
         supplementalRelations={supplementalRelations}

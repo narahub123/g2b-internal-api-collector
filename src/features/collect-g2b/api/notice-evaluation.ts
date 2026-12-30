@@ -21,6 +21,41 @@ const sheetPath = "/ee/eep/eepz/evlComm/selectPbancWrtEvstInfo.do";
 const resultPath = "/ee/eep/eepe/designPbcs/selectDpcsEvlRsltPvLst.do";
 
 /**
+ * 공고번호·차수와 평가유형에 해당하는 평가표 원본을 조회한다.
+ */
+export async function collectEvaluationSheet(
+  key: NoticeKey,
+  code: string,
+  step: "1" | "2",
+  frame: string,
+  request: Awaited<ReturnType<typeof createG2bSession>>,
+): Promise<EvaluationRow> {
+  const detail = await postG2b(
+    sheetPath,
+    `${frame}_EvstPV_wframe_popupCnts_sbmSrch`,
+    {
+      dlEvlCommM: {
+        bidPbancNo: key.number,
+        bidPbancOrd: key.revision,
+        evlTyCd: code,
+        evlStepVal: step,
+      },
+    },
+    request,
+    sheetMenu,
+  );
+
+  if (!Array.isArray(detail.dlEvstInfoL)) {
+    throw collectionValidationError(
+      "평가 조회 결과를 확인할 수 없습니다.",
+      "dlEvstInfoL",
+    );
+  }
+
+  return detail;
+}
+
+/**
  * 조회 대상 공고의 단계별 등록 건수와 상세, 공개 평가결과 원본을 수집한다.
  * 일반 오류는 해당 항목에 기록하고 성공한 다른 조회를 유지한다.
  * @param key 공고번호와 원본 차수.
@@ -51,8 +86,8 @@ export async function collectNoticeEvaluation(
   const candidates = (competitive || (kind === "technical" && ["00115", "00119"].includes(String(detail.scsbdMthdDtlsCrtrNo))))
     ? (["1", "2"] as const) : (["1"] as const);
   // 현재 응답에서 평가시스템을 사용하는 단계만 요청 대상으로 확정한다.
-  const steps = candidates.filter((step) => competitive ? competitiveEvaluationEnabled(step, evaluation, finalRequest) : kind === "technical"
-    ? evaluation[`evlSysUtztnYn${step}`] === "Y"
+  const steps = candidates.filter((step) => competitive ? competitiveEvaluationEnabled(step, evaluation, finalRequest) : kind === "technical" ? evaluation[`evlSysUtztnYn${step}`] === "Y" : kind === "general"
+    ? evaluation.evlSysUtztnYn === "Y"
     : (evaluation.evlSysUtztnYn ?? detail.evlSysUtztnYn) === "Y");
   // 비대상 단계의 이전 평가표나 결과가 재수집에 복원되지 않게 한다.
   if (!steps.length) return undefined;
@@ -130,12 +165,8 @@ export async function collectNoticeEvaluation(
           }
           // 등록 건수가 없으면 상세 요청을 생략한다.
           if (count === 0) return { code, count };
-          // 등록된 유형의 평가표 원본을 같은 단계로 요청한다.
-          const detail = await postG2b(sheetPath, `${frame}_EvstPV_wframe_popupCnts_sbmSrch`, {
-            dlEvlCommM: { ...identity, evlTyCd: code, evlStepVal: step },
-          }, request, sheetMenu);
-          // 상세 배열을 검증하고 전체 원본 응답을 반환한다.
-          responseRows(detail, "dlEvstInfoL");
+          // 등록된 유형의 평가표 원본을 공통 상세 조회로 요청한다.
+          const detail = await collectEvaluationSheet(key, code, step, frame, request,);
           return { code, count, detail };
         } catch (error) {
           // 실패 이력을 남기고 확인이 끝난 양수 건수만 보존한다.

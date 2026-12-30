@@ -259,8 +259,8 @@ test("경쟁적대화 최종제안요청서 교부내용 기타는 교부 후 �
 test("경쟁적대화 첨부파일은 화면표시여부가 null인 파일도 표시한다", function verifyCompetitiveAttachments() {
   // 화면표시여부와 파일명에 따른 첨부파일 표시 조건을 재현한다.
   const attachmentList = [
-    { atchFileSqno: 1, orgnlAtchFileNm: "공고서.hwp", scrnIndtYn: "Y" },
-    { atchFileSqno: 2, orgnlAtchFileNm: "기본제안요청서.pdf", scrnIndtYn: null },
+    { atchFileSqno: 1, orgnlAtchFileNm: "공고서.hwp", scrnIndtYn: "Y", atchFileKndCd: "첨020297" },
+    { atchFileSqno: 2, orgnlAtchFileNm: "기본제안요청서.pdf", scrnIndtYn: null, atchFileKndCd: "첨020066" },
     { atchFileSqno: 3, orgnlAtchFileNm: "비공개.pdf", scrnIndtYn: "N" },
     { atchFileSqno: 4, orgnlAtchFileNm: "표시여부누락.pdf" },
     { atchFileSqno: 5, orgnlAtchFileNm: "", scrnIndtYn: null },
@@ -270,10 +270,10 @@ test("경쟁적대화 첨부파일은 화면표시여부가 null인 파일도 �
     attachments: { dlUntyAtchFileL: attachmentList },
   };
 
-  // 경쟁적대화와 일반공고의 섹션 제목 및 첨부파일 표시 조건을 비교한다.
-  for (const [method, title, excludedTitle, expected] of [
-    ["낙030008", "경쟁적대화-첨부파일", "파일첨부", ["공고서.hwp", "기본제안요청서.pdf"]],
-    ["낙030005", "파일첨부", "경쟁적대화-첨부파일", ["공고서.hwp"]],
+  // 경쟁적대화와 일반공고의 섹션 제목 및 첨부파일 표시 조건과 문서구분 명칭을 비교한다.
+  for (const [method, title, excludedTitle, expected, expectedTypes] of [
+    ["낙030008", "경쟁적대화-첨부파일", "파일첨부", ["공고서.hwp", "기본제안요청서.pdf"], ["공고서(원본)", "제안요청서"]],
+    ["낙030005", "파일첨부", "경쟁적대화-첨부파일", ["공고서.hwp"], ["공고서(원본)"]],
   ]) {
     const payload = {
       dmItemMap: { ...detail, scsbdMthdCd: method },
@@ -287,6 +287,9 @@ test("경쟁적대화 첨부파일은 화면표시여부가 null인 파일도 �
     assert.deepEqual(section.rows.map((row) => row[section.columns.indexOf("파일명")].value), expected);
     assert.deepEqual(getNoticeAttachmentFiles(payload, documents).map(({ filename }) => filename), expected);
 
+    // 경쟁적대화와 일반공고에 동일한 공통 문서구분 명칭을 적용하는지 확인한다.
+    assert.deepEqual(getNoticeAttachmentFiles(payload, documents).map(({ documentType }) => documentType), expectedTypes);
+
     // 표시 가능한 첨부파일이 없으면 첨부파일 섹션 전체를 숨긴다.
     const hiddenDocuments = {
       attachments: { dlUntyAtchFileL: attachmentList.slice(2) },
@@ -294,5 +297,67 @@ test("경쟁적대화 첨부파일은 화면표시여부가 null인 파일도 �
     const hidden = getNoticeDisplay(payload, hiddenDocuments);
     assert.ok(hidden.every((section) => section.title !== title));
     assert.deepEqual(getNoticeAttachmentFiles(payload, hiddenDocuments), []);
+  }
+});
+
+/** 일반용역 경쟁적대화의 공동면허 항목 값 변환 및 표시 조건을 검증한다. */
+test("경쟁적대화 공동면허 항목은 원본 코드에 따라 표시 문구를 변환한다", function verifyJointLicenseFields() {
+  const cases = [
+    ["N", "Y", "면허보유여부 체크함", "사전확인"],
+    ["Y", "N", "면허보유여부 체크안함", "확인안함"],
+    ["X", "X", "면허보유여부 체크안함", "확인안함"],
+    ["", "", undefined, undefined],
+    [null, null, undefined, undefined],
+    [undefined, undefined, undefined, undefined],
+    ["N", "", "면허보유여부 체크함", undefined],
+    ["", "Y", undefined, "사전확인"],
+  ];
+
+  const licenseLabel = "공동수급협정서공동면허보유체크여부";
+  const confirmationLabel = "공동수급협정서면허사전확인여부";
+
+  // 일반용역 경쟁적대화의 값 변환과 빈 값 숨김을 확인한다.
+  for (const [license, confirmation, expectedLicense, expectedConfirmation] of cases) {
+    const dmItemMap = {
+      ...detail,
+      agrtLcnsLmtExcpYn: license,
+      agrtLcnsIdntTrgtYn: confirmation,
+    };
+
+    const original = { ...dmItemMap };
+    const sections = getNoticeDisplay({ dmItemMap });
+    const fields = sections.find(({ title }) => title === "공고일반").fields;
+
+    assert.equal(
+      fields.find(({ label }) => label === licenseLabel)?.value,
+      expectedLicense,
+    );
+    assert.equal(
+      fields.find(({ label }) => label === confirmationLabel)?.value,
+      expectedConfirmation,
+    );
+
+    // 표시 값 변환이 원본 응답을 변경하지 않는지 확인한다.
+    assert.deepEqual(dmItemMap, original);
+  }
+
+  // 물품 경쟁적대화 및 일반공고에서는 두 항목을 표시하지 않는다.
+  for (const dmItemMap of [
+    { ...detail, prcmBsneSeCd: "01" },
+    { ...detail, scsbdMthdCd: "낙030005" },
+  ]) {
+    const sections = getNoticeDisplay({
+      dmItemMap: {
+        ...dmItemMap,
+        agrtLcnsLmtExcpYn: "N",
+        agrtLcnsIdntTrgtYn: "Y",
+      },
+    });
+
+    const fields = sections.find(({ title }) => title === "공고일반").fields;
+
+    assert.ok(fields.every(({ label }) =>
+      label !== licenseLabel && label !== confirmationLabel,
+    ));
   }
 });
