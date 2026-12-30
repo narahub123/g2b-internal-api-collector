@@ -3,6 +3,8 @@ import { formatG2bDisplayDate, formatG2bDisplayDateTime, formatG2bDisplayRate } 
 import { formatG2bPhone } from "@/shared/lib/g2b-phone";
 // 기존 상세 화면의 공통 필드 및 표 생성 계약을 재사용한다.
 import type { fields, getRelatedNoticeKeys, record, table } from "./notice-display";
+// 경쟁적대화와 같은 첫 행 병합 구성을 카탈로그 구매대상물품 표에서도 사용한다.
+import { dialogueAndCatalogPurchaseItemLayout } from "./notice-table-layout";
 
 // 공통 표시 모델이 만든 연관정보 섹션을 카탈로그 화면에 삽입하는 데 사용한다.
 type CatalogRelations = {
@@ -48,6 +50,9 @@ export function getCatalogNoticeSections(
   const { fields, table, record } = builders;
   // 카탈로그 전용 API가 반환한 공고 본문을 읽는다.
   const detail = record(payload.dlBidPbancM);
+  // 카탈로그 중 내자와 일반용역에만 두 행 구조를 적용한다.
+  const purchaseItemLayout = detail.prcmBsneSeCd === "01" || detail.prcmBsneSeCd === "03"
+    ? dialogueAndCatalogPurchaseItemLayout : undefined;
   // 공고담당자 연락처는 이름과 전화번호가 있는 부분만 조합한다.
   const phone = typeof detail.picTlphNo === "string" && detail.picTlphNo.trim()
     ? formatG2bPhone(detail.picTlphNo) : "";
@@ -121,13 +126,18 @@ export function getCatalogNoticeSections(
     },
     // 기존 공고처럼 구매대상물품 앞에 공통 연관정보를 표시한다.
     ...(relations ? [relations] : []),
-    // 공통 테이블에서 원본의 열과 순번 순서를 유지한다.
-    table("구매대상물품", items, [
-      ["dmstUntyGrpNm", "수요기관"], ["dtlsPrnmNm", "세부품명"], ["dlvgdsPlacNm", "납품장소"],
-      ["prchsDtlItemQty", "수량"], ["prchsDtlItemUntVal", "단위"], ["prchsDtlItemUprc", "추정단가(원)"],
-      ["dtlsPrnmNo", "세부품명번호/물품식별번호"], ["itemDtlSpecCn", "규격"],
-      ["deliveryTerm", "납품기한(일수)"], ["devyCndtNm", "인도조건"],
-    ], undefined, undefined, true),
+    {
+      // 원본 열 순서를 유지하고 대상 업무의 수량에만 정수 형식을 적용한다.
+      ...table("구매대상물품", items, [
+        ["dmstUntyGrpNm", "수요기관"], ["dtlsPrnmNm", "세부품명"], ["dlvgdsPlacNm", "납품장소"],
+        ["prchsDtlItemQty", "수량", purchaseItemLayout ? "integer" : undefined],
+        ["prchsDtlItemUntVal", "단위"], ["prchsDtlItemUprc", "추정단가(원)"],
+        ["dtlsPrnmNo", "세부품명번호/물품식별번호"], ["itemDtlSpecCn", "규격"],
+        ["deliveryTerm", "납품기한(일수)"], ["devyCndtNm", "인도조건"],
+      ], undefined, undefined, true, Boolean(purchaseItemLayout)),
+      // 두 행 구조를 지정한 표의 빈 열도 원본 위치에 유지한다.
+      layout: purchaseItemLayout,
+    },
     // 원본 화면의 마지막에 있는 파일첨부를 기존 다운로드 표로 표시한다.
     ...commonTables.filter(({ title }) => title === "파일첨부"),
   ];

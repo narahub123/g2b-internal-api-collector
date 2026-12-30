@@ -2,6 +2,8 @@ import { proposalEvaluationVisibility, proposalRfp, usesGeneralProposalDisplay }
 import { openingResultQuery } from "@/entities/opening-result/model/opening-result";
 import { noticeBaseAmountRows } from "./base-amount";
 import { getCatalogNoticeSections } from "./catalog-notice-display";
+// 구매대상물품 섹션에만 원본 그리드의 병합 구성을 지정한다.
+import { dialogueAndCatalogPurchaseItemLayout, internalPurchaseItemLayout, regularPurchaseItemLayout } from "./notice-table-layout";
 import { agreementNoticeText, getAllowedIndustriesGuidance, inlineRestrictionFields, licenseSharesGuidance, type NoticeGuidanceLine } from "./notice-inline-display";
 import type { Notice } from "./types";
 import { constructionSectionOrder, getConstructionNoticeSections } from "./construction-notice-display";
@@ -24,7 +26,15 @@ import type { NumberWithRevision } from "@/shared/lib/g2b/revision-route";
 import { formatG2bDisplayNumber, formatG2bDisplayText, type G2bDisplayFormat, } from "@/shared/lib/g2b/g2b-display-format";
 
 type RecordValue = Record<string, unknown>;
-type Column = readonly [key: string, label: string];
+/** 원본 필드와 제목, 해당 열 전용 표시 형식을 연결하는 표 열 정의다. */
+type Column = readonly [
+  /** 행 원본에서 값을 읽을 필드 이름이다. */
+  key: string,
+  /** 표 머리글에 표시할 이름이다. */
+  label: string,
+  /** 해당 열에만 적용할 형식이다. 생략하면 필드의 기존 기본 형식을 따른다. */
+  format?: G2bDisplayFormat,
+];
 type Field = readonly [key: string, label?: string, visible?: boolean, accordionTitle?: string];
 
 // 연관정보는 일반 필드 외에 관련공고와 계약 목록도 표시하므로 섹션 이름을 공유한다.
@@ -353,10 +363,17 @@ const fieldFormats: Readonly<Record<string, G2bDisplayFormat>> = {
   aamtinfosumamt2: "integer",
 };
 
-/** 기존 빈값 판정 뒤에 공고 필드의 표시 포맷을 적용한다. */
-function displayFieldValue(key: string, value: unknown): string | undefined {
+/**
+ * 빈값을 제외하고 원본 필드를 화면에 표시할 문자열로 변환한다.
+ * @param key 기존 공고 필드의 기본 형식을 찾을 키.
+ * @param value 변환할 원본 값.
+ * @param format 호출부가 지정한 열 전용 형식. 생략 시 필드의 기본 형식을 사용한다.
+ * @returns 포맷을 적용한 값. 표시할 값이 없으면 undefined.
+ */
+function displayFieldValue(key: string, value: unknown, format = fieldFormats[key]): string | undefined {
+  // 공통 빈값 판정을 적용한 뒤 대상 필드의 형식으로 변환한다.
   const text = displayValue(value);
-  return text === undefined ? undefined : formatG2bDisplayText(text, fieldFormats[key]);
+  return text === undefined ? undefined : formatG2bDisplayText(text, format);
 }
 
 /** @param value 원본 값. @returns 필드 접근이 가능한 객체 또는 빈 객체. */
@@ -390,7 +407,7 @@ export function fields(source: RecordValue, definitions: readonly Field[]) {
  * 원본 행을 공고 상세의 표로 변환한다.
  * @param title 표 제목.
  * @param source 원본 행 배열.
- * @param columns 표시할 필드와 열 제목.
+ * @param columns 표시할 필드와 열 제목 및 선택적 열 전용 형식.
  * @param linkForRow 지정된 열에 표시할 링크를 구성하는 함수.
  * @param linkColumn 링크를 붙일 필드.
  * @param sequenceSource 기존 순번 때문에 유지하던 행의 조건. 참이면 모든 원본 행, 문자열이면 해당 원본 필드에 값이 있는 행을 유지한다.
@@ -425,8 +442,8 @@ export function table(
     hasSequenceContent: rows.some(keepSequenceRow),
     rows: rows.flatMap((row) => {
       // 각 행에 표시할 데이터 열과 링크를 원래 순서대로 구성한다.
-      const cells = visible.map(([key]) => ({
-        value: displayFieldValue(key, row[key]),
+      const cells = visible.map(([key, , format]) => ({
+        value: displayFieldValue(key, row[key], format),
         href: key === linkColumn ? linkForRow?.(row) : undefined,
       }));
       // 데이터값이 있거나 기존 순번에 의해 유지하던 행만 표시 후보로 넘긴다.
@@ -951,6 +968,14 @@ export function getNoticeDisplay(
   const regionLimited = detail.rgnLmtYn === "Y";
   const licenseLimited = detail.lcnsLmtYn === "Y";
   const internalItems = detail.iritemClsfNoUseYn === "Y";
+  // 이전 저장본에도 남아 있는 MAS·MSC 낙찰방법은 일반 품목 표의 변경 대상에서 제외한다.
+  const legacyMas = detail.scsbdMthdCd === "낙030004" || detail.scsbdMthdCd === "낙030031";
+  // 업무구분과 수집 출처가 일반·우수제품·경쟁적대화에 해당할 때만 원본의 두 행 구조를 지정한다.
+  const purchaseItemLayout = (goods || services) && !legacyMas && !privateNoticeResult(payload) &&
+    !documents?.catalog && !documents?.foreignGoods && !documents?.lease && !documents?.reserve &&
+    !documents?.linkedInstitution && !documents?.technicalService && !documents?.construction
+    ? competitiveDialogue ? dialogueAndCatalogPurchaseItemLayout : internalItems ? internalPurchaseItemLayout : regularPurchaseItemLayout
+    : undefined;
   // 평가담당자 표시 조건이 충족되면 담당자 여부를 화면용 문자열로 변환한다.
   const contacts =
     showEvaluator && Array.isArray(payload.dmItemList2)
@@ -1312,22 +1337,29 @@ export function getNoticeDisplay(
     ]),
     // 전용 상세에서 원본 일정 순번만으로 유지하던 행을 보존한다.
     table("입찰진행정보", payload.dmItemList1, schedule, undefined, undefined, construction || technicalService ? "ord" : undefined),
-    table(
-      "구매대상물품",
-      // 일반용역 자체조달 일반공고는 자체물품 사용 시에만 품목을 표시한다.
-      services && own && (competitiveDialogue || !internalItems) ? undefined : internalItems && !competitiveDialogue ? payload.dmItrlItemItemList : payload.dmItemItemList,
-      // 경쟁적대화 순서를 적용하고 일반 화면에는 기존 자체물품 열을 유지한다.
-      competitiveDialogue ? competitiveDialogueItemColumns : internalItems
-        ? [
-            ...itemColumns.slice(0, 3),
-            ["iritemClsfNm", "자체물품명"],
-            ...itemColumns.slice(3, 11),
-            ["iritemClsfNo", "자체물품번호"],
-            ...itemColumns.slice(11),
-          ]
-        : itemColumns,
-      undefined, undefined, true,
-    ),
+    {
+      // 품목 배열과 노출 조건을 유지한 채 대상 표의 열을 원본 위치에 고정한다.
+      ...table(
+        "구매대상물품",
+        // 일반용역 자체조달 일반공고는 자체물품 사용 시에만 품목을 표시한다.
+        services && own && (competitiveDialogue || !internalItems) ? undefined : internalItems && !competitiveDialogue ? payload.dmItrlItemItemList : payload.dmItemItemList,
+        // 경쟁적대화 순서를 적용하고 일반 화면에는 기존 자체물품 열을 유지한다.
+        competitiveDialogue ? competitiveDialogueItemColumns.map(([key, label]): Column =>
+          // 경쟁적대화의 대상 표에서만 수량에 정수 형식을 사용한다.
+          [key, label, key === "prchsDtlItemQty" && purchaseItemLayout ? "integer" : undefined]) : internalItems
+          ? [
+              ...itemColumns.slice(0, 3),
+              ["iritemClsfNm", "자체물품명"],
+              ...itemColumns.slice(3, 11),
+              ["iritemClsfNo", "자체물품번호"],
+              ...itemColumns.slice(11),
+            ]
+          : itemColumns,
+        undefined, undefined, true, Boolean(purchaseItemLayout),
+      ),
+      // 공통 표가 품목을 두 행으로 표시할 때 참조하는 명시적인 병합 구성이다.
+      layout: purchaseItemLayout,
+    },
     // 기술용역 담당자 목록은 별도 응답 배열의 모든 행을 원래 순서대로 유지한다.
     table(
       "담당자정보 목록",
