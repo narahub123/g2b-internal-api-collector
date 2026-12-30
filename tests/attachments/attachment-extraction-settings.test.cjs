@@ -62,7 +62,7 @@ async function verifyMigration(context) {
   assert.match(lookup.rows[0].detail, /SEARCH .* USING INDEX .*\(key=\?\)/);
   const db = new G2bDatabase(client);
   assert.deepEqual(await readAttachmentExtractionSettings(db), {
-    enabled: true, documentKinds: [...attachmentDocumentKinds.keys()], fileFormats: attachmentFileFormats,
+    enabled: true, documentKinds: [...attachmentDocumentKinds.keys()], fileFormats: attachmentFileFormats.filter((format) => format !== "html"),
     noticeFilePreference: "original",
   });
   // SQL 자체도 양의 정수와 NULL 이외의 주기를 거절한다.
@@ -127,6 +127,8 @@ async function verifyReusableSettings(context) {
   assert.match(html, /예산산출내역서/);
   assert.match(html, /공고서 추출 우선순위/);
   assert.match(html, /원본 우선/);
+  // 원본 저장 형식이 두 확장자를 하나의 선택지로 제공하는지 확인한다.
+  assert.match(html, /HTML \(\.html, \.htm\)/);
   // 유효하지 않은 형식을 거절한 뒤 동일 카드의 유효한 설정을 저장한다.
   form.append("fileFormats", "zip");
   assert.ok((await saveAttachmentExtractionSettings(form)).error);

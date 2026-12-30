@@ -14,14 +14,21 @@ test("둘 다 추출할 수 없는 공고서 쌍에는 선택 대상이 없다",
   ];
   // 관리자가 어느 정책을 골라도 두 행에 모두 추출 불가 상태를 반환한다.
   for (const policy of ["original", "pdf", "smallest"]) {
-    const rows = await attachmentSelections(files, async () => policy);
+    const rows = await attachmentSelections(files, async () => ({ noticeFilePreference: policy, fileFormats: ["hwp", "pdf"] }));
     assert.deepEqual(rows.map(({ alternatives, pairUnavailable }) => ({ alternatives, pairUnavailable })), [
       { alternatives: [], pairUnavailable: true }, { alternatives: [], pairUnavailable: true },
     ]);
   }
   // 한쪽만 제한을 통과할 때는 정책보다 추출 가능 여부를 우선한다.
-  const rows = await attachmentSelections([{ ...files[0], bytes: 10 }, files[1]], async () => "pdf");
+  const rows = await attachmentSelections([{ ...files[0], bytes: 10 }, files[1]], async () => ({ noticeFilePreference: "pdf", fileFormats: ["hwp", "pdf"] }));
   assert.deepEqual(rows.map(({ alternatives }) => alternatives.map(({ id }) => id)), [[], ["a"]]);
+  // HTML 공고서 원본은 형식을 활성화했을 때만 원본 우선 정책의 대상이 된다.
+  const htmlPair = [{ ...files[0], filename: "공고서.htm", bytes: 10 }, { ...files[1], bytes: 20 }];
+  const disabled = await attachmentSelections(htmlPair, async () => ({ noticeFilePreference: "original", fileFormats: ["pdf"] }));
+  const enabled = await attachmentSelections(htmlPair, async () => ({ noticeFilePreference: "original", fileFormats: ["html", "pdf"] }));
+  // 형식을 선택하기 전에는 PDF, 선택한 뒤에는 HTML 원본이 각 쌍에서 우선한다.
+  assert.deepEqual(disabled.map(({ alternatives }) => alternatives.map(({ id }) => id)), [["b"], []]);
+  assert.deepEqual(enabled.map(({ alternatives }) => alternatives.map(({ id }) => id)), [[], ["a"]]);
 });
 
 /** 공고 본문 원본과 변환본으로 정책과 범위 제한을 검증한다. */

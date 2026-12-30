@@ -28,6 +28,19 @@ export type AttachmentPreviewLookup = (
   source: string, group: string | undefined, seq: string,
 ) => AttachmentPreview | undefined;
 
+// 원본 HTML 저장에 적용하는 형식, 재사용 버전과 최대 바이트 수다.
+export const htmlAttachment = { format: "html", version: "original-1", maxBytes: 5 * 1024 * 1024 } as const;
+
+/**
+ * HTML 원본으로 처리할 파일인지 기존 확장자 판별 규칙으로 확인한다.
+ * @param filename 첨부 목록에서 확인한 파일명.
+ * @returns HTML 또는 HTM 확장자이면 참.
+ */
+export function isHtmlAttachment(filename: string) {
+  // 대소문자를 정규화한 확장자에 두 표기를 허용한다.
+  return ["html", "htm"].includes(attachmentNameParts(filename).extension);
+}
+
 // 동일 진입점을 사용해도 캐시와 화면에서는 원본 확장자를 구분한다.
 export const supportedFormats: readonly string[] = [
   "pdf", "hwp", "hwpx", "hml", "hwpml", "xls", "xlsx", "docx", "pptx",

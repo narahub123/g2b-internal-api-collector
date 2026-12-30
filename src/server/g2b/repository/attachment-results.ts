@@ -1,4 +1,21 @@
 import type { G2bDatabase } from "./database";
+
+/**
+ * 미리보기 요청에 해당하는 HTML 원본과 다운로드 시 확인한 문자 인코딩을 가져온다.
+ * @param db 결과 테이블을 조회할 PostgreSQL 연결.
+ * @param resultId 접근 권한과 서명이 확인된 결과 ID.
+ * @returns 원본이 존재하면 바이트와 인코딩, 없으면 undefined.
+ * @throws 원본 조회에 실패한 DB 오류.
+ */
+export async function readAttachmentHtmlOriginal(db: G2bDatabase, resultId: number) {
+  // 결과 ID의 기본 키로 한 건을 조회하고 드라이버 간 동일한 문자열 표현으로 받는다.
+  const row = await db.prepare("SELECT encode(body, 'base64') AS body, charset FROM g2b_attachment_html_originals WHERE result_id = ?")
+    .get(resultId);
+  // 조회한 바이트를 그대로 복원하고 누락된 원본은 호출자에게 알린다.
+  return typeof row?.body === "string"
+    ? { body: Buffer.from(row.body, "base64"), charset: typeof row.charset === "string" ? row.charset : undefined }
+    : undefined;
+}
 import type { AttachmentDocument, DocumentUnit } from "@/shared/model/g2b/attachment-document";
 
 /**

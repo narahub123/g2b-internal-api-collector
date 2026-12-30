@@ -1,4 +1,4 @@
-import type { AttachmentExtractor } from "@/shared/model/g2b/attachment-extraction";
+import { isHtmlAttachment, type AttachmentExtractor } from "@/shared/model/g2b/attachment-extraction";
 import { readAttachmentExtractionSettings } from "./attachment-extraction-settings";
 import type { AttachmentExtractionSettingsValue } from "@/shared/model/g2b/attachment-extraction-settings";
 import { chooseNoticePair } from "@/shared/model/g2b/notice-attachment-preference";
@@ -76,21 +76,51 @@ async function eligibleAttachmentFiles(db: G2bDatabase, candidates: readonly Att
 }
 
 /**
+ * 설정을 통과한 첨부를 저장 방식과 함께 등록용 JSON으로 변환한다.
+ * @param files 자동 등록이 확정된 첨부.
+ * @returns 실행 모드가 포함된 SQL 입력 JSON.
+ */
+function serializeAttachmentJobs(files: readonly AttachmentJobFile[]) {
+  // HTML은 원본 보관 모드로, 다른 지원 형식은 문서 추출 모드로 접수한다.
+  return JSON.stringify(files.map(
+    /**
+     * 파일명으로 자동 등록의 실행 모드를 확정한다.
+     * @param file 설정 필터를 통과한 첨부.
+     * @returns 큐 모드를 포함한 파일 데이터.
+     */
+    function toJob(file) {
+      // 작업 모드는 SQL에서 분리해 큐 열에 저장한다.
+      return { ...file, mode: isHtmlAttachment(file.filename) ? "store_original" : "extract" };
+    }));
+}
+
+/**
  * 공용 큐에 확정된 파일을 같은 잠금 순서로 추가하는 SQL을 구성한다.
  * @param files 등록할 파일과 조기 다운로드 정보.
  * @param verifyLease 잠근 공고 실행권이 있어야 등록할지 여부.
  * @returns 기존 작업 상태와 수동 우선순위를 보존하는 삽입 문장.
  */
 function attachmentInsertSql(files: readonly AttachmentJobFile[], verifyLease = false) {
-  // 같은 ID의 대기 작업에는 확보한 조기 다운로드 정보만 채운다.
-  const conflict = files.some(({ download }) => download)
-    ? `DO UPDATE SET file = jsonb_set(g2b_attachment_jobs.file::jsonb, '{download}', excluded.file::jsonb->'download')::text
-       WHERE excluded.file::jsonb->'download' IS NOT NULL AND g2b_attachment_jobs.file::jsonb->'download' IS NULL
-         AND g2b_attachment_jobs.status IN ('pending', 'retry_wait')`
+  // 설정을 새로 적용한 HTML은 기존 해시 확인 작업을 원본 보관으로 승격할 수 있다.
+  const promote = "excluded.mode = 'store_original' AND g2b_attachment_jobs.mode = 'hash_only' AND g2b_attachment_jobs.result_id IS NULL";
+  // 대기 중인 작업에는 유효한 조기 다운로드 정보가 없을 때만 새 정보를 채운다.
+  const addDownload = `excluded.file::jsonb->'download' IS NOT NULL AND g2b_attachment_jobs.file::jsonb->'download' IS NULL
+    AND g2b_attachment_jobs.status IN ('pending', 'retry_wait')`;
+  // 실행 중이면 소유권을 유지하고 기존 실행의 종료 시점에 원본 보관으로 다시 대기한다.
+  const conflict = files.some(({ download, filename }) => download || isHtmlAttachment(filename))
+    ? `DO UPDATE SET file = CASE WHEN ${addDownload}
+         THEN jsonb_set(g2b_attachment_jobs.file::jsonb, '{download}', excluded.file::jsonb->'download')::text
+         ELSE g2b_attachment_jobs.file END,
+       mode = CASE WHEN ${promote} THEN excluded.mode ELSE g2b_attachment_jobs.mode END,
+       status = CASE WHEN ${promote} AND g2b_attachment_jobs.status <> 'running' THEN 'pending' ELSE g2b_attachment_jobs.status END,
+       attempts = CASE WHEN ${promote} THEN 0 ELSE g2b_attachment_jobs.attempts END,
+       available_at = CASE WHEN ${promote} THEN 0 ELSE g2b_attachment_jobs.available_at END,
+       error = CASE WHEN ${promote} THEN NULL ELSE g2b_attachment_jobs.error END
+       WHERE (${promote}) OR (${addDownload})`
     : "DO NOTHING";
   // 조기 등록은 실행권 행이 없으면 입력 후보가 있어도 DB 쓰기를 수행하지 않는다.
   return `INSERT INTO g2b_attachment_jobs(id, file, priority, mode)
-    SELECT item->>'id', item::text, 0, 'extract'
+    SELECT item->>'id', (item - 'mode')::text, 0, item->>'mode'
     FROM ${verifyLease ? "active_lease CROSS JOIN " : ""}jsonb_array_elements(?::jsonb) AS items(item)
     ORDER BY item->>'id' ON CONFLICT(id) ${conflict}`;
 }
@@ -105,7 +135,7 @@ export async function registerAutomaticAttachments(db: G2bDatabase, candidates: 
   // 설정에서 제외된 후보만 남았거나 빈 묶음이면 쓰지 않는다.
   const files = await eligibleAttachmentFiles(db, candidates);
   if (!files.length) return;
-  await db.prepare(attachmentInsertSql(files)).run(JSON.stringify(files));
+  await db.prepare(attachmentInsertSql(files)).run(serializeAttachmentJobs(files));
 }
 
 /**
@@ -125,7 +155,7 @@ export async function registerEarlyNoticeAttachments(db: G2bDatabase, token: str
   // PostgreSQL의 한 문장 안에서 실행권 잠금과 변경을 묶고, 중복으로 변경이 없어도 실행권 행을 반환한다.
   const rows = await db.prepare(`WITH active_lease AS MATERIALIZED (${noticeWorkerLeaseForUpdateSql}),
     registered AS (${attachmentInsertSql(files, true)} RETURNING id)
-    SELECT registered.id FROM active_lease LEFT JOIN registered ON true`).all(token, JSON.stringify(files));
+    SELECT registered.id FROM active_lease LEFT JOIN registered ON true`).all(token, serializeAttachmentJobs(files));
   // 실행권이 없으면 결과가 완전히 비며, 유효한 상태에서 변경이 없으면 ID가 비어 있다.
   if (!rows.length) throw new NoticeWorkerLeaseLostError();
   return rows.flatMap(({ id }) => typeof id === "string" ? [id] : []);

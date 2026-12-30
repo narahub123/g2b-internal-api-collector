@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { open } from "node:fs/promises";
+import { open, readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { getG2bDatabase } from "@/server/g2b/repository";
 import { readAttachmentExtractionSettings } from "@/server/g2b/repository/attachment-extraction-settings";
@@ -15,7 +15,7 @@ import {
 } from "@/shared/config/g2b-attachment-worker";
 import { listAttachmentJobs, preferredPdfFiles, resolveAttachmentJobDownload, selectAttachmentRegistrationCandidates } from "./attachment-catalog";
 import { selectAutomaticAttachmentCandidates } from "@/server/g2b/repository/attachment-auto-registration";
-import { findAttachmentExtractor, type AttachmentExtractor } from "@/shared/model/g2b/attachment-extraction";
+import { findAttachmentExtractor, htmlAttachment, isHtmlAttachment, type AttachmentExtractor } from "@/shared/model/g2b/attachment-extraction";
 import { cleanAbandonedAttachments, createAttachmentExtractionRunner, PermanentExtractionError, removeTemporaryAttachment, temporaryAttachmentPath } from "./extraction-process";
 
 type Queue = ReturnType<typeof openAttachmentQueue>;
@@ -34,7 +34,7 @@ class PermanentDownloadError extends Error {}
  * @throws 중단, 읽기·쓰기 실패 또는 파일 크기 검증 실패를 전달한다.
  */
 export async function hashAttachmentBody(body: ReadableStream<Uint8Array>, signal: AbortSignal,
-  expectedBytes?: number, temporary?: { path: string; extractor: AttachmentExtractor }) {
+  expectedBytes?: number, temporary?: { path: string; extractor: Pick<AttachmentExtractor, "format" | "maxBytes"> }) {
   const hash = createHash("sha256");
   const reader = body.getReader();
   const abort = () => { void reader.cancel(signal.reason).catch(() => {}); };
@@ -63,7 +63,13 @@ export async function hashAttachmentBody(body: ReadableStream<Uint8Array>, signa
   }
 }
 
-function sizeLimitError(extractor: AttachmentExtractor) {
+/**
+ * 알려진 크기나 다운로드 중 읽은 크기가 제한을 넘으면 영구 실패로 분류한다.
+ * @param extractor 제한과 오류에 표시할 형식.
+ * @returns 재시도를 요청하지 않는 용량 제한 오류.
+ */
+function sizeLimitError(extractor: Pick<AttachmentExtractor, "format" | "maxBytes">) {
+  // 관리자가 확인할 수 있도록 제한을 MiB 단위로 표시한다.
   const limitMiB = extractor.maxBytes / (1024 * 1024);
   return new PermanentExtractionError(extractor.format.toUpperCase() + "가 " + limitMiB + " MiB 제한을 초과했습니다.");
 }
@@ -112,8 +118,15 @@ async function processClaim(queue: Queue, claim: Claim, stopping: AbortSignal, r
         throw new PermanentDownloadError("현재 처리 가능한 첨부가 아닙니다.");
       const extractor = claim.mode === "extract" ? resolveExtractor(file.filename) : undefined;
       if (claim.mode === "extract" && !extractor) throw new PermanentExtractionError("등록된 첨부 추출기가 없습니다.");
-      if (extractor) {
-        if (file.bytes !== undefined && file.bytes > extractor.maxBytes) throw sizeLimitError(extractor);
+      // HTML 원본도 기존 제한·해시·임시 파일 정리 경로로 다운로드한다.
+      const originalHtml = claim.mode === "store_original" && isHtmlAttachment(file.filename);
+      // 등록 상태와 원본 파일 형식이 달라지면 잘못된 형식으로 저장하지 않는다.
+      if (claim.mode === "store_original" && !originalHtml)
+        throw new PermanentDownloadError("HTML 원본 보관 대상이 아닙니다.");
+      // 원본 보관 또는 추출에 사용할 형식별 다운로드 제한을 적용한다.
+      const handler = originalHtml ? htmlAttachment : extractor;
+      if (handler) {
+        if (file.bytes !== undefined && file.bytes > handler.maxBytes) throw sizeLimitError(handler);
         temporaryPath = temporaryAttachmentPath();
       }
       signal.throwIfAborted();
@@ -123,24 +136,35 @@ async function processClaim(queue: Queue, claim: Claim, stopping: AbortSignal, r
       if (!url || url.origin !== "https://www.g2b.go.kr") throw new PermanentDownloadError("다운로드 주소를 확인할 수 없습니다.");
       const response = await fetch(url, { signal, redirect: "error", cache: "no-store" });
       const htmlError = /^text\/html\b/i.test(response.headers.get("content-type") ?? "") &&
-        !/\.html?$/i.test(file.filename);
+        !isHtmlAttachment(file.filename);
       if (!response.ok || !response.body || htmlError) {
         await response.body?.cancel();
         if ([401, 403, 404, 410].includes(response.status)) throw new PermanentDownloadError("첨부 다운로드가 허용되지 않습니다.");
         throw new Error(`첨부 원본 응답을 확인할 수 없습니다 (HTTP ${response.status}).`);
       }
-      const temporary = extractor && temporaryPath ? { path: temporaryPath, extractor } : undefined;
+      // 원본과 추출 입력에는 동일한 스트리밍 크기 검사와 해시 계산을 적용한다.
+      const temporary = handler && temporaryPath ? { path: temporaryPath, extractor: handler } : undefined;
       const hash = await hashAttachmentBody(response.body, signal, file.bytes, temporary);
-      if (temporary) {
+      if (originalHtml && temporary) {
+        // 파일 내용이 이미 보관되어 있으면 본문을 메모리로 읽지 않고 저장 결과를 연결한다.
+        const resultId = await queue.findExtractionId(hash, htmlAttachment);
+        // 응답이 지정한 문자 인코딩은 원본과 별도로 저장하여 미리보기에서만 사용한다.
+        const charset = /\bcharset\s*=\s*["']?([\w-]+)/i.exec(response.headers.get("content-type") ?? "")?.[1];
+        // 실행권을 잃으면 원본 읽기와 완료 저장을 함께 중단한다.
+        lifecycle.throwIfAborted();
+        outcome = { hash, extraction: resultId !== undefined
+          ? { ...htmlAttachment, resultId }
+          : { ...htmlAttachment, original: { body: await readFile(temporary.path, { signal: lifecycle }), charset } } };
+      } else if (temporary && extractor) {
         lifecycle.throwIfAborted();
         // 원본 해시가 같아도 형식과 추출 버전이 일치할 때만 재사용한다.
-        const { format, version } = temporary.extractor;
+        const { format, version } = extractor;
         // 저장된 결과 ID를 조회해 완료 처리에서 같은 캐시 키를 다시 조회하는 왕복을 줄인다.
-        const resultId = await queue.findExtractionId(hash, temporary.extractor);
+        const resultId = await queue.findExtractionId(hash, extractor);
         // 저장 결과가 있으면 ID를 전달하고, 없으면 워커의 자식 프로세스에서 문서를 추출한다.
         outcome = resultId !== undefined
           ? { hash, extraction: { format, version, resultId } }
-          : { hash, extraction: { format, version, result: await extractionRunner.extract(temporary.extractor, temporary.path, lifecycle) } };
+          : { hash, extraction: { format, version, result: await extractionRunner.extract(extractor, temporary.path, lifecycle) } };
         // 조회나 추출이 끝나는 동안 작업 실행권을 잃었으면 저장을 중단한다.
         lifecycle.throwIfAborted();
       } else {

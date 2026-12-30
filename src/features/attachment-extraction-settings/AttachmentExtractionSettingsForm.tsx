@@ -211,7 +211,8 @@ export function AttachmentExtractionSettingsForm({ settings }: { settings: Attac
                       );
                     }}
                     disabled={pending} />
-                  {format.toUpperCase()}
+                  {/* 같은 정책으로 처리하는 HTML 확장자 두 가지를 함께 표시한다. */}
+                  {format === "html" ? "HTML (.html, .htm)" : format.toUpperCase()}
                 </label>
               ))}
             </div>

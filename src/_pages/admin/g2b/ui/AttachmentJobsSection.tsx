@@ -31,7 +31,8 @@ export async function AttachmentJobsSection({ owner }: { owner: AttachmentOwner 
                     {alternatives.length && !preference
                       ? `PDF 우선 처리 · ${alternatives.map((pdf) => decodeHTMLStrict(pdf.filename)).join(", ")}`
                       : status?.resultId != null
-                        ? status.characterCount === 0 ? "텍스트 없음" : "추출 완료"
+                        // HTML 결과는 원본 저장 성공을 나타낸다.
+                        ? status.format === "html" ? "HTML 원본 저장 완료" : status.characterCount === 0 ? "텍스트 없음" : "추출 완료"
                         : status?.status === "running" && status.mode === "extract" ? "추출 처리 중"
                         : labels[String(status?.status)] ?? "등록 전"}
                     {!!status && ` · ${status.priority === 1 ? "수동" : "자동"}`}
