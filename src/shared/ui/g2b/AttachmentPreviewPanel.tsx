@@ -23,6 +23,7 @@ const PreviewContext = createContext<{
   panelId: string;
   activeRow?: string;
   open: (file: Preview) => void;
+  close: () => void;
 } | null>(null);
 
 /** 테이블의 선택 상태를 관리하고 선택한 파일의 미리보기를 바로 아래에 표시한다. */
@@ -30,24 +31,32 @@ export function AttachmentPreviewPanel({ children }: { children: ReactNode }) {
   const panelId = useId();
   const [selection, setSelection] = useState<{ file: Preview; page: number }>();
 
+  // 목록과 미리보기 영역에서 동일한 닫기 동작을 사용한다.
+  const close = () => setSelection(undefined);
+
   return (
     <PreviewContext.Provider value={{
       panelId,
       activeRow: selection?.file.rowKey,
       open: (file) => setSelection({ file, page: 1 }),
+      close,
     }}>
       <div className="grid min-w-0 gap-3">
         {children}
         {/* HTML은 문서 단위 조회와 페이지 이동 없이 격리된 원본 미리보기를 표시한다. */}
         {selection?.file.format === "html" ? (
-          <HtmlAttachmentPreview id={panelId} file={selection.file} onClose={() => setSelection(undefined)} />
+          <HtmlAttachmentPreview
+            id={panelId}
+            file={selection.file}
+            onClose={close}
+          />
         ) : selection && (
           <TextUnitPreview
             id={panelId}
             file={selection.file}
             page={selection.page}
             onPageChange={(page) => setSelection({ file: selection.file, page })}
-            onClose={() => setSelection(undefined)}
+            onClose={close}
           />
         )}
       </div>
@@ -56,22 +65,35 @@ export function AttachmentPreviewPanel({ children }: { children: ReactNode }) {
 }
 
 /**
- * 해당 행을 선택하고 파일의 미리보기를 테이블 하단에 연다.
+ * 해당 행의 파일 미리보기를 열거나 닫는다.
  * @param props 파일명과 결과 ID, 접근 서명 및 선택 행을 담은 입력.
  * @returns 패널이 있을 때 파일 미리보기 버튼, 없으면 null.
  */
 export function AttachmentPreviewButton({ file }: { file: Preview }) {
   const panel = useContext(PreviewContext);
   if (!panel) return null;
-  // 선택된 행과 형식에 맞는 버튼 이름을 접근성 상태와 함께 제공한다.
+
+  // 현재 선택된 행의 미리보기 상태를 확인한다.
   const expanded = panel.activeRow === file.rowKey;
-  // 파일 형식과 관계없이 동일한 미리보기 버튼명을 사용한다.
-  const label = "보기";
-  // 공용 패널을 열고 현재 버튼의 확장 상태를 갱신한다.
+
+  // 미리보기 상태에 따라 버튼 이름을 변경한다.
+  const label = expanded ? "닫기" : "보기";
+
+  const ariaLabel = file.format === "html"
+    ? label
+    : `추출 내용 ${label}`;
+
+  // 선택된 행은 닫고, 선택되지 않은 행은 미리보기를 연다.
   return (
-    <Button type="button" size="sm" variant="outline" aria-expanded={expanded}
-      aria-controls={expanded ? panel.panelId : undefined} aria-label={`${file.filename} ${file.format === "html" ? label : "추출 내용 보기"}`}
-      onClick={() => panel.open(file)}>
+    <Button
+      type="button"
+      size="sm"
+      variant="outline"
+      aria-expanded={expanded}
+      aria-controls={expanded ? panel.panelId : undefined}
+      aria-label={`${file.filename} ${ariaLabel}`}
+      onClick={() => expanded ? panel.close() : panel.open(file)}
+    >
       {label}
     </Button>
   );
