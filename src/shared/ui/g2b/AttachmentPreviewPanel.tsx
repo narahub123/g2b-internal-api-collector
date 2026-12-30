@@ -78,7 +78,7 @@ export function AttachmentPreviewButton({ file }: { file: Preview }) {
 }
 
 /**
- * 선택한 HTML의 표시용 본문을 조회하고 스크립트와 외부 요청이 차단된 프레임에서 보여준다.
+ * 선택한 HTML을 내부 CSS와 내장 이미지가 허용되는 격리 프레임에서 보여준다.
  * @param props 결과 서명, 패널 ID 및 닫기 동작.
  * @returns 로딩·오류·빈 결과 또는 격리된 HTML 미리보기 패널.
  */
@@ -122,10 +122,10 @@ function HtmlAttachmentPreview({ id, file, onClose }: { id: string; file: Previe
               onClick={() => void query.refetch()}>다시 시도</Button>
           </div>
         ) : query.data.html.trim() ? (
-          // 프레임의 고유 출처와 CSP를 함께 사용해 부모 문서 접근과 외부 리소스 로드를 제한한다.
+          // 격리된 출처에서 내부 스타일과 data 이미지만 허용하고 스크립트 및 외부 로드는 차단한다.
           <iframe title={`${file.filename} HTML 미리보기`} sandbox="" referrerPolicy="no-referrer"
             className="h-96 w-full rounded-md border bg-white"
-            srcDoc={`<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'"></head><body>${query.data.html}</body></html>`} />
+            srcDoc={`<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"></head><body>${query.data.html}</body></html>`} />
         ) : <p>표시할 HTML 내용이 없습니다.</p>}
     </section>
   );
