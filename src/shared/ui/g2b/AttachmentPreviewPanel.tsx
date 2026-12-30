@@ -17,7 +17,6 @@ type UnitResponse = {
   // 단위의 위치, 경고, 본문 블록을 표시하는 데 사용한다.
   document: DocumentUnit;
 };
-const locationLabels = { page: "페이지", section: "구역", sheet: "시트", slide: "슬라이드" };
 
 const PreviewContext = createContext<{
   panelId: string;
@@ -132,7 +131,7 @@ function HtmlAttachmentPreview({ id, file, onClose }: { id: string; file: Previe
   });
   // 조회 중, 실패, 본문이 없는 경우와 본문이 있는 경우를 패널 안에서 구분한다.
   return (
-    <section id={id} aria-labelledby={`${id}-title`} className="grid min-w-0 gap-3 rounded-md border p-3">
+    <section id={id} aria-labelledby={`${id}-title`} className="grid h-dvh min-w-0 grid-rows-[auto_minmax(0,1fr)] gap-3 rounded-md border p-3">
       {/* 선택한 파일을 식별하고 목록 아래의 미리보기를 닫을 수 있게 한다. */}
       <div className="flex items-center justify-between gap-2">
         <h4 id={`${id}-title`} className="min-w-0 wrap-anywhere font-medium">{file.filename}</h4>
@@ -149,7 +148,7 @@ function HtmlAttachmentPreview({ id, file, onClose }: { id: string; file: Previe
         ) : query.data.html.trim() ? (
           // 격리된 출처에서 내부 스타일과 data 이미지만 허용하고 스크립트 및 외부 로드는 차단한다.
           <iframe title={`${file.filename} HTML 미리보기`} sandbox="" referrerPolicy="no-referrer"
-            className="h-96 w-full rounded-md border bg-white"
+            className="h-full min-h-0 w-full rounded-md border bg-white"
             srcDoc={`<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"></head><body>${query.data.html}</body></html>`} />
         ) : <p>표시할 HTML 내용이 없습니다.</p>}
     </section>
@@ -207,13 +206,12 @@ function TextUnitPreview({ id, file, page, onPageChange, onClose }: {
   };
 
   return (
-    <section id={id} aria-labelledby={`${id}-title`} className="grid min-w-0 gap-3 rounded-md border p-3">
+    <section id={id} aria-labelledby={`${id}-title`} className="grid h-dvh min-w-0 grid-rows-[auto_minmax(0,1fr)] gap-3 rounded-md border p-3">
       <div className="flex items-center justify-between gap-2">
         <h4 id={`${id}-title`} className="min-w-0 wrap-anywhere font-medium">{file.filename}</h4>
         <Button type="button" size="sm" variant="ghost" onClick={onClose}>닫기</Button>
       </div>
-      <ListView pagination={{ page, totalPages: file.unitCount, onPageChange: changePage, }}>
-        <p className="mb-2 text-sm text-muted-foreground" aria-live="polite"> {page} / {file.unitCount} {file.format === "pdf" ? "페이지" : "단위"} </p>
+      <ListView fillHeight pagination={{ page, totalPages: file.unitCount, onPageChange: changePage, }}>
         {pendingPage !== undefined && ( <p role="status" className="text-sm text-muted-foreground">다음 내용을 불러오는 중입니다.</p>)}
         {failedPage !== undefined && (
           <div className="flex flex-wrap items-center gap-2">
@@ -236,11 +234,8 @@ function TextUnitPreview({ id, file, page, onPageChange, onClose }: {
                 onClick={() => void query.refetch()}>다시 시도</Button>
             </div>
           ) : (
-            // 조회가 성공하면 단위의 구조화 본문과 위치·경고를 표시한다.
+            // 조회가 성공하면 단위의 구조화 본문과 경고를 표시한다.
             <div className={`grid min-w-0 gap-2 transition-opacity ${pendingPage !== undefined ? "opacity-50" : "opacity-100"}`}>
-              {query.data.document.location && <p className="text-sm text-muted-foreground">
-                {locationLabels[query.data.document.location.kind]} {query.data.document.location.number}
-              </p>}
               {query.data.document.warnings?.map((warning, index) => (
                 <p key={index} className="wrap-anywhere text-sm">
                   {warning.page ? `${warning.page}쪽 · ` : ""}{warning.message}

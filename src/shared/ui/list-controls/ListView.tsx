@@ -15,6 +15,7 @@ type ListViewProps = {
   pagination?: ComponentProps<typeof ListPagination> | (ComponentProps<typeof ListCursorPagination> & { mode: "cursor" });
   controlsLabel?: string;
   onReset?: () => void;
+  fillHeight?: boolean;
   children: ReactNode;
 };
 
@@ -26,7 +27,7 @@ type ListViewProps = {
  * @param props.controlsLabel 지정하면 검색·필터·정렬을 처음에는 닫힌 아코디언에 표시한다.
  * @param props.onReset 전체 조회 조건을 기본값으로 되돌리는 콜백. 편집 중인 입력도 함께 지운다.
  */
-export function ListView({ search, filters, sort, pagination, controlsLabel, onReset, children }: ListViewProps) {
+export function ListView({ search, filters, sort, pagination, controlsLabel, onReset, fillHeight, children }: ListViewProps) {
   const [resetVersion, setResetVersion] = useState(0);
   const filterFormId = useId();
   const showSearch = search && search.fields.length > 0;
@@ -65,7 +66,7 @@ export function ListView({ search, filters, sort, pagination, controlsLabel, onR
   );
 
   return (
-    <div className="grid min-w-0 gap-4">
+    <div className={`grid min-w-0 gap-4${fillHeight ? " min-h-0 grid-rows-[minmax(0,1fr)_auto]" : ""}`}>
       {controls &&
         (controlsLabel ? (
           <Accordion
@@ -83,7 +84,7 @@ export function ListView({ search, filters, sort, pagination, controlsLabel, onR
         ) : (
           controls
         ))}
-      <div className="min-w-0">{children}</div>
+      <div className={`min-w-0${fillHeight ? " min-h-0 overflow-auto" : ""}`}>{children}</div>
       {pagination && ("mode" in pagination
         ? <ListCursorPagination {...pagination} />
         : <ListPagination {...pagination} />)}

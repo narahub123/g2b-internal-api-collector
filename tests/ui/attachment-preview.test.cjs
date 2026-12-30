@@ -167,7 +167,14 @@ test("첨부파일 미리보기는 다음 페이지 조회가 성공할 때까�
       },
     });
 
-    return result.props.children[1].props;
+    assert.match(result.props.className, /\bh-dvh\b/);
+    assert.ok(result.props.className.includes("grid-rows-[auto_minmax(0,1fr)]"));
+
+    const view = result.props.children[1].props;
+
+    assert.equal(view.fillHeight, true);
+
+    return view;
   };
 
   // 다음 페이지를 요청해도 기존 페이지와 본문을 유지한다.
@@ -197,6 +204,76 @@ test("첨부파일 미리보기는 다음 페이지 조회가 성공할 때까�
   view = renderPreview();
 
   assert.equal(view.pagination.page, 2);
-  assert.equal(view.children[2].props.children[0].props.role, "alert");
+  assert.equal(view.children[1].props.children[0].props.role, "alert");
   assert.match(view.children.at(-1).props.className, /opacity-100/);
+});
+
+test("HTML 미리보기는 화면 높이를 채우고 본문에 남은 공간을 사용한다", (t) => {
+  const query = require("@tanstack/react-query");
+
+  const file = {
+    rowKey: "html-1",
+    filename: "안내문.html",
+    format: "html",
+    resultId: 2,
+    signature: "html-signature",
+    unitCount: 1,
+  };
+
+  // HTML 미리보기가 선택된 상태를 모킹한다.
+  t.mock.method(React, "useId", () => "attachment-preview");
+  t.mock.method(React, "useState", () => [{ file, page: 1 }, () => {}]);
+
+  t.mock.method(query, "useQuery", () => ({
+    isPending: false,
+    isError: false,
+    data: {
+      html: "<p>안내문</p>",
+    },
+  }));
+
+  const panel = AttachmentPreviewPanel({ children: null });
+  const preview = panel.props.children.props.children[1];
+  const result = preview.type(preview.props);
+  const iframe = result.props.children[1];
+
+  // 미리보기 전체 높이는 현재 뷰포트를 기준으로 설정한다.
+  assert.match(result.props.className, /\bh-dvh\b/);
+  assert.ok(result.props.className.includes("grid-rows-[auto_minmax(0,1fr)]"));
+
+  // iframe은 파일명과 닫기 버튼을 제외한 공간을 채운다.
+  assert.equal(iframe.type, "iframe");
+  assert.match(iframe.props.className, /\bh-full\b/);
+  assert.match(iframe.props.className, /\bmin-h-0\b/);
+  assert.doesNotMatch(iframe.props.className, /\bh-96\b/);
+});
+
+test("목록은 높이 채우기 옵션이 설정된 경우에만 본문 내부 스크롤을 적용한다", (t) => {
+  const { ListView } = require("../../src/shared/ui/list-controls/ListView");
+
+  t.mock.method(React, "useId", () => "list-view");
+  t.mock.method(React, "useState", () => [0, () => {}]);
+
+  const props = {
+    pagination: {
+      page: 1,
+      totalPages: 3,
+      onPageChange: () => {},
+    },
+    children: "본문",
+  };
+
+  // 기본 목록은 기존 레이아웃을 유지한다.
+  const defaultView = ListView(props);
+
+  assert.equal(defaultView.props.className, "grid min-w-0 gap-4");
+  assert.equal(defaultView.props.children[1].props.className, "min-w-0");
+
+  // 높이 채우기 옵션을 사용하면 본문에만 내부 스크롤을 적용한다.
+  const filledView = ListView({ ...props, fillHeight: true });
+
+  assert.match(filledView.props.className, /\bmin-h-0\b/);
+  assert.ok(filledView.props.className.includes("grid-rows-[minmax(0,1fr)_auto]"));
+  assert.match(filledView.props.children[1].props.className, /\boverflow-auto\b/);
+  assert.match(filledView.props.children[1].props.className, /\bmin-h-0\b/);
 });
