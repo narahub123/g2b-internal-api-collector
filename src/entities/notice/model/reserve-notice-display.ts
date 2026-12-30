@@ -1,7 +1,5 @@
-import { decodeHTMLStrict } from "entities";
 import { openingResultQuery } from "@/entities/opening-result/model/opening-result";
 import { formatG2bPhone } from "@/shared/lib/g2b-phone";
-import type { Notice } from "./types";
 import type { fields, record, table } from "./notice-display";
 
 /**
@@ -10,7 +8,6 @@ import type { fields, record, table } from "./notice-display";
  * @param builders 기존 공고 상세의 필드, 표 및 객체 변환 함수.
  * @param openingResultPath 저장된 개찰결과를 조회하는 내부 주소를 찾는 함수.
  * @param documents 공통 첨부파일 표 후보.
- * @param attachmentNotice 적용일 이후 비축 공고에 표시할 파일첨부 안내 원본.
  * @returns 비축 공고의 본문과 표를 기존 상세 컴포넌트에 전달할 섹션 목록.
  */
 export function getReserveNoticeSections(
@@ -18,7 +15,6 @@ export function getReserveNoticeSections(
   builders: { fields: typeof fields; table: typeof table; record: typeof record },
   openingResultPath: (key: { number: string; revision: string }) => string | undefined,
   documents: ReturnType<typeof table>[],
-  attachmentNotice: NonNullable<Notice["documents"]>["reserveAttachmentNotice"],
 ) {
   // 일반공고와 같은 형식으로 값과 표를 표시한다.
   const { fields, table, record } = builders;
@@ -53,13 +49,6 @@ export function getReserveNoticeSections(
       };
     }) : [];
   });
-  // 적용 대상인 경우 메뉴 응답에 있는 안내문만 기존 공고 필드 표시로 전달한다.
-  const attachmentHelp = record(attachmentNotice?.notice.dlMenuAtetMatrM).bulkAtetMatr;
-  // 아코디언 제목과 중복되는 원본 제목만 표시에서 빼고 도움말에 시행일을 넣는다.
-  const help = attachmentNotice && typeof attachmentHelp === "string"
-    ? decodeHTMLStrict(attachmentHelp).replace(/<div class="help_title">[^<]*<\/div>/, "")
-      .replace("aplcnYn1", attachmentNotice.appliesFrom.replace(/^(\d{4})(\d{2})(\d{2})$/, "$1.$2.$3"))
-    : undefined;
   // 본문, 구매 대상물품, 첨부, 진행 정보와 개찰 대상 진행현황을 원본 순서대로 전달한다.
   return [
     {
@@ -88,8 +77,6 @@ export function getReserveNoticeSections(
       ["bidClsfNo", "분류"], ["dtlsPrnmNo", "세부품명번호"], ["dtlsPrnmNm", "세부품명"],
       ["itemDtlSpecCn", "규격"], ["prchsDtlItemQty", "중량(수량)"], ["unit", "단위"], ["etpsUntyGrpNm", "실수요자"],
     ], undefined, undefined, true),
-    // 파일첨부 안내가 적용되는 공고에만 다운로드 표 앞에 안내 내용을 표시한다.
-    ...(help ? [{ title: "파일첨부 관련 안내사항", fields: fields({ help }, [["help"]]) }] : []),
     // 원본 파일첨부 영역에 기존 다운로드 표를 배치한다.
     ...documents.filter(({ title }) => title === "파일첨부"),
     // 제출 등 일정의 시작·종료를 보여 주는 표와 실제 개찰 진행현황 표를 각각 구성한다.

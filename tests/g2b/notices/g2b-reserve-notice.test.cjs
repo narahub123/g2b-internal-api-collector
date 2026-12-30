@@ -11,6 +11,11 @@ const { noticeQueryData } = require("../../../src/server/g2b/repository/query-da
 
 // 모의 응답에서 현재 공고와 구분되는 관련공고 차수다.
 const relatedKey = { ...key, revision: "001" };
+// 공개 여부와 무관하게 두 행을 원본 응답에 보존하는지 검사한다.
+const attachmentRows = [
+  { atchFileSqno: 1, scrnIndtYn: "Y", orgnlAtchFileNm: "공고.pdf", atchFileKndCd: "첨020297" },
+  { atchFileSqno: 2, scrnIndtYn: "N", orgnlAtchFileNm: "비공개.pdf" },
+];
 
 /**
  * 비축 HAR의 필드 구성을 따라 공고 본문과 물품·진행 정보를 구성한다.
@@ -45,11 +50,13 @@ function reservePayload(code, page, pages) {
  * @param t 테스트 실행이 끝나면 요청 대체를 복구하는 컨텍스트.
  * @param code 업무진행 응답의 비축 내자 또는 외자 코드.
  * @param detail 응답 오류 및 품목 페이지를 시나리오별로 공급하는 함수.
- * @returns 전용 상세로 전달한 페이지 기록.
+ * @returns 전용 상세 페이지 순서와 안내문 전용 API 호출 기록.
  */
 function mockReserve(t, code, detail) {
   // 전용 조회를 몇 번 했는지와 페이지 순서를 확인할 기록이다.
   const requests = [];
+  // 부가 조회가 오류를 흡수하더라도 제거 대상에 접근한 사실을 남긴다.
+  const noticeCalls = [];
   // 상세에 사용되는 각 공개 요청에 원본 계약과 같은 응답을 제공한다.
   mockFetch(t, function respond(path, options) {
     // 기존 첨부 모듈이 익명 세션을 준비할 때 필요한 쿠키다.
@@ -65,16 +72,13 @@ function mockReserve(t, code, detail) {
     });
     // 문서구분과 공동 다운로드 주소를 검증할 공개 첨부다.
     if (path.endsWith("/selectUntyAtchFileList.do")) return success({
-      dlUntyAtchFileL: [{ atchFileSqno: 1, scrnIndtYn: "Y", orgnlAtchFileNm: "공고.pdf", atchFileKndCd: "첨020297" }],
+      dlUntyAtchFileL: attachmentRows,
     });
-    // 파일첨부 안내가 적용되는 게시일과 날짜 치환 위치를 제공한다.
-    if (path.endsWith("/selectBidAtchFileChkList.do")) return success({
-      selectBidAtchFileChkList: [{ bsneCndt1Val: "20260202000000" }],
-    });
-    if (path.endsWith("/selectPbancPstgDt.do")) return success({ pbancPstgDt: "202612010900" });
-    if (path.endsWith("/selectMenuAtetMatrBySqno.do")) return success({
-      dlMenuAtetMatrM: { bulkAtetMatr: "&lt;p&gt;시행일 aplcnYn1&lt;/p&gt;" },
-    });
+    // 세 안내문 전용 요청은 호출 경로를 기록한 뒤 실패시킨다.
+    if (/\/(selectBidAtchFileChkList|selectPbancPstgDt|selectMenuAtetMatrBySqno)\.do$/.test(path)) {
+      noticeCalls.push(path);
+      assert.fail("안내문 전용 API가 호출됐습니다.");
+    }
     // 예상하지 못한 일반 상세 호출을 실패시키고 전용 제출의 요청 계약을 검사한다.
     assert.equal(path, "/pn/pnp/pnpe/BidPbac/selectRsrvBidPbacDtlInfo.do");
     assert.match(options.headers.submissionid, /mainWframe_sbmBidPbacRqdc$/);
@@ -87,8 +91,8 @@ function mockReserve(t, code, detail) {
     requests.push(input.currentPage);
     return success(detail(input.currentPage));
   });
-  // 테스트에서 전체 요청 순서를 검증한다.
-  return requests;
+  // 모의 요청 종료 후 상세 순서와 안내문 미호출을 검증할 수 있게 한다.
+  return { requests, noticeCalls };
 }
 
 /**
@@ -104,22 +108,24 @@ test("비축 내자·외자를 전용 수집하고 물품·첨부·연관공고�
      */
     await t.test(code, async function verifyType(scenario) {
       // 전용 응답의 페이지 순서를 추적하고 업무진행에서 얻은 코드로 수집한다.
-      const requests = mockReserve(scenario, code, (page) => reservePayload(code, page, pages));
+      const { requests, noticeCalls } = mockReserve(scenario, code, (page) => reservePayload(code, page, pages));
       const { notice } = await collectNotice(key, "", undefined, { rawRevision: key.revision });
       // 첫 응답을 변경하지 않고 후속 페이지 응답을 별도 보관하는지 확인한다.
       assert.deepEqual(requests, pages === 1 ? [1] : [1, 2]);
       assert.deepEqual(notice.payload.dlBidPbancItemL, reservePayload(code, 1, pages).dlBidPbancItemL);
       assert.equal(notice.payload.reserveItemPages?.length ?? 0, pages - 1);
       assert.equal(notice.documents.reserve, true);
+      // 안내문을 조회하거나 저장 모델에 넣지 않고 비공개 행까지 원본 첨부 응답을 유지한다.
+      assert.deepEqual(noticeCalls, []);
+      assert.equal(Object.hasOwn(notice.documents, "reserveAttachmentNotice"), false);
+      assert.deepEqual(notice.documents.attachments.dlUntyAtchFileL, attachmentRows);
       // 공용 첨부 다운로드와 관련공고 링크, 목록의 업무 구분에 필요한 값을 검증한다.
       assert.deepEqual(getRelatedNoticeKeys(notice.payload), [relatedKey]);
-      const [file] = getNoticeAttachmentFiles(notice.payload, notice.documents);
+      // 공개 첨부 한 건만 목록에 반환하고 기존 문서구분을 적용한다.
+      const files = getNoticeAttachmentFiles(notice.payload, notice.documents);
+      assert.equal(files.length, 1);
+      const [file] = files;
       assert.equal(file.documentType, "공고서(원본)");
-      // 파일첨부 안내가 없어도 동일한 문서구분 명칭을 표시한다.
-      const [fileWithoutNotice] = getNoticeAttachmentFiles(notice.payload, {
-        ...notice.documents, reserveAttachmentNotice: undefined,
-      });
-      assert.equal(fileWithoutNotice.documentType, "공고서(원본)");
       // 공통 다운로드 주소의 경로와 비축 업무코드를 검증한다.
       const download = new URL(file.href);
       assert.match(download.pathname, /\/downloadFile\.do$/);
@@ -128,15 +134,19 @@ test("비축 내자·외자를 전용 수집하고 물품·첨부·연관공고�
       // 전용 화면의 섹션 순서와 물품 행 및 원본에서 숨긴 필드를 확인한다.
       const sections = getNoticeDisplay(notice.payload, notice.documents, () => undefined);
       assert.deepEqual(sections.map(({ title }) => title), [
-        "공고일반", "입찰집행 및 진행 정보", "구매 대상물품", "파일첨부 관련 안내사항", "파일첨부", "입찰진행정보", "입찰진행현황", "연관정보",
+        "공고일반", "입찰집행 및 진행 정보", "구매 대상물품", "파일첨부", "입찰진행정보", "입찰진행현황", "연관정보",
       ]);
+      // 마이그레이션 전 저장본의 안내문 필드가 있어도 같은 상세 화면을 구성한다.
+      assert.deepEqual(getNoticeDisplay(notice.payload, {
+        ...notice.documents,
+        reserveAttachmentNotice: { appliesFrom: "20260202", notice: { dlMenuAtetMatrM: { bulkAtetMatr: "기존 안내문" } } },
+      }, () => undefined), sections);
       // 관련공고를 집행 정보에서 제거하고 연관정보 후보에 원본 차수로 전달한다.
       assert.equal(sections[1].relatedNotices, undefined);
       assert.deepEqual(sections.at(-1).relatedNotices, [relatedKey]);
       assert.equal(sections[2].rows.length, pages);
       assert.ok(sections[2].rows[0].some(({ value }) => value === "미정"));
       assert.ok(sections[2].rows[0].some(({ value }) => value === "TON"));
-      assert.match(sections[3].fields[0].value, /2026\.02\.02/);
       assert.doesNotMatch(JSON.stringify(sections), /숨김 필드/);
     });
   }
@@ -158,7 +168,7 @@ test("PostgreSQL에서 기존 비축 공고는 수동 재수집 성공 시에만
   const { executeNoticeJob } = require("../../../src/features/collect-g2b/api/collect-and-save-notice");
   // 상세 업무코드 검증을 실패시킨 뒤 같은 공고의 정상 응답으로 복구한다.
   let responseCode = "13";
-  const requests = mockReserve(t, "12", (page) => reservePayload(responseCode, page, 1));
+  const { requests, noticeCalls } = mockReserve(t, "12", (page) => reservePayload(responseCode, page, 1));
   try {
     // 이전 배포에서 일반 상세로 저장한 비축 공고를 준비한다.
     const repository = getG2bRepository();
@@ -184,6 +194,10 @@ test("PostgreSQL에서 기존 비축 공고는 수동 재수집 성공 시에만
     const refreshed = await repository.find(key);
     assert.equal(refreshed.documents.reserve, true);
     assert.equal(refreshed.title, "비축 공고");
+    // PostgreSQL 재수집 저장본에는 실제 첨부 응답만 들어가고 안내문 요청도 발생하지 않는다.
+    assert.deepEqual(refreshed.documents.attachments.dlUntyAtchFileL, attachmentRows);
+    assert.equal(Object.hasOwn(refreshed.documents, "reserveAttachmentNotice"), false);
+    assert.deepEqual(noticeCalls, []);
     assert.deepEqual(requests, [1, 1]);
     // 실제 목록의 업무구분 선택지와 필터가 전용 원본으로 갱신된 공고를 찾아야 한다.
     const { parseNoticeListQuery } = require("../../../src/entities/notice/model/notice-list-query");

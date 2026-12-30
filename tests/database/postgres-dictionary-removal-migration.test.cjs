@@ -115,7 +115,7 @@ async function verifyDictionaryRemoval(t) {
     assert.deepEqual((await db.query(noticeSql)).rows, notices);
     assert.deepEqual((await db.query(attachmentSql)).rows, attachments);
     assert.deepEqual((await db.query("SELECT version FROM g2b_schema_migrations ORDER BY version")).rows,
-      Array.from({ length: 19 }, (_, index) => ({ version: index + 1 })).filter(({ version }) => version !== 14));
+      Array.from({ length: 20 }, (_, index) => ({ version: index + 1 })).filter(({ version }) => version !== 14));
   } finally {
     // 성공과 실패 모두 격리 DB를 삭제하기 전에 검사 연결을 닫는다.
     await db.end();
