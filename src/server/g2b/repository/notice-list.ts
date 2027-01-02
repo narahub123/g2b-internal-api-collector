@@ -8,6 +8,7 @@ import { appendCollectionDateRange, cleanText, searchText, sortDate } from "./co
 import { queryNoticePage } from "./notice-list-page";
 import { withListSearch } from "./number-search";
 import { withNoticeRegionKeys } from "./notice-region-search";
+import { recommendationNoticeFields } from "./notice-recommendation";
 
 // 사용자 입찰공고의 조회 결과, 집계, 선택지에 같은 노출 기준을 적용한다.
 type NoticeListOptions = { excludeMockNotices?: boolean };
@@ -72,7 +73,7 @@ export function regionsFrom(raw: unknown) {
  * 수집 원본에서 상세 맵을 선택하고 업무·일정·기관·지역과 유형별 금액·통화의 목록 조회값을 계산한다.
  * @param raw 저장된 공고의 원본 JSON 문자열. 문자열이 아니면 빈 공고로 처리한다.
  * 경쟁적대화 공고는 비어 있는 입찰서 제출 일시를 기본제안서 일정으로 보완한다.
- * @returns 목록 검색·필터·정렬에 사용하는 JSON 문자열. 지원하는 민간 업무는 원본 코드로 저장한다.
+ * @returns 목록 검색과 추천 판단에 사용하는 JSON 문자열. 지원하는 민간 업무는 원본 코드로 저장한다.
  * @throws 원본 문자열이 유효한 JSON이 아니면 파싱 오류를 전달한다.
  */
 export function noticeFields(raw: unknown) {
@@ -156,6 +157,8 @@ export function noticeFields(raw: unknown) {
     business: privateBusinessCode ?? business?.code ?? business?.label ?? null,
     regions: detail.rgnLmtYn === "Y" ? regionsFrom(detail.rgnLmtCn) : [],
     unrestrictedRegion,
+    // 검색 속성을 유지한 채 원본의 추천 조건과 적용 버전을 같은 조회값에 포함한다.
+    ...recommendationNoticeFields(payload ?? {}),
   });
 }
 

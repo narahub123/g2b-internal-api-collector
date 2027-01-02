@@ -50,6 +50,8 @@ const migrations = [
   { version: 20, files: ["020-remove-reserve-attachment-notice.sql"] },
   // 원본 HTML 결과를 구조화 문서와 분리해 저장할 테이블을 추가한다.
   { version: 21, files: ["021-attachment-html-originals.sql"] },
+  // 추천 결과, 공고 변경 번호와 지역코드 역색인을 설치한다.
+  { version: 22, files: ["022-notice-recommendations.sql"] },
 ];
 
 /** 비밀값 없이 운영자가 확인할 수 있는 접속 대상 검증 오류다. */
