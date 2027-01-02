@@ -613,9 +613,13 @@ export async function collectNotice(
     // 조기 등록도 MAS 품목 첨부의 원본 경로를 선택한다.
     documents: { linkedInstitution: linkedInstitutionKey ? true : undefined, mas: mas ? true : undefined },
   }, parts, publishAttachments) : undefined;
+  // 구나라장터에서 이관된 연계기관 공고는 전용 첨부 조회 경로를 사용한다.
+  const legacyLinkedNotice = linkedInstitutionKey &&
+    !/^[RT]/.test(detail.untyBidPbancNo);
+
   // 본문 첨부와 제안요청을 각각 시작하고 성공한 원본을 즉시 넘긴다.
   const attachmentRequest = group
-    ? collectAttachments(group, privateSource ? "private-notice" : isEtc ? "etc-notice" : mas ? "mas-notice" : "notice", privateSource?.request)
+    ? collectAttachments(group, privateSource ? "private-notice" : legacyLinkedNotice ? "legacy-linked-notice" : isEtc ? "etc-notice" : mas ? "mas-notice" : "notice", privateSource?.request)
     : undefined;
   const proposalRequest = !mas && !isEtc && !privateSource && detail.scsbdMthdCd === "낙030005" &&
   detail.rfpNo?.trim() &&
