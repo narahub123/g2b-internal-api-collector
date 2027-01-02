@@ -1,6 +1,7 @@
 import type { BusinessApi, BusinessItem } from "@/entities/business/model/business-apis";
 import { BUSINESS_APIS, BUSINESS_API_KINDS } from "@/entities/business/model/business-apis";
 import type { CollectionDiagnostic } from "@/shared/api/g2b/collection-diagnostic";
+import { BUSINESS_RECOMMENDATION_KINDS, updateBusinessRecommendationVersion } from "./business-recommendation-data";
 import type { G2bDatabase } from "./database";
 
 /** 상세 화면에 제공하는 수집 상태이며 누락·만료 상태는 미완료로 표시한다. */
@@ -311,12 +312,13 @@ export function openBusinessInformation(db: G2bDatabase) {
 
   /**
    * 현재 실행권 소유자가 완전한 업무 응답을 저장하고 완료 상태로 전환한다.
+   * PostgreSQL의 추천 유형은 원본 교체 후 추천 버전을 같은 트랜잭션 안에서 갱신한다.
    * @param id 대상 사업자의 내부 ID.
    * @param kind 저장할 API 유형.
    * @param token 현재 시도의 실행권.
    * @param items 전체 페이지를 검증한 업무 데이터.
    * @returns 커밋 후 saved, 실행권 만료 또는 인수로 반영하지 않았으면 lease-lost.
-   * @throws 데이터 또는 상태를 저장하지 못하면 반영을 취소하고 DB 오류를 전달한다.
+   * @throws 데이터, 상태 또는 추천 버전을 저장하지 못하면 해당 유형의 반영을 취소하고 DB 오류를 전달한다.
    */
   async function complete(id: number, kind: BusinessApi, token: string, items: BusinessItem[]) {
     // 쓰기 트랜잭션에서 실행권 확인과 업무 데이터 교체를 묶는다.
@@ -347,7 +349,11 @@ export function openBusinessInformation(db: G2bDatabase) {
           : `INSERT INTO ${table}(business_id, payload) SELECT ?, value FROM ${payloadRows} WHERE true ON CONFLICT DO NOTHING`,
         args: [...scopeArgs, payloads],
       });
-      // 업무 행 반영을 끝내고 트랜잭션이 커밋되면 호출부에 완료 결과를 전달한다.
+      // 추천 대상 유형의 성공만 해시에 반영하고, 원본과 버전의 커밋 시점을 일치시킨다.
+      if (postgres && BUSINESS_RECOMMENDATION_KINDS.includes(kind)) {
+        await updateBusinessRecommendationVersion(db, id);
+      }
+      // 원본과 필요한 버전 반영을 마친 뒤 커밋 결과를 호출부에 전달한다.
       return "saved";
     });
   }
