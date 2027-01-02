@@ -12,6 +12,7 @@ import { openNoticeQueue } from './notice-queue';
 import { openCollectionAttempts } from './collection-attempts';
 import { noticeRelations, openWorkRelations, orderPlanRelations, priorSpecRelations, type WorkKey } from "./work-relations";
 import { openCollectionDeletion } from './collection-deletion';
+import { recommendationChanged, recommendationSnapshot } from "./notice-recommendation";
 
 // 저장 키와 업무별 상세 응답의 번호·차수가 일치해야 재사용할 수 있다.
 function usableNotice(notice: Notice | null, { number, revision }: NoticeKey) {
@@ -87,12 +88,34 @@ export function openG2bRepository(db: G2bDatabase): G2bRepository {
   const find = db.prepare('SELECT data FROM notices WHERE number = ? AND revision = ?');
   // 정상적인 최신 응답은 보존하되 손상된 행의 저장 시각은 복구를 막지 않는다.
   const save = db.prepare(`
-    INSERT INTO notices (number, revision, collected_at, data, query_data) VALUES (?, ?, ?, ?, ?)
+    INSERT INTO notices (number, revision, collected_at, data, query_data${postgres ? ", change_version" : ""})
+    VALUES (?, ?, ?, ?, ?${postgres ? ", ?" : ""})
     ON CONFLICT (number, revision) DO UPDATE SET
       collected_at = excluded.collected_at, data = excluded.data, query_data = excluded.query_data
+      ${postgres ? ", change_version = excluded.change_version" : ""}
     WHERE excluded.collected_at >= notices.collected_at
       OR ${savedNoticeIsUnusable}
   `);
+  // 신규 공고도 같은 번호·차수의 다른 저장과 겹치지 않도록 공고 저장 전용 잠금을 확보한다.
+  const lockNoticeSave = postgres ? db.prepare(`
+    SELECT pg_advisory_xact_lock(hashtextextended(jsonb_build_array(?::text, ?::text)::text, 415736))
+  `) : undefined;
+  // 동일 저장 조건을 먼저 확인하고 기존 행을 잠가 비교 대상이 저장 중에 변경되지 않도록 한다.
+  const findNoticeToSave = postgres ? db.prepare(`
+    SELECT data, query_data, change_version::text AS change_version,
+      (? >= collected_at OR ${savedNoticeIsUnusable}) AS accepted
+    FROM notices WHERE number = ? AND revision = ? FOR UPDATE
+  `) : undefined;
+  // 관리 행의 잠금을 커밋까지 유지해 변경 번호 부여와 커밋 순서를 일치시킨다.
+  const issueNoticeVersion = postgres ? db.prepare(`
+    UPDATE g2b_notice_change_counter SET last_version = last_version + 1 WHERE singleton
+    RETURNING last_version::text AS version
+  `) : undefined;
+  // 공고번호 인덱스로 같은 공고의 추천 결과만 읽고 숫자로 확인할 수 있는 이전 차수를 삭제한다.
+  const deleteEarlierRecommendations = postgres ? db.prepare(`
+    DELETE FROM recommendation_results WHERE number = ?
+      AND CASE WHEN revision ~ '^[0-9]{1,3}$' THEN revision::integer END < ?::integer
+  `) : undefined;
   const findOrderPlan = db.prepare('SELECT data FROM order_plans WHERE number = ?');
   const findOpeningResult = db.prepare('SELECT data FROM opening_results WHERE number = ? AND revision = ? AND opening_revision = ?');
   const listOpeningResults = db.prepare('SELECT data FROM opening_results WHERE number = ? AND revision = ? ORDER BY opening_revision');
@@ -193,18 +216,59 @@ export function openG2bRepository(db: G2bDatabase): G2bRepository {
       return row ? parseUsableNotice(String(row.data), { number, revision }) : null;
     },
     /**
-     * 업무 원본과 해당 응답에서 확인한 직접 관계를 기록한다.
+     * 공고 원본과 조회값을 가공하고 최신성 조건을 검사한다. 추천 입력이 바뀐 공고에는
+     * 변경 번호를 부여하고 수정·취소공고의 이전 차수 추천을 정리한 뒤 직접 관계를 기록한다.
      * @param notice 저장할 업무 원본.
      * @param openingRevisions 개찰 수집에서 확인한 대상 차수.
      * @param legalDistricts 수집 워커가 지역의무공동도급 누락값을 보완할 선택 조회표.
      * @returns 실제 원본 저장 여부.
-     * @throws 원본 저장이나 트랜잭션 처리에 실패한 경우.
+     * @throws 가공 또는 트랜잭션 처리에 실패한 경우. 공고의 추천 관련 쓰기도 함께 롤백한다.
      */
     async save(notice, openingRevisions = [], legalDistricts) {
-      // 기존 저장 조건을 통과한 경우에만 확인된 관계를 추가한다.
+      // DB 잠금 전에 원본과 검색·추천 데이터를 가공해 트랜잭션의 잠금 시간을 줄인다.
+      const data = JSON.stringify(notice);
+      const queryData = noticeQueryData(notice, Boolean(usableNotice(notice, notice)), legalDistricts);
+      // 기존 관계 트랜잭션 안에서 공고별 원본과 추천 관련 쓰기를 함께 실행한다.
       return saveWithRelations({ section: "notices", number: notice.number, revision: notice.revision },
-        () => save.run(notice.number, notice.revision, notice.collectedAt, JSON.stringify(notice),
-          noticeQueryData(notice, Boolean(usableNotice(notice, notice)), legalDistricts)),
+        /**
+         * 공고의 이전 입력을 읽고 수락된 쓰기에 한해 버전 발급·목록 갱신·추천 삭제를 처리한다.
+         * @returns 관계 저장을 진행할지 판단할 실제 원본 변경 건수.
+         * @throws 필수 관리 행이 없거나 잠금 중 원본 쓰기 또는 추천 삭제에 실패한 경우.
+         */
+        async () => {
+          // 기존 SQLite 호출자는 원본 및 검색 필드 저장 경로를 계속 사용한다.
+          if (!lockNoticeSave || !findNoticeToSave || !issueNoticeVersion || !deleteEarlierRecommendations) {
+            return save.run(notice.number, notice.revision, notice.collectedAt, data, queryData);
+          }
+          // 같은 키의 동시 저장을 직렬화한 뒤 기존 저장값을 읽는다.
+          await lockNoticeSave.get(notice.number, notice.revision);
+          const previous = await findNoticeToSave.get(notice.collectedAt, notice.number, notice.revision);
+          // 최신 정상 원본이 있으면 버전 발급과 추천 삭제를 생략한다.
+          if (previous && !previous.accepted) return { rowsAffected: 0 };
+          // 신규 키와 최초 추천 적용을 포함해 실제 추천 입력에 변화가 있는지 판정한다.
+          const next = recommendationSnapshot(data, queryData);
+          const previousSnapshot = previous ? recommendationSnapshot(String(previous.data), String(previous.query_data)) : null;
+          const changed = recommendationChanged(previousSnapshot, next);
+          // 변경 공고만 관리 행을 갱신하고 그 외에는 기존 번호 또는 미발급 상태를 유지한다.
+          const issued = changed ? await issueNoticeVersion.get() : undefined;
+          if (changed && !issued) throw new Error("공고 변경 번호 관리 행이 없습니다.");
+          const version = issued ? String(issued.version) : previous?.change_version == null ? null : String(previous.change_version);
+          // 기존 UPSERT와 연결된 DB 트리거가 원본과 같은 버전·지역코드를 목록에 반영한다.
+          const result = await save.run(notice.number, notice.revision, notice.collectedAt, data, queryData, version);
+          // 번호 발급 뒤 저장이 생략되는 예외 경로에서는 발급까지 롤백한다.
+          if (!result.rowsAffected && changed) throw new Error("변경 번호를 발급한 공고가 저장되지 않았습니다.");
+          // 정상 반영된 수정·취소공고의 이전 차수 추천 결과만 일괄 삭제한다.
+          const status = next?.status;
+          if (result.rowsAffected && (status === "공400002" || status === "공400003") && /^\d{1,3}$/.test(notice.revision)) {
+            await deleteEarlierRecommendations.run(notice.number, notice.revision);
+          }
+          // 원본 저장 결과를 관계 트랜잭션의 다음 처리로 전달한다.
+          return result;
+        },
+        /**
+         * 정상 저장된 공고의 직접 관계를 계산한다.
+         * @returns 업무 원본과 연결할 공고·개찰 등 업무 키 배열.
+         */
         () => noticeRelations(notice, openingRevisions));
     },
     async findOpeningResult({ number, revision, openingRevision }) {
