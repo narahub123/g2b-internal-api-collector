@@ -5,7 +5,7 @@ import type { fields, record, table } from "./notice-display";
 // 원본 품목 그리드의 공통 공개 열 순서다.
 const itemColumns = [
   ["itemClsfNo", "물품분류번호"], ["itemNm", "물품분류명"], ["dtlsPrnmNm", "세부품명"],
-  ["prchsDtlItemQty", "구매예상수량"], ["prchsDtlItemUntVal", "단위"],
+  ["prchsDtlItemQty", "구매예상수량", "integer"], ["prchsDtlItemUntVal", "단위"],
   ["devyCndtNm", "인도조건"], ["dlvgdsTermNody", "납품일수"],
   ["bidPrqfNm", "입찰참가자격"], ["bfQlfcSrngNm", "평가구분"],
 ] as const;
@@ -75,19 +75,22 @@ export function getMasNoticeSections(
 ) {
   // 원본의 담당자 복합 표시와 제출 마감 일시를 표시 단계에서 조합한다.
   const phone = typeof detail.tlphNo === "string" ? formatG2bPhone(detail.tlphNo) : undefined;
-  // 연월일과 시분을 공통 일시 포맷이 받는 연속 숫자 형식으로 결합한다.
+  // 원본처럼 제출 마감 날짜와 시간을 각각 독립적으로 표시한다.
   const date = String(detail.elgtEvlDataSbmsnTermDt ?? "").trim();
   const time = String(detail.elgtEvlDataSbmsnTermTime ?? "").trim();
-  // 두 값이 갖춰진 마감일시를 한 번 변환해 양쪽 섹션에서 공유한다.
-  const deadline = date && time ? formatG2bDisplayText(date + time, "dateTime") : undefined;
+
+  const formattedDate = formatG2bDisplayText(date, "date");
+  const formattedTime = time.replace(/^(\d{2})(\d{2})$/, "$1:$2");
+
+  const deadline = [formattedDate, formattedTime].filter(Boolean).join(" ");
   // 본문과 신청안내가 공유하는 표시용 값이며 수집 원본은 보존한다.
   const display = {
     ...detail,
     ...masDisplayGuidance(detail),
     contact: [detail.pbancPicNm, phone && `(☎ ${phone})`].filter(Boolean).join(" "),
     deadline,
-    // 신청안내에는 원본 화면의 마감 접미사를 함께 표시한다.
-    applicationDeadline: deadline ? `${deadline} 까지` : undefined,
+    // 원본 신청안내의 고정 접미사는 날짜·시간 존재 여부와 관계없이 표시한다.
+    applicationDeadline: [deadline, "까지"].filter(Boolean).join(" "),
   };
   // 첨부와 품목 영역은 같은 위치에서 각각 공용 첨부 표와 탭으로 렌더링한다.
   return [
