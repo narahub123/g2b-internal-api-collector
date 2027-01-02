@@ -252,3 +252,97 @@ test("MAS 구매공고 상세는 공통 연관정보와 마감일시, 강조 문
     }
   }
 });
+
+/**
+ * 원본처럼 제출 마감 날짜와 시간을 독립적으로 표시하고
+ * 신청안내의 고정 접미사를 유지하는지 검증한다.
+ */
+test("MAS 제출서류 마감일시는 날짜와 시간의 누락 여부에 따라 독립적으로 표시한다", async function verifyMasDeadline() {
+  for (const [date, time, expected] of [
+    ["20361017", "1800", "2036/10/17 18:00"],
+    ["20361017", "", "2036/10/17"],
+    ["", "1800", "18:00"],
+    ["", "", ""],
+    [undefined, undefined, ""],
+  ]) {
+    const detail = {
+      bidPbancNoOrd: "R26BK00000001-000",
+      bidPbancNm: "모의 MAS 구매공고",
+      elgtEvlDataSbmsnTermDt: date,
+      elgtEvlDataSbmsnTermTime: time,
+    };
+
+    const notice = {
+      ...key,
+      title: detail.bidPbancNm,
+      collectedAt: "2026-12-18T00:00:00Z",
+      documents: { mas: true },
+      payload: {
+        dmItemMap: detail,
+        masItems: { dlPbancItemL: [], dlMasItemNxtmL: [] },
+        mscItems: { dlPbancItemL: [], dlMasItemNxtmL: [] },
+      },
+    };
+
+    const html = await renderMarkup(await NoticeDetail({
+      notice,
+      links: { noticePath: () => undefined },
+    }));
+
+    // 구매공고와 신청안내의 표시 결과를 독립적으로 검증한다.
+    const guideIndex = html.indexOf(">신청안내<");
+    assert.ok(guideIndex >= 0);
+
+    const purchaseHtml = html.slice(0, guideIndex);
+    const guideHtml = html.slice(guideIndex);
+
+    // 구매공고는 존재하는 날짜와 시간만 표시한다.
+    if (expected) {
+      assert.ok(purchaseHtml.includes(">1차 제출서류 마감일시<"));
+      assert.ok(purchaseHtml.includes(`>${expected}<`));
+    } else {
+      assert.ok(!purchaseHtml.includes(">1차 제출서류 마감일시<"));
+    }
+
+    // 신청안내는 날짜와 시간이 없어도 고정 접미사를 표시한다.
+    const applicationDeadline = [expected, "까지"]
+      .filter(Boolean)
+      .join(" ");
+
+    assert.ok(guideHtml.includes(">1차 제출서류 마감일시<"));
+    assert.ok(guideHtml.includes(`>${applicationDeadline}<`));
+  }
+});
+
+test("MAS와 MSC 및 카탈로그 구매예상수량은 정수로 표시한다", function verifyMasItemQuantity() {
+  for (const method of ["낙030004", "낙030031"]) {
+    const items = [
+      { prchsDtlItemQty: "1234.25" },
+      { prchsDtlItemQty: "1234.75" },
+      { prchsDtlItemQty: "1000.00" },
+    ];
+
+    const payload = {
+      dmItemMap: { scsbdMthdCd: method },
+      masItems: { dlPbancItemL: items },
+      mscItems: { dlPbancItemL: items },
+    };
+
+    const tabs = getMasItemTables(payload, { record, table });
+
+    for (const { data } of tabs) {
+      const index = data.columns.indexOf("구매예상수량");
+      assert.ok(index >= 0);
+      assert.deepEqual(
+        data.rows.map((row) => row[index].value),
+        ["1,234", "1,235", "1,000"],
+      );
+    }
+
+    // 표시 형식 변경이 원본 수량에 영향을 주지 않는지 확인한다.
+    assert.deepEqual(
+      items.map((item) => item.prchsDtlItemQty),
+      ["1234.25", "1234.75", "1000.00"],
+    );
+  }
+});
