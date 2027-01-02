@@ -52,6 +52,8 @@ const migrations = [
   { version: 21, files: ["021-attachment-html-originals.sql"] },
   // 추천 결과, 공고 변경 번호와 지역코드 역색인을 설치한다.
   { version: 22, files: ["022-notice-recommendations.sql"] },
+  // 사업자 원본을 재사용하는 추천 버전 컬럼과 공통 비교 쿼리를 설치한다.
+  { version: 23, files: ["023-business-recommendation-data.sql"] },
 ];
 
 /** 비밀값 없이 운영자가 확인할 수 있는 접속 대상 검증 오류다. */
